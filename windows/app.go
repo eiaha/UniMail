@@ -1,0 +1,914 @@
+package main
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
+
+	"unimail-windows/internal/models"
+	"unimail-windows/internal/protocols"
+	"unimail-windows/internal/security"
+	"unimail-windows/internal/services"
+	"unimail-windows/internal/store"
+)
+
+type App struct {
+	ctx        context.Context
+	dataDir    string
+	store      *store.MailStore
+	vault      *security.Vault
+	engine     *services.SyncEngine
+	mu         sync.Mutex
+	undoStack  []undoEntry
+	syncTicker *time.Ticker
+	syncStop   chan struct{}
+	forceQuit  bool
+}
+
+type undoEntry struct {
+	Description string
+	Snapshots   []models.MailMessage
+}
+
+func NewApp() *App {
+	return &App{}
+}
+
+func (a *App) openDataDir(dir string) error {
+	if a.engine != nil {
+		a.engine.StopIdleWatchers()
+	}
+	if a.store != nil {
+		_ = a.store.Close()
+	}
+	st, err := store.Open(dir)
+	if err != nil {
+		return err
+	}
+	v, err := security.NewVault(dir)
+	if err != nil {
+		_ = st.Close()
+		return err
+	}
+	_ = st.EnsureBuiltInTemplates()
+
+	a.dataDir = dir
+	a.store = st
+	a.vault = v
+	a.engine = services.NewSyncEngine(st, v, func(event string, payload any) {
+		if a.ctx != nil {
+			wailsRuntime.EventsEmit(a.ctx, event, payload)
+		}
+	})
+	return nil
+}
+
+func (a *App) startup(ctx context.Context) {
+	a.ctx = ctx
+	dir := security.ActiveDataDir()
+	if err := a.openDataDir(dir); err != nil {
+		fmt.Fprintf(os.Stderr, "open store failed: %v\n", err)
+		return
+	}
+
+	// Seed demo workspace automatically if brand new so first launch is immediately rich & interactive
+	if accs, err := a.store.FetchAccounts(); err == nil && len(accs) == 0 {
+		_ = store.SeedDemoWorkspace(a.store)
+	}
+
+	a.engine.StartIdleWatchers()
+	a.restartAutoSyncTimer()
+	a.startAutoUpdateChecker()
+
+	// Start native Windows System Tray icon so closing window minimizes cleanly to background
+	startSystemTray(
+		func() {
+			if a.ctx != nil {
+				wailsRuntime.WindowShow(a.ctx)
+				wailsRuntime.WindowUnminimise(a.ctx)
+			}
+		},
+		func() {
+			ctxSync, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			_, _ = a.engine.SyncAllAccounts(ctxSync)
+		},
+		func() {
+			a.mu.Lock()
+			a.forceQuit = true
+			a.mu.Unlock()
+			if a.ctx != nil {
+				wailsRuntime.Quit(a.ctx)
+			}
+		},
+	)
+}
+
+func (a *App) beforeClose(ctx context.Context) (prevent bool) {
+	a.mu.Lock()
+	quitting := a.forceQuit
+	a.mu.Unlock()
+	if quitting || runtime.GOOS != "windows" {
+		return false
+	}
+	if a.store != nil && a.store.LoadPreferences().CloseToTray {
+		wailsRuntime.WindowHide(ctx)
+		return true
+	}
+	return false
+}
+
+func (a *App) QuitApplication() {
+	a.mu.Lock()
+	a.forceQuit = true
+	a.mu.Unlock()
+	if a.ctx != nil {
+		wailsRuntime.Quit(a.ctx)
+	}
+}
+
+func (a *App) shutdown(ctx context.Context) {
+	stopSystemTray()
+	if a.syncStop != nil {
+		close(a.syncStop)
+	}
+	if a.engine != nil {
+		a.engine.StopIdleWatchers()
+	}
+	if a.store != nil {
+		_ = a.store.Close()
+	}
+}
+
+func (a *App) restartAutoSyncTimer() {
+	if a.syncTicker != nil {
+		a.syncTicker.Stop()
+	}
+	if a.syncStop != nil {
+		close(a.syncStop)
+		a.syncStop = nil
+	}
+	prefs := a.store.LoadPreferences()
+	if prefs.AutoSyncInterval <= 0 {
+		return
+	}
+	a.syncTicker = time.NewTicker(time.Duration(prefs.AutoSyncInterval) * time.Minute)
+	stop := make(chan struct{})
+	a.syncStop = stop
+	go func() {
+		for {
+			select {
+			case <-a.syncTicker.C:
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+				_, _ = a.engine.SyncAllAccounts(ctx)
+				cancel()
+			case <-stop:
+				return
+			}
+		}
+	}()
+}
+
+// --- Bootstrap & Demo ---
+
+type BootstrapPayload struct {
+	Version     string                  `json:"version"`
+	Accounts    []models.MailAccount    `json:"accounts"`
+	Folders     []models.MailFolder     `json:"folders"`
+	Preferences models.AppPreferences   `json:"preferences"`
+	Providers   []models.ProviderPreset `json:"providers"`
+	MCP         models.MCPInfo          `json:"mcp"`
+	UndoLabel   string                  `json:"undoLabel"`
+}
+
+func (a *App) GetBootstrap() (BootstrapPayload, error) {
+	accs, err := a.store.FetchAccounts()
+	if err != nil {
+		return BootstrapPayload{}, err
+	}
+	folders, err := a.store.FetchFolders()
+	if err != nil {
+		return BootstrapPayload{}, err
+	}
+	undoLbl := ""
+	a.mu.Lock()
+	if len(a.undoStack) > 0 {
+		undoLbl = a.undoStack[len(a.undoStack)-1].Description
+	}
+	a.mu.Unlock()
+	return BootstrapPayload{
+		Version:     models.AppVersion,
+		Accounts:    accs,
+		Folders:     folders,
+		Preferences: a.store.LoadPreferences(),
+		Providers:   models.ProviderPresets,
+		MCP:         a.GetMCPInfo(),
+		UndoLabel:   undoLbl,
+	}, nil
+}
+
+func (a *App) LoadDemoWorkspace() error {
+	return store.SeedDemoWorkspace(a.store)
+}
+
+func (a *App) ExitDemoWorkspace() error {
+	return a.store.DeleteDemoAccounts()
+}
+
+// --- Accounts & OAuth ---
+
+func (a *App) DetectProvider(email string) models.DetectedProvider {
+	return models.DetectProvider(email)
+}
+
+func (a *App) StartOAuthLogin(providerID, customClientID, customClientSecret string) (*models.OAuthTokenBundle, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	return protocols.AuthorizeWithBrowser(ctx, providerID, customClientID, customClientSecret)
+}
+
+func (a *App) TestAccountConnection(acc models.MailAccount, password string, oauthAccessToken string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	return a.engine.TestConnection(ctx, acc, password, oauthAccessToken)
+}
+
+type SaveAccountRequest struct {
+	Account     models.MailAccount       `json:"account"`
+	Password    string                   `json:"password"`
+	OAuthBundle *models.OAuthTokenBundle `json:"oauthBundle,omitempty"`
+}
+
+func (a *App) SaveAccount(req SaveAccountRequest) (models.MailAccount, error) {
+	acc := req.Account
+	if acc.ID == "" {
+		acc.ID = uuid.NewString()
+	}
+	if acc.DisplayName == "" {
+		acc.DisplayName = acc.EmailAddress
+	}
+	acc.IsEnabled = true
+	acc.IsDemo = false
+
+	if acc.AuthMethod == models.AuthOAuth2 && req.OAuthBundle != nil {
+		if err := a.vault.SaveOAuthTokens(acc.ID, *req.OAuthBundle); err != nil {
+			return acc, err
+		}
+	} else if req.Password != "" {
+		if err := a.vault.SavePassword(acc.ID, req.Password); err != nil {
+			return acc, err
+		}
+	}
+	if err := a.store.UpsertAccount(acc); err != nil {
+		return acc, err
+	}
+	// Trigger initial sync in background
+	go func(account models.MailAccount) {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		_, _ = a.engine.SyncAccount(ctx, account)
+		a.engine.StartIdleWatchers()
+	}(acc)
+	return acc, nil
+}
+
+func (a *App) DeleteAccount(accountID string) error {
+	_ = a.vault.DeleteAccountSecrets(accountID)
+	return a.store.DeleteAccount(accountID)
+}
+
+func (a *App) SyncAllAccounts() (int, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	return a.engine.SyncAllAccounts(ctx)
+}
+
+func (a *App) SyncAccount(accountID string) (int, error) {
+	accs, err := a.store.FetchAccounts()
+	if err != nil {
+		return 0, err
+	}
+	for _, acc := range accs {
+		if acc.ID == accountID {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			return a.engine.SyncAccount(ctx, acc)
+		}
+	}
+	return 0, fmt.Errorf("未找到账号")
+}
+
+// --- Messages & Reader ---
+
+type MessageListRequest struct {
+	View          string `json:"view"` // unifiedInbox | unread | starred | todos | sent | drafts | archive | trash | folder
+	AccountID     string `json:"accountId"`
+	FolderID      string `json:"folderId"`
+	SearchText    string `json:"searchText"`
+	Filter        string `json:"filter"` // all | unread | starred | attachments
+}
+
+func (a *App) QueryMessages(req MessageListRequest) ([]models.MailMessage, error) {
+	q := store.MessageQuery{
+		AccountID:  req.AccountID,
+		SearchText: req.SearchText,
+		Limit:      400,
+	}
+	switch req.View {
+	case "unifiedInbox":
+		q.FolderRole = models.RoleInbox
+	case "unread":
+		q.UnreadOnly = true
+	case "starred":
+		q.StarredOnly = true
+	case "todos":
+		q.TodoOnly = true
+	case "sent":
+		q.FolderRole = models.RoleSent
+	case "drafts":
+		q.FolderRole = models.RoleDrafts
+	case "archive":
+		q.FolderRole = models.RoleArchive
+	case "trash":
+		q.FolderRole = models.RoleTrash
+	case "folder":
+		q.FolderID = req.FolderID
+	default:
+		q.FolderRole = models.RoleInbox
+	}
+	switch req.Filter {
+	case "unread":
+		q.UnreadOnly = true
+	case "starred":
+		q.StarredOnly = true
+	case "attachments":
+		q.HasAttachOnly = true
+	}
+
+	msgs, err := a.store.QueryMessages(q)
+	if err != nil {
+		return nil, err
+	}
+	for i := range msgs {
+		msgs[i].Highlights = services.ExtractSmartHighlights(msgs[i].Subject, msgs[i].Snippet)
+	}
+	return msgs, nil
+}
+
+type MessageDetailResult struct {
+	Message             models.MailMessage `json:"message"`
+	PreparedHTML        string             `json:"preparedHtml"`
+	BlockedTrackerCount int                `json:"blockedTrackerCount"`
+	SameSubjectCount    int                `json:"sameSubjectCount"`
+	SameSenderCount     int                `json:"sameSenderCount"`
+}
+
+func (a *App) GetMessageDetail(messageID string) (*MessageDetailResult, error) {
+	msg, err := a.store.FetchMessageDetail(messageID)
+	if err != nil || msg == nil {
+		return nil, err
+	}
+	prefs := a.store.LoadPreferences()
+	msg.Highlights = services.ExtractSmartHighlights(msg.Subject, msg.TextBody+"\n"+msg.Snippet)
+	preparedHTML, blocked := services.PrepareReaderHTML(*msg, prefs.BlockTrackers, prefs.BlockRemoteImages)
+	sameSubj, sameSender, _ := a.store.FetchCorrespondence(messageID)
+
+	return &MessageDetailResult{
+		Message:             *msg,
+		PreparedHTML:        preparedHTML,
+		BlockedTrackerCount: blocked,
+		SameSubjectCount:    len(sameSubj),
+		SameSenderCount:     len(sameSender),
+	}, nil
+}
+
+type CorrespondenceResult struct {
+	SameSubject []models.MailMessage `json:"sameSubject"`
+	SameSender  []models.MailMessage `json:"sameSender"`
+}
+
+func (a *App) GetCorrespondence(messageID string) (CorrespondenceResult, error) {
+	s1, s2, err := a.store.FetchCorrespondence(messageID)
+	return CorrespondenceResult{SameSubject: s1, SameSender: s2}, err
+}
+
+type QuotedBuildResult struct {
+	QuotedHTML        string                      `json:"quotedHtml"`
+	QuotedPlain       string                      `json:"quotedPlain"`
+	InlineAttachments []models.OutgoingAttachment `json:"inlineAttachments"`
+	FileAttachments   []models.OutgoingAttachment `json:"fileAttachments"`
+}
+
+func (a *App) BuildQuotedReply(messageID, style string) (QuotedBuildResult, error) {
+	msg, err := a.store.FetchMessageDetail(messageID)
+	if err != nil || msg == nil {
+		return QuotedBuildResult{}, fmt.Errorf("未找到原始邮件")
+	}
+	qs := protocols.QuoteReply
+	if style == "forward" {
+		qs = protocols.QuoteForward
+	}
+	formattedDate := msg.Date.Format("2006年01月02日 15:04")
+	qHTML := protocols.BuildQuotedBlockHTML(*msg, qs, formattedDate)
+	qPlain := protocols.BuildQuotedPlainText(*msg, qs, formattedDate)
+
+	var inlineAtts, fileAtts []models.OutgoingAttachment
+	for _, att := range msg.Attachments {
+		if len(att.RawData) == 0 {
+			continue
+		}
+		oa := models.OutgoingAttachment{
+			Filename:  att.Filename,
+			MIMEType:  att.MIMEType,
+			DataB64:   base64.StdEncoding.EncodeToString(att.RawData),
+			ContentID: att.ContentID,
+			IsInline:  att.IsInline,
+		}
+		if att.IsInline {
+			inlineAtts = append(inlineAtts, oa)
+		} else if qs == protocols.QuoteForward {
+			fileAtts = append(fileAtts, oa)
+		}
+	}
+	return QuotedBuildResult{
+		QuotedHTML:        qHTML,
+		QuotedPlain:       qPlain,
+		InlineAttachments: inlineAtts,
+		FileAttachments:   fileAtts,
+	}, nil
+}
+
+func (a *App) ToggleRead(messageID string, isRead bool) error {
+	msg, _ := a.store.FetchMessageDetail(messageID)
+	if err := a.store.UpdateMessageRead(messageID, isRead); err != nil {
+		return err
+	}
+	if msg != nil {
+		a.engine.SyncFlagRemote(*msg, `\Seen`, isRead)
+	}
+	return nil
+}
+
+func (a *App) ToggleStar(messageID string, isStarred bool) error {
+	msg, _ := a.store.FetchMessageDetail(messageID)
+	if err := a.store.UpdateMessageStarred(messageID, isStarred); err != nil {
+		return err
+	}
+	if msg != nil {
+		a.engine.SyncFlagRemote(*msg, `\Flagged`, isStarred)
+	}
+	return nil
+}
+
+func (a *App) pushUndo(desc string, snaps []models.MailMessage) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.undoStack = append(a.undoStack, undoEntry{Description: desc, Snapshots: snaps})
+	if len(a.undoStack) > 12 {
+		a.undoStack = a.undoStack[len(a.undoStack)-12:]
+	}
+}
+
+func (a *App) ArchiveMessage(messageID string) error {
+	msg, err := a.store.FetchMessageDetail(messageID)
+	if err != nil || msg == nil {
+		return err
+	}
+	a.pushUndo("撤销归档「"+msg.Subject+"」", []models.MailMessage{*msg})
+	folders, _ := a.store.FetchFolders()
+	destID := msg.AccountID + "::Archive"
+	for _, f := range folders {
+		if f.AccountID == msg.AccountID && f.Role == models.RoleArchive {
+			destID = f.ID
+			break
+		}
+	}
+	return a.store.MoveMessageFolder(messageID, destID, models.RoleArchive)
+}
+
+func (a *App) DeleteMessage(messageID string) error {
+	msg, err := a.store.FetchMessageDetail(messageID)
+	if err != nil || msg == nil {
+		return err
+	}
+	if msg.FolderRole == models.RoleTrash {
+		return a.store.DeleteMessageHard(messageID)
+	}
+	a.pushUndo("撤销删除「"+msg.Subject+"」", []models.MailMessage{*msg})
+	folders, _ := a.store.FetchFolders()
+	destID := msg.AccountID + "::Trash"
+	for _, f := range folders {
+		if f.AccountID == msg.AccountID && f.Role == models.RoleTrash {
+			destID = f.ID
+			break
+		}
+	}
+	return a.store.MoveMessageFolder(messageID, destID, models.RoleTrash)
+}
+
+func (a *App) MoveMessage(messageID, targetFolderID, targetRole string) error {
+	msg, err := a.store.FetchMessageDetail(messageID)
+	if err != nil || msg == nil {
+		return err
+	}
+	a.pushUndo("撤销移动「"+msg.Subject+"」", []models.MailMessage{*msg})
+	return a.store.MoveMessageFolder(messageID, targetFolderID, models.FolderRole(targetRole))
+}
+
+func (a *App) UndoLastAction() (string, error) {
+	a.mu.Lock()
+	if len(a.undoStack) == 0 {
+		a.mu.Unlock()
+		return "", nil
+	}
+	last := a.undoStack[len(a.undoStack)-1]
+	a.undoStack = a.undoStack[:len(a.undoStack)-1]
+	a.mu.Unlock()
+	if err := a.store.UpsertMessages(last.Snapshots); err != nil {
+		return "", err
+	}
+	return "已" + last.Description, nil
+}
+
+func (a *App) UpdateMessageMeta(messageID, label, note, snoozeISO string) error {
+	var snoozeUnix int64
+	if strings.TrimSpace(snoozeISO) != "" {
+		if t, err := time.Parse(time.RFC3339, snoozeISO); err == nil {
+			snoozeUnix = t.Unix()
+		}
+	}
+	return a.store.UpdateMessageMeta(messageID, &label, &note, &snoozeUnix)
+}
+
+func (a *App) SendEmail(req models.SendEmailRequest) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	return a.engine.SendEmail(ctx, req)
+}
+
+func (a *App) SaveDraft(req models.SendEmailRequest) (string, error) {
+	return a.engine.SaveDraft(req)
+}
+
+func (a *App) ComposeFullHTML(userHTML, userPlain, quotedHTML string) string {
+	return protocols.ComposeFullHTML(userHTML, userPlain, quotedHTML)
+}
+
+// --- Attachments ---
+
+func (a *App) GetAttachmentCatalog() ([]models.AttachmentCatalogItem, error) {
+	return a.store.FetchAttachmentCatalog()
+}
+
+func (a *App) SaveAttachmentToDisk(attachmentID string) (string, error) {
+	att, err := a.store.FetchAttachmentBytes(attachmentID)
+	if err != nil {
+		return "", err
+	}
+	dest, err := wailsRuntime.SaveFileDialog(a.ctx, wailsRuntime.SaveDialogOptions{
+		DefaultFilename: att.Filename,
+		Title:           "保存附件",
+	})
+	if err != nil || dest == "" {
+		return "", err
+	}
+	if err := os.WriteFile(dest, att.RawData, 0o644); err != nil {
+		return "", err
+	}
+	return dest, nil
+}
+
+// --- Rules, Contacts, Templates ---
+
+func (a *App) GetRules() ([]models.MailRule, error) { return a.store.FetchRules() }
+
+func (a *App) SaveRule(r models.MailRule) (models.MailRule, error) {
+	if r.ID == "" {
+		r.ID = uuid.NewString()
+	}
+	return r, a.store.UpsertRule(r)
+}
+
+func (a *App) DeleteRule(id string) error { return a.store.DeleteRule(id) }
+
+func (a *App) RunRulesNow() (int, error) { return a.engine.RunRulesNow() }
+
+func (a *App) GetContacts() ([]models.ContactSummary, error) { return a.store.FetchContacts() }
+
+func (a *App) ToggleVIPContact(address string) (bool, error) {
+	return a.store.ToggleVIPContact(address)
+}
+
+func (a *App) GetTemplates() ([]models.MailTemplate, error) {
+	_ = a.store.EnsureBuiltInTemplates()
+	return a.store.FetchTemplates()
+}
+
+func (a *App) SaveTemplate(t models.MailTemplate) (models.MailTemplate, error) {
+	if t.ID == "" {
+		t.ID = uuid.NewString()
+	}
+	return t, a.store.UpsertTemplate(t)
+}
+
+func (a *App) DeleteTemplate(id string) error { return a.store.DeleteTemplate(id) }
+
+// --- Preferences & Privacy Lock ---
+
+func (a *App) GetPreferences() models.AppPreferences { return a.store.LoadPreferences() }
+
+func (a *App) SavePreferences(prefs models.AppPreferences) error {
+	if err := a.store.SavePreferences(prefs); err != nil {
+		return err
+	}
+	a.restartAutoSyncTimer()
+	return nil
+}
+
+func (a *App) SetPrivacyPIN(pin string) error {
+	prefs := a.store.LoadPreferences()
+	if strings.TrimSpace(pin) == "" {
+		prefs.PrivacyPINHash = ""
+		prefs.LockOnLaunch = false
+	} else {
+		prefs.PrivacyPINHash = security.HashPIN(pin)
+	}
+	return a.store.SavePreferences(prefs)
+}
+
+func (a *App) VerifyPrivacyPIN(pin string) bool {
+	prefs := a.store.LoadPreferences()
+	if prefs.PrivacyPINHash == "" {
+		return true
+	}
+	return security.HashPIN(pin) == prefs.PrivacyPINHash
+}
+
+// --- Storage & Backup ---
+
+func (a *App) GetStorageStatus() models.StorageStatus {
+	accCnt, msgCnt, attCnt := a.store.Counts()
+	var dbKB int64
+	if st, err := os.Stat(a.store.DBPath()); err == nil {
+		dbKB = st.Size() / 1024
+	}
+	return models.StorageStatus{
+		ActiveDir:       a.dataDir,
+		DefaultDir:      security.DefaultDataDir(),
+		OneDriveDir:     security.DetectOneDriveDir(),
+		DatabaseSizeKB:  dbKB,
+		MessageCount:    msgCnt,
+		AccountCount:    accCnt,
+		AttachmentCount: attCnt,
+		Backups:         security.ListBackups(a.dataDir),
+	}
+}
+
+func (a *App) UpdateAccountMeta(accountID, displayName, color, signature string) error {
+	accs, err := a.store.FetchAccounts()
+	if err != nil {
+		return err
+	}
+	for _, acc := range accs {
+		if acc.ID == accountID {
+			if strings.TrimSpace(displayName) != "" {
+				acc.DisplayName = strings.TrimSpace(displayName)
+			}
+			if color != "" {
+				acc.Color = models.AccountColor(color)
+			}
+			acc.Signature = signature
+			return a.store.UpsertAccount(acc)
+		}
+	}
+	return fmt.Errorf("未找到账号")
+}
+
+func (a *App) BatchAction(messageIDs []string, action string) (int, error) {
+	if len(messageIDs) == 0 {
+		return 0, nil
+	}
+	var snaps []models.MailMessage
+	for _, id := range messageIDs {
+		if m, _ := a.store.FetchMessageDetail(id); m != nil {
+			snaps = append(snaps, *m)
+		}
+	}
+	if action == "archive" || action == "delete" {
+		a.pushUndo(fmt.Sprintf("撤销批量操作 (%d 封)", len(snaps)), snaps)
+	}
+	folders, _ := a.store.FetchFolders()
+	count := 0
+	for _, m := range snaps {
+		switch action {
+		case "read":
+			_ = a.store.UpdateMessageRead(m.ID, true)
+			a.engine.SyncFlagRemote(m, `\Seen`, true)
+		case "unread":
+			_ = a.store.UpdateMessageRead(m.ID, false)
+			a.engine.SyncFlagRemote(m, `\Seen`, false)
+		case "star":
+			_ = a.store.UpdateMessageStarred(m.ID, true)
+			a.engine.SyncFlagRemote(m, `\Flagged`, true)
+		case "archive":
+			dest := m.AccountID + "::Archive"
+			for _, f := range folders {
+				if f.AccountID == m.AccountID && f.Role == models.RoleArchive {
+					dest = f.ID
+					break
+				}
+			}
+			_ = a.store.MoveMessageFolder(m.ID, dest, models.RoleArchive)
+		case "delete":
+			if m.FolderRole == models.RoleTrash {
+				_ = a.store.DeleteMessageHard(m.ID)
+			} else {
+				dest := m.AccountID + "::Trash"
+				for _, f := range folders {
+					if f.AccountID == m.AccountID && f.Role == models.RoleTrash {
+						dest = f.ID
+						break
+					}
+				}
+				_ = a.store.MoveMessageFolder(m.ID, dest, models.RoleTrash)
+			}
+		}
+		count++
+	}
+	return count, nil
+}
+
+func (a *App) ChooseAndMigrateStorageDir() (string, error) {
+	dir, err := wailsRuntime.OpenDirectoryDialog(a.ctx, wailsRuntime.OpenDialogOptions{
+		Title: "选择 UniMail 邮件数据存储目录",
+	})
+	if err != nil || dir == "" {
+		return "", err
+	}
+	return a.MigrateStorageDirTo(dir)
+}
+
+func (a *App) MigrateStorageDirTo(targetDir string) (string, error) {
+	targetDir = strings.TrimSpace(targetDir)
+	if targetDir == "" {
+		return "", fmt.Errorf("请先输入或选择目标目录")
+	}
+	// Safely flush & close live DB before copying so SQLite WAL is 100% consistent
+	if a.engine != nil {
+		a.engine.StopIdleWatchers()
+	}
+	if a.store != nil {
+		_ = a.store.Close()
+		a.store = nil
+	}
+	if err := security.SetCustomDataDir(targetDir, true); err != nil {
+		_ = a.openDataDir(a.dataDir)
+		return "", err
+	}
+	if err := a.openDataDir(targetDir); err != nil {
+		return "", err
+	}
+	a.engine.StartIdleWatchers()
+	a.restartAutoSyncTimer()
+	return targetDir, nil
+}
+
+func (a *App) ResetStorageToDefault() (string, error) {
+	def := security.DefaultDataDir()
+	if err := security.ResetCustomDataDir(); err != nil {
+		return "", err
+	}
+	return a.MigrateStorageDirTo(def)
+}
+
+func (a *App) UseOneDriveStorage() (string, error) {
+	od := security.DetectOneDriveDir()
+	if od == "" {
+		return "", fmt.Errorf("未检测到本机 OneDrive 目录，请使用「浏览选择目录」指定任意云盘文件夹")
+	}
+	return a.MigrateStorageDirTo(od)
+}
+
+func (a *App) RestoreBackupNow(backupDir string) error {
+	if a.engine != nil {
+		a.engine.StopIdleWatchers()
+	}
+	if a.store != nil {
+		_ = a.store.Close()
+		a.store = nil
+	}
+	if err := security.RestoreBackupSnapshot(backupDir, a.dataDir); err != nil {
+		_ = a.openDataDir(a.dataDir)
+		return err
+	}
+	if err := a.openDataDir(a.dataDir); err != nil {
+		return err
+	}
+	a.engine.StartIdleWatchers()
+	a.restartAutoSyncTimer()
+	return nil
+}
+
+func (a *App) CreateBackupNow() (string, error) {
+	return security.CreateBackupSnapshot(a.dataDir, a.store.BackupTo)
+}
+
+func (a *App) OpenDataFolder() error {
+	switch runtime.GOOS {
+	case "windows":
+		return exec.Command("explorer", a.dataDir).Start()
+	case "darwin":
+		return exec.Command("open", a.dataDir).Start()
+	default:
+		return exec.Command("xdg-open", a.dataDir).Start()
+	}
+}
+
+func (a *App) startAutoUpdateChecker() {
+	go func() {
+		select {
+		case <-time.After(5 * time.Second):
+		case <-a.ctx.Done():
+			return
+		}
+		for {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			res, err := services.CheckForUpdates(ctx)
+			cancel()
+			if err == nil && res.HasUpdate && a.ctx != nil {
+				wailsRuntime.EventsEmit(a.ctx, "app:update-available", res)
+			}
+			select {
+			case <-time.After(6 * time.Hour):
+			case <-a.ctx.Done():
+				return
+			}
+		}
+	}()
+}
+
+func (a *App) CheckForUpdates() (services.UpdateCheckResult, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	return services.CheckForUpdates(ctx)
+}
+
+func (a *App) DownloadAndInstallUpdate(downloadURL, expectedSHA256 string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	dest, err := services.DownloadAndLaunchInstaller(ctx, downloadURL, expectedSHA256)
+	if err != nil {
+		return dest, err
+	}
+	if strings.HasSuffix(strings.ToLower(dest), ".exe") {
+		go func() {
+			time.Sleep(1200 * time.Millisecond)
+			a.QuitApplication()
+		}()
+	}
+	return dest, nil
+}
+
+// --- Native MCP Info ---
+
+func (a *App) GetMCPInfo() models.MCPInfo {
+	exe, _ := os.Executable()
+	exeDir := filepath.Dir(exe)
+	binName := "unimail-mcp"
+	if runtime.GOOS == "windows" {
+		binName = "unimail-mcp.exe"
+	}
+	cand := filepath.Join(exeDir, binName)
+	exists := false
+	if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+		exists = true
+	} else if runtime.GOOS == "windows" {
+		cand = `C:\Program Files\UniMail\unimail-mcp.exe`
+	}
+
+	cfg := map[string]any{
+		"mcpServers": map[string]any{
+			"unimail": map[string]any{
+				"command": cand,
+			},
+		},
+	}
+	raw, _ := json.MarshalIndent(cfg, "", "  ")
+	return models.MCPInfo{
+		BinaryPath:   cand,
+		BinaryExists: exists,
+		ConfigJSON:   string(raw),
+		ToolCount:    len(services.MCPToolSchemas()),
+	}
+}

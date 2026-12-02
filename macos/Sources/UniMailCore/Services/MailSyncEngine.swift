@@ -1,0 +1,1158 @@
+import Foundation
+
+public struct SyncAccountOutcome: Sendable {
+    public let newUnreadInboxMessages: [MailMessage]
+    public let syncedFolderCount: Int
+
+    public init(newUnreadInboxMessages: [MailMessage] = [], syncedFolderCount: Int = 0) {
+        self.newUnreadInboxMessages = newUnreadInboxMessages
+        self.syncedFolderCount = syncedFolderCount
+    }
+}
+
+public enum SyncError: LocalizedError {
+    case missingCredentials(String)
+    case folderNotFound
+
+    public var errorDescription: String? {
+        switch self {
+        case .missingCredentials(let email):
+            return "未在加密凭据库中找到 \(email) 的授权码或 OAuth 令牌，请重新验证该账号"
+        case .folderNotFound:
+            return "未找到目标邮件文件夹"
+        }
+    }
+}
+
+/// Orchestrates IMAP/SMTP connectivity tests, incremental multi-account sync,
+/// on-demand MIME body fetching, flag updates, and outgoing mail delivery.
+/// Transparently supports both Password/Auth-Code login AND OAuth 2.0 (XOAUTH2) with auto-refresh.
+public actor MailSyncEngine {
+    public let store: MailStore
+    public let secretStore: SecretStore
+
+    public init(store: MailStore, secretStore: SecretStore) {
+        self.store = store
+        self.secretStore = secretStore
+    }
+
+    // MARK: - Unified Dual-Auth Helpers (Password + OAuth 2.0 XOAUTH2)
+
+    private func resolveAccessToken(for account: MailAccount, overrideSecret: String? = nil) async throws -> String {
+        if let overrideSecret, !overrideSecret.isEmpty {
+            if let bundle = OAuthTokenBundle.decode(from: overrideSecret) {
+                if !bundle.isExpiredOrExpiringSoon {
+                    return bundle.accessToken
+                }
+                let refreshed = try await OAuthService.refreshAccessToken(bundle: bundle)
+                return refreshed.accessToken
+            }
+            return overrideSecret
+        }
+        return try await OAuthService.validAccessToken(for: account, secretStore: secretStore)
+    }
+
+    private func resolvePassword(for account: MailAccount, overrideSecret: String? = nil) throws -> String {
+        if let overrideSecret, !overrideSecret.isEmpty {
+            return overrideSecret
+        }
+        guard let saved = try secretStore.loadPassword(forAccount: account.id), !saved.isEmpty else {
+            throw SyncError.missingCredentials(account.emailAddress)
+        }
+        return saved
+    }
+
+    private func oauthAuthUsername(for account: MailAccount) -> String {
+        let user = account.username.trimmingCharacters(in: .whitespacesAndNewlines)
+        if user.contains("@") { return user }
+        return account.emailAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func authenticateIMAP(_ client: IMAPClient, account: MailAccount, overrideSecret: String? = nil) async throws {
+        switch account.authMethod {
+        case .oauth2:
+            let token = try await resolveAccessToken(for: account, overrideSecret: overrideSecret)
+            try await client.authenticateXOAuth2(
+                username: oauthAuthUsername(for: account),
+                accessToken: token,
+                sendIMAPID: account.requiresIMAPID
+            )
+        case .password:
+            let pwd = try resolvePassword(for: account, overrideSecret: overrideSecret)
+            try await client.login(
+                username: account.username,
+                password: pwd,
+                sendIMAPID: account.requiresIMAPID
+            )
+        }
+    }
+
+    private func connectAndAuthenticateSMTP(_ client: SMTPClient, account: MailAccount, overrideSecret: String? = nil) async throws {
+        switch account.authMethod {
+        case .oauth2:
+            let token = try await resolveAccessToken(for: account, overrideSecret: overrideSecret)
+            try await client.connectAndAuthenticateXOAuth2(
+                username: oauthAuthUsername(for: account),
+                accessToken: token
+            )
+        case .password:
+            let pwd = try resolvePassword(for: account, overrideSecret: overrideSecret)
+            try await client.connectAndAuthenticate(username: account.username, password: pwd)
+        }
+    }
+
+    // MARK: - Live Connection Diagnostics (Add Account Wizard)
+
+    /// `password` carries either the app password OR the serialized `OAuthTokenBundle` JSON for `.oauth2` accounts.
+    public func testConnection(account: MailAccount, password: String) async -> ConnectionTestResult {
+        async let imapOutcome = testIMAP(account: account, secret: password)
+        async let smtpOutcome = testSMTP(account: account, secret: password)
+        let (imap, smtp) = await (imapOutcome, smtpOutcome)
+
+        return ConnectionTestResult(
+            imapSuccess: imap.success,
+            imapDetail: imap.detail,
+            imapFolderCount: imap.folderCount,
+            smtpSuccess: smtp.success,
+            smtpDetail: smtp.detail
+        )
+    }
+
+    private func testIMAP(account: MailAccount, secret: String) async -> (success: Bool, detail: String, folderCount: Int) {
+        let client = IMAPClient(
+            host: account.imapHost,
+            port: account.imapPort,
+            security: account.imapSecurity,
+            timeout: 15
+        )
+        do {
+            try await client.connect()
+            try await authenticateIMAP(client, account: account, overrideSecret: secret.isEmpty ? nil : secret)
+            let boxes = try await client.listMailboxes()
+            _ = try await client.select(mailbox: "INBOX")
+            await client.logout()
+            let authLabel = account.authMethod == .oauth2 ? "XOAUTH2" : "IMAP"
+            return (true, "\(authLabel) 连接与收件箱验证成功（发现 \(boxes.count) 个文件夹）", boxes.count)
+        } catch {
+            await client.logout()
+            return (false, error.localizedDescription, 0)
+        }
+    }
+
+    private func testSMTP(account: MailAccount, secret: String) async -> (success: Bool, detail: String) {
+        let client = SMTPClient(
+            host: account.smtpHost,
+            port: account.smtpPort,
+            security: account.smtpSecurity,
+            timeout: 15
+        )
+        do {
+            try await connectAndAuthenticateSMTP(client, account: account, overrideSecret: secret.isEmpty ? nil : secret)
+            await client.quit()
+            let authLabel = account.authMethod == .oauth2 ? "SMTP XOAUTH2" : "SMTP"
+            return (true, "\(authLabel) 发信服务认证成功")
+        } catch {
+            await client.quit()
+            return (false, error.localizedDescription)
+        }
+    }
+
+    // MARK: - Account Sync
+
+    @discardableResult
+    public func syncAccount(_ account: MailAccount, maxMessagesPerFolder: Int = 35) async throws -> SyncAccountOutcome {
+        if account.isDemo {
+            var updated = account
+            updated.lastSyncDate = Date()
+            updated.lastError = nil
+            try await store.upsertAccount(updated)
+            return SyncAccountOutcome(newUnreadInboxMessages: [], syncedFolderCount: 0)
+        }
+
+        let client = IMAPClient(
+            host: account.imapHost,
+            port: account.imapPort,
+            security: account.imapSecurity,
+            timeout: 25
+        )
+
+        var workingAccount = account
+        var newlyArrivedUnreadInbox: [MailMessage] = []
+        do {
+            try await client.connect()
+            try await authenticateIMAP(client, account: account)
+
+            let mailboxes = try await client.listMailboxes()
+            let existingFolders = try await store.fetchFolders(accountId: account.id)
+            let existingByImap = Dictionary(uniqueKeysWithValues: existingFolders.map { ($0.imapName, $0) })
+
+            var syncedFolders: [MailFolder] = []
+            for box in mailboxes {
+                let prev = existingByImap[box.rawName]
+                let folder = MailFolder(
+                    accountId: account.id,
+                    imapName: box.rawName,
+                    displayName: box.role == .inbox ? "收件箱" : box.decodedName,
+                    delimiter: box.delimiter,
+                    role: box.role,
+                    unreadCount: prev?.unreadCount ?? 0,
+                    totalCount: prev?.totalCount ?? 0,
+                    uidValidity: prev?.uidValidity ?? 0,
+                    highestUID: prev?.highestUID ?? 0
+                )
+                syncedFolders.append(folder)
+            }
+
+            if !syncedFolders.contains(where: { $0.role == .inbox }) {
+                syncedFolders.insert(
+                    MailFolder(accountId: account.id, imapName: "INBOX", displayName: "收件箱", role: .inbox),
+                    at: 0
+                )
+            }
+            try await store.upsertFolders(syncedFolders)
+
+            let priorityRoles: Set<FolderRole> = [.inbox, .sent, .drafts, .archive, .trash]
+            let targetFolders = syncedFolders.filter { priorityRoles.contains($0.role) }
+
+            for var folder in targetFolders {
+                do {
+                    let status = try await client.select(mailbox: folder.imapName)
+                    // Handle IMAP UIDVALIDITY reset cleanly (purge stale UIDs from old epoch)
+                    if folder.uidValidity != 0 && status.uidValidity != 0 && folder.uidValidity != status.uidValidity {
+                        try await store.resetFolderForUIDValidityChange(folderId: folder.id, newUIDValidity: status.uidValidity)
+                        folder.uidValidity = status.uidValidity
+                        folder.highestUID = 0
+                    }
+
+                    let isIncrementalSync = (folder.highestUID > 0 && folder.uidValidity == status.uidValidity)
+
+                    // Bidirectional reconciliation on INBOX: sync read/star/delete changes made on phone/webmail
+                    if isIncrementalSync && folder.role == .inbox,
+                       let bounds = try? await store.fetchRecentUIDBounds(inFolderId: folder.id, limit: 60) {
+                        if let remoteFlags = try? await client.fetchFlags(from: bounds.minUID, to: bounds.maxUID) {
+                            _ = try? await store.reconcileRemoteFolderFlags(
+                                folderId: folder.id,
+                                remoteFlags: remoteFlags,
+                                minUID: bounds.minUID,
+                                maxUID: bounds.maxUID
+                            )
+                        }
+                    }
+
+                    let startAfterUID = isIncrementalSync ? folder.highestUID : 0
+                    let uids = try await client.searchAllUIDs(afterUID: startAfterUID)
+
+                    let recentUIDs = Array(uids.suffix(maxMessagesPerFolder))
+                    if !recentUIDs.isEmpty {
+                        let fetched = try await client.fetchHeaders(uids: recentUIDs)
+                        var parsedMessages: [MailMessage] = []
+                        for item in fetched {
+                            let msgId = "\(folder.id)::\(item.uid)"
+                            let parsed = MIMEParser.parse(rawData: item.rawData, messageId: msgId)
+                            let hasAttHint = (MIMEParser.parseHeaders(item.rawData)["content-type"] ?? "")
+                                .localizedCaseInsensitiveContains("multipart/mixed")
+                            let msg = MailMessage(
+                                accountId: account.id,
+                                folderId: folder.id,
+                                folderRole: folder.role,
+                                uid: item.uid,
+                                messageIdHeader: parsed.messageId,
+                                inReplyTo: parsed.inReplyTo,
+                                references: parsed.references,
+                                subject: parsed.subject,
+                                from: parsed.from,
+                                to: parsed.to,
+                                cc: parsed.cc,
+                                date: parsed.date,
+                                snippet: parsed.snippet,
+                                textBody: nil,
+                                htmlBody: nil,
+                                isRead: item.isRead,
+                                isStarred: item.isStarred,
+                                hasAttachments: hasAttHint,
+                                isBodyLoaded: false,
+                                size: item.size
+                            )
+                            parsedMessages.append(msg)
+
+                            if isIncrementalSync && folder.role == .inbox && !item.isRead {
+                                newlyArrivedUnreadInbox.append(msg)
+                            }
+                        }
+                        try await store.upsertMessages(parsedMessages)
+
+                        if folder.role == .inbox {
+                            let alreadyLoaded = (try? await store.loadedMessageUIDs(inFolderId: folder.id)) ?? []
+                            for uid in recentUIDs.suffix(5).reversed() where !alreadyLoaded.contains(uid) {
+                                if let full = try? await client.fetchFullMessage(uid: uid) {
+                                    let msgId = "\(folder.id)::\(full.uid)"
+                                    let parsed = MIMEParser.parse(rawData: full.rawData, messageId: msgId)
+                                    let nonInlineAttachments = parsed.attachments.filter { !$0.isInline }
+                                    let fullMsg = MailMessage(
+                                        accountId: account.id,
+                                        folderId: folder.id,
+                                        folderRole: folder.role,
+                                        uid: full.uid,
+                                        messageIdHeader: parsed.messageId,
+                                        inReplyTo: parsed.inReplyTo,
+                                        references: parsed.references,
+                                        subject: parsed.subject,
+                                        from: parsed.from,
+                                        to: parsed.to,
+                                        cc: parsed.cc,
+                                        date: parsed.date,
+                                        snippet: parsed.snippet,
+                                        textBody: parsed.textBody,
+                                        htmlBody: parsed.htmlBody,
+                                        isRead: full.isRead,
+                                        isStarred: full.isStarred,
+                                        hasAttachments: !nonInlineAttachments.isEmpty,
+                                        isBodyLoaded: true,
+                                        size: full.size,
+                                        attachments: parsed.attachments,
+                                        readReceiptTo: parsed.readReceiptTo
+                                    )
+                                    try await store.upsertMessage(fullMsg)
+                                }
+                            }
+                        }
+
+                        if let maxUID = recentUIDs.max() {
+                            folder.highestUID = max(folder.highestUID, maxUID)
+                        }
+                    }
+                    folder.uidValidity = status.uidValidity
+                    folder.totalCount = max(folder.totalCount, status.exists)
+                    try await store.upsertFolders([folder])
+                } catch {
+                    continue
+                }
+            }
+
+            await client.logout()
+
+            // Execute enabled Mail Auto-Rules against newly arrived INBOX messages
+            if !newlyArrivedUnreadInbox.isEmpty {
+                let enabledRules = ((try? await store.fetchRules()) ?? []).filter(\.isEnabled)
+                if !enabledRules.isEmpty {
+                    let suppressedIds = await applyRules(
+                        enabledRules,
+                        to: newlyArrivedUnreadInbox,
+                        account: workingAccount,
+                        accountFolders: syncedFolders
+                    )
+                    if !suppressedIds.isEmpty {
+                        newlyArrivedUnreadInbox.removeAll { suppressedIds.contains($0.id) }
+                    }
+                }
+            }
+
+            workingAccount.lastSyncDate = Date()
+            workingAccount.lastError = nil
+            try await store.upsertAccount(workingAccount)
+            return SyncAccountOutcome(
+                newUnreadInboxMessages: newlyArrivedUnreadInbox,
+                syncedFolderCount: targetFolders.count
+            )
+        } catch {
+            await client.logout()
+            workingAccount.lastError = error.localizedDescription
+            try? await store.upsertAccount(workingAccount)
+            throw error
+        }
+    }
+
+    /// On-demand sync for ANY specific folder (including custom folders, Junk, Trash, Archive).
+    @discardableResult
+    public func syncFolder(_ folder: MailFolder, account: MailAccount, maxMessages: Int = 35) async throws -> Int {
+        guard !account.isDemo else { return 0 }
+        let client = IMAPClient(
+            host: account.imapHost,
+            port: account.imapPort,
+            security: account.imapSecurity,
+            timeout: 25
+        )
+        defer { Task { await client.logout() } }
+
+        try await client.connect()
+        try await authenticateIMAP(client, account: account)
+
+        var updatedFolder = folder
+        let status = try await client.select(mailbox: folder.imapName)
+        let isIncremental = (folder.highestUID > 0 && folder.uidValidity == status.uidValidity)
+        let uids = try await client.searchAllUIDs(afterUID: isIncremental ? folder.highestUID : 0)
+        let recentUIDs = Array(uids.suffix(maxMessages))
+        guard !recentUIDs.isEmpty else {
+            updatedFolder.uidValidity = status.uidValidity
+            updatedFolder.totalCount = max(updatedFolder.totalCount, status.exists)
+            try await store.upsertFolders([updatedFolder])
+            return 0
+        }
+
+        let fetched = try await client.fetchHeaders(uids: recentUIDs)
+        let parsedMessages = parseHeaderBatch(fetched, accountId: account.id, folder: folder)
+        try await store.upsertMessages(parsedMessages)
+        if let maxUID = recentUIDs.max() {
+            updatedFolder.highestUID = max(updatedFolder.highestUID, maxUID)
+        }
+        updatedFolder.uidValidity = status.uidValidity
+        updatedFolder.totalCount = max(updatedFolder.totalCount, status.exists)
+        try await store.upsertFolders([updatedFolder])
+        return parsedMessages.count
+    }
+
+    /// Paginates older historical messages strictly before the lowest synced UID in a folder.
+    @discardableResult
+    public func loadOlderMessages(in folder: MailFolder, account: MailAccount, pageSize: Int = 35) async throws -> Int {
+        guard !account.isDemo else { return 0 }
+        guard let lowest = try await store.lowestUID(inFolderId: folder.id), lowest > 1 else {
+            return 0
+        }
+
+        let client = IMAPClient(
+            host: account.imapHost,
+            port: account.imapPort,
+            security: account.imapSecurity,
+            timeout: 25
+        )
+        defer { Task { await client.logout() } }
+
+        try await client.connect()
+        try await authenticateIMAP(client, account: account)
+        _ = try await client.select(mailbox: folder.imapName)
+
+        let olderUIDs = try await client.searchOlderUIDs(beforeUID: lowest)
+        let batchUIDs = Array(olderUIDs.suffix(pageSize))
+        guard !batchUIDs.isEmpty else { return 0 }
+
+        let fetched = try await client.fetchHeaders(uids: batchUIDs)
+        let parsedMessages = parseHeaderBatch(fetched, accountId: account.id, folder: folder)
+        try await store.upsertMessages(parsedMessages)
+        return parsedMessages.count
+    }
+
+    private func parseHeaderBatch(_ fetched: [IMAPFetchedMessage], accountId: UUID, folder: MailFolder) -> [MailMessage] {
+        fetched.map { item in
+            let msgId = "\(folder.id)::\(item.uid)"
+            let parsed = MIMEParser.parse(rawData: item.rawData, messageId: msgId)
+            let hasAttHint = (MIMEParser.parseHeaders(item.rawData)["content-type"] ?? "")
+                .localizedCaseInsensitiveContains("multipart/mixed")
+            return MailMessage(
+                accountId: accountId,
+                folderId: folder.id,
+                folderRole: folder.role,
+                uid: item.uid,
+                messageIdHeader: parsed.messageId,
+                inReplyTo: parsed.inReplyTo,
+                references: parsed.references,
+                subject: parsed.subject,
+                from: parsed.from,
+                to: parsed.to,
+                cc: parsed.cc,
+                date: parsed.date,
+                snippet: parsed.snippet,
+                textBody: nil,
+                htmlBody: nil,
+                isRead: item.isRead,
+                isStarred: item.isStarred,
+                hasAttachments: hasAttHint,
+                isBodyLoaded: false,
+                size: item.size
+            )
+        }
+    }
+
+    // MARK: - On-Demand Full Body Fetch
+
+    public func loadMessageDetail(messageId: String, account: MailAccount, folder: MailFolder?) async throws -> MailMessage? {
+        guard let existing = try await store.fetchMessageDetail(id: messageId) else {
+            return nil
+        }
+        if existing.isBodyLoaded || account.isDemo {
+            return existing
+        }
+        guard let folder else { return existing }
+
+        let client = IMAPClient(
+            host: account.imapHost,
+            port: account.imapPort,
+            security: account.imapSecurity,
+            timeout: 25
+        )
+        defer {
+            Task { await client.logout() }
+        }
+
+        try await client.connect()
+        try await authenticateIMAP(client, account: account)
+        _ = try await client.select(mailbox: folder.imapName)
+
+        guard let full = try await client.fetchFullMessage(uid: existing.uid) else {
+            return existing
+        }
+        let parsed = MIMEParser.parse(rawData: full.rawData, messageId: existing.id)
+        let nonInlineAttachments = parsed.attachments.filter { !$0.isInline }
+
+        var enriched = existing
+        enriched.subject = parsed.subject
+        enriched.from = parsed.from
+        enriched.to = parsed.to
+        enriched.cc = parsed.cc
+        enriched.snippet = parsed.snippet
+        enriched.textBody = parsed.textBody
+        enriched.htmlBody = parsed.htmlBody
+        enriched.hasAttachments = !nonInlineAttachments.isEmpty
+        enriched.isBodyLoaded = true
+        enriched.attachments = parsed.attachments
+        enriched.readReceiptTo = parsed.readReceiptTo ?? enriched.readReceiptTo
+
+        try await store.upsertMessage(enriched)
+        return enriched
+    }
+
+    // MARK: - Message Mutations (Read / Star / Delete / Archive + Instant Local-First Helpers)
+
+    public func batchSetRead(messages: [MailMessage], isRead: Bool, accountsById: [UUID: MailAccount], foldersById: [String: MailFolder]) async throws {
+        try await store.batchSetMessagesRead(ids: messages.map(\.id), isRead: isRead)
+        await pushRemoteBatchRead(messages: messages, isRead: isRead, accountsById: accountsById, foldersById: foldersById)
+    }
+
+    public func pushRemoteBatchRead(messages: [MailMessage], isRead: Bool, accountsById: [UUID: MailAccount], foldersById: [String: MailFolder]) async {
+        let groupedByAccount = Dictionary(grouping: messages, by: \.accountId)
+        for (accId, accMessages) in groupedByAccount {
+            guard let acc = accountsById[accId], !acc.isDemo else { continue }
+            let client = IMAPClient(host: acc.imapHost, port: acc.imapPort, security: acc.imapSecurity)
+            do {
+                try await client.connect()
+                try await authenticateIMAP(client, account: acc)
+                let byFolder = Dictionary(grouping: accMessages, by: \.folderId)
+                for (fid, folderMsgs) in byFolder {
+                    guard let folder = foldersById[fid] else { continue }
+                    _ = try await client.select(mailbox: folder.imapName)
+                    for m in folderMsgs {
+                        try? await client.setSeen(uid: m.uid, isRead: isRead)
+                    }
+                }
+                await client.logout()
+            } catch {
+                await client.logout()
+            }
+        }
+    }
+
+    public func batchSetStarred(messages: [MailMessage], isStarred: Bool, accountsById: [UUID: MailAccount], foldersById: [String: MailFolder]) async throws {
+        try await store.batchSetMessagesStarred(ids: messages.map(\.id), isStarred: isStarred)
+        await pushRemoteBatchStarred(messages: messages, isStarred: isStarred, accountsById: accountsById, foldersById: foldersById)
+    }
+
+    public func pushRemoteBatchStarred(messages: [MailMessage], isStarred: Bool, accountsById: [UUID: MailAccount], foldersById: [String: MailFolder]) async {
+        let groupedByAccount = Dictionary(grouping: messages, by: \.accountId)
+        for (accId, accMessages) in groupedByAccount {
+            guard let acc = accountsById[accId], !acc.isDemo else { continue }
+            let client = IMAPClient(host: acc.imapHost, port: acc.imapPort, security: acc.imapSecurity)
+            do {
+                try await client.connect()
+                try await authenticateIMAP(client, account: acc)
+                let byFolder = Dictionary(grouping: accMessages, by: \.folderId)
+                for (fid, folderMsgs) in byFolder {
+                    guard let folder = foldersById[fid] else { continue }
+                    _ = try await client.select(mailbox: folder.imapName)
+                    for m in folderMsgs where m.uid > 0 {
+                        try? await client.setFlagged(uid: m.uid, isStarred: isStarred)
+                    }
+                }
+                await client.logout()
+            } catch {
+                await client.logout()
+            }
+        }
+    }
+
+    public func batchDelete(messages: [MailMessage], accountsById: [UUID: MailAccount], foldersById: [String: MailFolder]) async throws {
+        try await store.batchDeleteMessages(ids: messages.map(\.id))
+        await pushRemoteBatchDelete(messages: messages, accountsById: accountsById, foldersById: foldersById)
+    }
+
+    public func pushRemoteBatchDelete(messages: [MailMessage], accountsById: [UUID: MailAccount], foldersById: [String: MailFolder]) async {
+        let groupedByAccount = Dictionary(grouping: messages, by: \.accountId)
+        for (accId, accMessages) in groupedByAccount {
+            guard let acc = accountsById[accId], !acc.isDemo else { continue }
+            let client = IMAPClient(host: acc.imapHost, port: acc.imapPort, security: acc.imapSecurity)
+            do {
+                try await client.connect()
+                try await authenticateIMAP(client, account: acc)
+                let byFolder = Dictionary(grouping: accMessages, by: \.folderId)
+                for (fid, folderMsgs) in byFolder {
+                    guard let folder = foldersById[fid] else { continue }
+                    _ = try await client.select(mailbox: folder.imapName)
+                    for m in folderMsgs where m.uid > 0 {
+                        try? await client.deleteMessage(uid: m.uid)
+                    }
+                }
+                await client.logout()
+            } catch {
+                await client.logout()
+            }
+        }
+    }
+
+    public func setRead(message: MailMessage, isRead: Bool, account: MailAccount, folder: MailFolder?) async throws {
+        try await store.setMessageRead(id: message.id, isRead: isRead)
+        await pushRemoteRead(message: message, isRead: isRead, account: account, folder: folder)
+    }
+
+    public func pushRemoteRead(message: MailMessage, isRead: Bool, account: MailAccount, folder: MailFolder?) async {
+        guard !account.isDemo, message.uid > 0, let folder else { return }
+        let client = IMAPClient(host: account.imapHost, port: account.imapPort, security: account.imapSecurity)
+        do {
+            try await client.connect()
+            try await authenticateIMAP(client, account: account)
+            _ = try await client.select(mailbox: folder.imapName)
+            try await client.setSeen(uid: message.uid, isRead: isRead)
+            await client.logout()
+        } catch {
+            await client.logout()
+        }
+    }
+
+    public func setStarred(message: MailMessage, isStarred: Bool, account: MailAccount, folder: MailFolder?) async throws {
+        try await store.setMessageStarred(id: message.id, isStarred: isStarred)
+        await pushRemoteStarred(message: message, isStarred: isStarred, account: account, folder: folder)
+    }
+
+    public func pushRemoteStarred(message: MailMessage, isStarred: Bool, account: MailAccount, folder: MailFolder?) async {
+        guard !account.isDemo, message.uid > 0, let folder else { return }
+        let client = IMAPClient(host: account.imapHost, port: account.imapPort, security: account.imapSecurity)
+        do {
+            try await client.connect()
+            try await authenticateIMAP(client, account: account)
+            _ = try await client.select(mailbox: folder.imapName)
+            try await client.setFlagged(uid: message.uid, isStarred: isStarred)
+            await client.logout()
+        } catch {
+            await client.logout()
+        }
+    }
+
+    public func deleteMessage(message: MailMessage, account: MailAccount, folder: MailFolder?) async throws {
+        try await store.deleteMessage(id: message.id)
+        await pushRemoteDelete(message: message, account: account, folder: folder)
+    }
+
+    public func pushRemoteDelete(message: MailMessage, account: MailAccount, folder: MailFolder?) async {
+        guard !account.isDemo, message.uid > 0, let folder else { return }
+        let client = IMAPClient(host: account.imapHost, port: account.imapPort, security: account.imapSecurity)
+        do {
+            try await client.connect()
+            try await authenticateIMAP(client, account: account)
+            _ = try await client.select(mailbox: folder.imapName)
+            try await client.deleteMessage(uid: message.uid)
+            await client.logout()
+        } catch {
+            await client.logout()
+        }
+    }
+
+    /// Local-first archive commit (returns immediately in <1ms; follow up with `pushRemoteBatchArchive`).
+    public func commitLocalBatchArchive(messages: [MailMessage], accountsById: [UUID: MailAccount]) async throws -> [UUID: MailFolder] {
+        var resolvedArchiveFolders: [UUID: MailFolder] = [:]
+        let groupedByAccount = Dictionary(grouping: messages, by: \.accountId)
+        for (accId, accMessages) in groupedByAccount {
+            guard accountsById[accId] != nil else { continue }
+            let accountFolders = try await store.fetchFolders(accountId: accId)
+            let archiveFolder: MailFolder
+            if let existing = accountFolders.first(where: { $0.role == .archive }) {
+                archiveFolder = existing
+                resolvedArchiveFolders[accId] = existing
+            } else {
+                let created = MailFolder(accountId: accId, imapName: "Archive", displayName: "归档", role: .archive)
+                try await store.upsertFolders([created])
+                archiveFolder = created
+            }
+            try await store.moveMessages(ids: accMessages.map(\.id), toFolder: archiveFolder)
+        }
+        return resolvedArchiveFolders
+    }
+
+    public func pushRemoteBatchArchive(
+        messages: [MailMessage],
+        accountsById: [UUID: MailAccount],
+        foldersById: [String: MailFolder],
+        remoteArchiveFoldersByAccount: [UUID: MailFolder]
+    ) async {
+        let groupedByAccount = Dictionary(grouping: messages, by: \.accountId)
+        for (accId, accMessages) in groupedByAccount {
+            guard let acc = accountsById[accId], !acc.isDemo,
+                  let archiveFolder = remoteArchiveFoldersByAccount[accId] else { continue }
+            let client = IMAPClient(host: acc.imapHost, port: acc.imapPort, security: acc.imapSecurity)
+            do {
+                try await client.connect()
+                try await authenticateIMAP(client, account: acc)
+                let byFolder = Dictionary(grouping: accMessages, by: \.folderId)
+                for (fid, folderMsgs) in byFolder {
+                    guard let srcFolder = foldersById[fid], srcFolder.id != archiveFolder.id else { continue }
+                    _ = try await client.select(mailbox: srcFolder.imapName)
+                    for m in folderMsgs where m.uid > 0 {
+                        try? await client.moveMessage(uid: m.uid, to: archiveFolder.imapName)
+                    }
+                }
+                await client.logout()
+            } catch {
+                await client.logout()
+            }
+        }
+    }
+
+    /// Archives one or more messages into each account's Archive folder (creating a local Archive folder if needed).
+    public func batchArchive(messages: [MailMessage], accountsById: [UUID: MailAccount], foldersById: [String: MailFolder]) async throws {
+        let remoteArchiveFolders = try await commitLocalBatchArchive(messages: messages, accountsById: accountsById)
+        await pushRemoteBatchArchive(
+            messages: messages,
+            accountsById: accountsById,
+            foldersById: foldersById,
+            remoteArchiveFoldersByAccount: remoteArchiveFolders
+        )
+    }
+
+    // MARK: - Move to Any Folder, Folder CRUD, Empty Trash & Mail Rules Execution
+
+    /// Moves one or more messages locally into an arbitrary destination folder (instant <1ms).
+    public func commitLocalMove(messages: [MailMessage], to destinationFolder: MailFolder) async throws {
+        guard !messages.isEmpty else { return }
+        try await store.moveMessages(ids: messages.map(\.id), toFolder: destinationFolder)
+    }
+
+    /// Pushes a move operation to IMAP (`UID COPY` + `\Deleted` + `EXPUNGE`) in the background.
+    public func pushRemoteMove(
+        messages: [MailMessage],
+        to destinationFolder: MailFolder,
+        account: MailAccount,
+        foldersById: [String: MailFolder]
+    ) async {
+        guard !account.isDemo else { return }
+        let byFolder = Dictionary(grouping: messages, by: \.folderId)
+        let client = IMAPClient(host: account.imapHost, port: account.imapPort, security: account.imapSecurity)
+        do {
+            try await client.connect()
+            try await authenticateIMAP(client, account: account)
+            for (fid, folderMsgs) in byFolder {
+                guard let srcFolder = foldersById[fid], srcFolder.id != destinationFolder.id else { continue }
+                _ = try await client.select(mailbox: srcFolder.imapName)
+                for m in folderMsgs where m.uid > 0 {
+                    try? await client.moveMessage(uid: m.uid, to: destinationFolder.imapName)
+                }
+            }
+            await client.logout()
+        } catch {
+            await client.logout()
+        }
+    }
+
+    /// Permanently empties a folder locally and on the IMAP server (e.g., Empty Trash / Empty Junk).
+    public func emptyFolder(_ folder: MailFolder, account: MailAccount) async throws {
+        try await store.emptyFolder(folderId: folder.id)
+        guard !account.isDemo else { return }
+        let client = IMAPClient(host: account.imapHost, port: account.imapPort, security: account.imapSecurity)
+        do {
+            try await client.connect()
+            try await authenticateIMAP(client, account: account)
+            let status = try await client.select(mailbox: folder.imapName)
+            if status.exists > 0 {
+                try await client.emptySelectedMailbox()
+            }
+            await client.logout()
+        } catch {
+            await client.logout()
+        }
+    }
+
+    /// Creates a new custom folder on the IMAP server (if real account) and saves it to local SQLite.
+    public func createFolder(displayName: String, forAccount account: MailAccount) async throws -> MailFolder {
+        let trimmed = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw SyncError.folderNotFound
+        }
+        var rawImapName = ModifiedUTF7.encode(trimmed)
+        if !account.isDemo {
+            let client = IMAPClient(host: account.imapHost, port: account.imapPort, security: account.imapSecurity)
+            do {
+                try await client.connect()
+                try await authenticateIMAP(client, account: account)
+                rawImapName = try await client.createMailbox(trimmed)
+                await client.logout()
+            } catch {
+                await client.logout()
+                throw error
+            }
+        }
+        let folder = MailFolder(
+            accountId: account.id,
+            imapName: rawImapName,
+            displayName: trimmed,
+            delimiter: "/",
+            role: .custom
+        )
+        try await store.upsertFolders([folder])
+        return folder
+    }
+
+    /// Deletes a custom folder from both the IMAP server and local SQLite.
+    public func deleteFolder(_ folder: MailFolder, account: MailAccount) async throws {
+        if !account.isDemo {
+            let client = IMAPClient(host: account.imapHost, port: account.imapPort, security: account.imapSecurity)
+            do {
+                try await client.connect()
+                try await authenticateIMAP(client, account: account)
+                try await client.deleteMailbox(folder.imapName)
+                await client.logout()
+            } catch {
+                await client.logout()
+                throw error
+            }
+        }
+        try await store.deleteFolder(id: folder.id)
+    }
+
+    /// Renames a custom folder on both the IMAP server and local SQLite while preserving all local messages.
+    public func renameFolder(_ folder: MailFolder, to newDisplayName: String, account: MailAccount) async throws -> MailFolder {
+        let trimmed = newDisplayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw SyncError.folderNotFound
+        }
+        var encodedNew = ModifiedUTF7.encode(trimmed)
+        if !account.isDemo {
+            let client = IMAPClient(host: account.imapHost, port: account.imapPort, security: account.imapSecurity)
+            do {
+                try await client.connect()
+                try await authenticateIMAP(client, account: account)
+                encodedNew = try await client.renameMailbox(from: folder.imapName, to: trimmed)
+                await client.logout()
+            } catch {
+                await client.logout()
+                throw error
+            }
+        }
+        return try await store.renameFolder(oldFolder: folder, newDisplayName: trimmed, newImapName: encodedNew)
+    }
+
+    /// Executes enabled `MailRule`s against a batch of messages.
+    /// Returns IDs of messages that were marked read, archived, moved, or deleted (so notifications can stay quiet).
+    @discardableResult
+    public func applyRules(
+        _ rules: [MailRule],
+        to messages: [MailMessage],
+        account: MailAccount,
+        accountFolders: [MailFolder]
+    ) async -> Set<String> {
+        let activeRules = rules.filter { $0.isEnabled && ($0.accountId == nil || $0.accountId == account.id) }
+        guard !activeRules.isEmpty, !messages.isEmpty else { return [] }
+
+        let foldersById = Dictionary(uniqueKeysWithValues: accountFolders.map { ($0.id, $0) })
+        let accountsById = [account.id: account]
+        var suppressedNotificationIds = Set<String>()
+
+        for msg in messages {
+            ruleLoop: for rule in activeRules where rule.matches(msg) {
+                switch rule.action {
+                case .markRead:
+                    try? await store.setMessageRead(id: msg.id, isRead: true)
+                    await pushRemoteRead(message: msg, isRead: true, account: account, folder: foldersById[msg.folderId])
+                    suppressedNotificationIds.insert(msg.id)
+                case .star:
+                    try? await store.setMessageStarred(id: msg.id, isStarred: true)
+                    await pushRemoteStarred(message: msg, isStarred: true, account: account, folder: foldersById[msg.folderId])
+                case .archive:
+                    if let remoteMap = try? await commitLocalBatchArchive(messages: [msg], accountsById: accountsById) {
+                        await pushRemoteBatchArchive(
+                            messages: [msg],
+                            accountsById: accountsById,
+                            foldersById: foldersById,
+                            remoteArchiveFoldersByAccount: remoteMap
+                        )
+                    }
+                    suppressedNotificationIds.insert(msg.id)
+                    break ruleLoop
+                case .moveToFolder:
+                    if let targetId = rule.targetFolderId, let destFolder = foldersById[targetId], destFolder.id != msg.folderId {
+                        try? await commitLocalMove(messages: [msg], to: destFolder)
+                        await pushRemoteMove(messages: [msg], to: destFolder, account: account, foldersById: foldersById)
+                        suppressedNotificationIds.insert(msg.id)
+                    }
+                    break ruleLoop
+                case .delete:
+                    try? await store.deleteMessage(id: msg.id)
+                    await pushRemoteDelete(message: msg, account: account, folder: foldersById[msg.folderId])
+                    suppressedNotificationIds.insert(msg.id)
+                    break ruleLoop
+                }
+            }
+        }
+        return suppressedNotificationIds
+    }
+
+    /// Manually runs all enabled rules across current INBOX messages of all (or one) accounts.
+    public func runRulesNow(rules: [MailRule], accounts: [MailAccount]) async throws -> Int {
+        let enabledRules = rules.filter(\.isEnabled)
+        guard !enabledRules.isEmpty else { return 0 }
+        var matchedTotal = 0
+        for acc in accounts where acc.isEnabled {
+            let folders = try await store.fetchFolders(accountId: acc.id)
+            let inboxMsgs = try await store.fetchMessages(folderRole: .inbox, accountId: acc.id, limit: 200)
+            let matched = inboxMsgs.filter { msg in enabledRules.contains { $0.matches(msg) } }
+            guard !matched.isEmpty else { continue }
+            _ = await applyRules(enabledRules, to: matched, account: acc, accountFolders: folders)
+            matchedTotal += matched.count
+        }
+        return matchedTotal
+    }
+
+    /// Saves a local draft into the account's Drafts folder so users can resume editing anytime.
+    @discardableResult
+    public func saveLocalDraft(
+        _ draft: OutgoingMessage,
+        account: MailAccount,
+        existingDraftId: String? = nil
+    ) async throws -> MailMessage {
+        let folders = try await store.fetchFolders(accountId: account.id)
+        let draftsFolder: MailFolder
+        if let existing = folders.first(where: { $0.role == .drafts }) {
+            draftsFolder = existing
+        } else {
+            draftsFolder = MailFolder(accountId: account.id, imapName: "Drafts", displayName: "草稿箱", role: .drafts)
+            try await store.upsertFolders([draftsFolder])
+        }
+
+        if let existingDraftId {
+            try? await store.deleteMessage(id: existingDraftId)
+        }
+
+        let syntheticUID = UInt32(Date().timeIntervalSince1970.truncatingRemainder(dividingBy: Double(UInt32.max - 5000)))
+        let msgId = "\(draftsFolder.id)::draft-\(UUID().uuidString.prefix(8))"
+        let fromAddr = EmailAddress(name: account.displayName, address: account.emailAddress)
+        let localAttachments = draft.attachments.map {
+            MailAttachment(
+                messageId: msgId,
+                filename: $0.filename,
+                mimeType: $0.mimeType,
+                size: $0.data.count,
+                isInline: false,
+                data: $0.data
+            )
+        }
+        var msg = MailMessage(
+            accountId: account.id,
+            folderId: draftsFolder.id,
+            folderRole: .drafts,
+            uid: syntheticUID,
+            inReplyTo: draft.inReplyTo,
+            references: draft.references,
+            subject: draft.subject.isEmpty ? "（无主题草稿）" : draft.subject,
+            from: fromAddr,
+            to: draft.to,
+            cc: draft.cc,
+            date: Date(),
+            snippet: MIMEParser.makeSnippet(from: draft.textBody),
+            textBody: draft.textBody,
+            htmlBody: draft.htmlBody,
+            isRead: true,
+            isStarred: false,
+            hasAttachments: !localAttachments.isEmpty,
+            isBodyLoaded: true,
+            size: draft.textBody.utf8.count,
+            attachments: localAttachments
+        )
+        msg.id = msgId
+        try await store.upsertMessage(msg)
+        return msg
+    }
+
+    // MARK: - Outgoing Mail
+
+    public func sendMessage(_ draft: OutgoingMessage, account: MailAccount) async throws {
+        // Foxmail-style Individual Send (分别发送 / 群发单显):
+        // Each recipient receives an individual message showing ONLY their own address in `To:`.
+        if draft.sendIndividually && draft.to.count > 1 {
+            for recipient in draft.to {
+                var single = draft
+                single.to = [recipient]
+                single.cc = []
+                single.bcc = []
+                single.sendIndividually = false
+                try await sendMessage(single, account: account)
+            }
+            return
+        }
+
+        var effectiveDraft = draft
+        if effectiveDraft.replyTo == nil, let configuredReplyTo = account.replyToAddress, configuredReplyTo.contains("@") {
+            effectiveDraft.replyTo = EmailAddress(name: account.displayName, address: configuredReplyTo)
+        }
+        let senderEmail: String
+        if let alias = effectiveDraft.fromAliasAddress?.trimmingCharacters(in: .whitespacesAndNewlines),
+           alias.contains("@") {
+            senderEmail = alias
+        } else {
+            senderEmail = account.emailAddress
+        }
+        let fromAddr = EmailAddress(name: account.displayName, address: senderEmail)
+
+        if !account.isDemo {
+            let smtp = SMTPClient(
+                host: account.smtpHost,
+                port: account.smtpPort,
+                security: account.smtpSecurity,
+                timeout: 25
+            )
+            do {
+                try await connectAndAuthenticateSMTP(smtp, account: account)
+                let rawMIME = try await smtp.send(from: fromAddr, message: effectiveDraft)
+                await smtp.quit()
+
+                let folders = try await store.fetchFolders(accountId: account.id)
+                if let sentFolder = folders.first(where: { $0.role == .sent }) {
+                    let imap = IMAPClient(host: account.imapHost, port: account.imapPort, security: account.imapSecurity)
+                    do {
+                        try await imap.connect()
+                        try await authenticateIMAP(imap, account: account)
+                        try await imap.appendMessage(to: sentFolder.imapName, rawData: rawMIME)
+                        await imap.logout()
+                    } catch {
+                        await imap.logout()
+                    }
+                }
+            } catch {
+                await smtp.quit()
+                throw error
+            }
+        }
+
+        let folders = try await store.fetchFolders(accountId: account.id)
+        let sentFolder: MailFolder
+        if let existingSent = folders.first(where: { $0.role == .sent }) {
+            sentFolder = existingSent
+        } else {
+            sentFolder = MailFolder(accountId: account.id, imapName: "Sent", displayName: "已发送", role: .sent)
+            try await store.upsertFolders([sentFolder])
+        }
+
+        let uniqueMsgId = "\(sentFolder.id)::sent-\(UUID().uuidString)"
+        let localAttachments = effectiveDraft.attachments.map {
+            MailAttachment(
+                messageId: uniqueMsgId,
+                filename: $0.filename,
+                mimeType: $0.mimeType,
+                size: $0.data.count,
+                contentId: $0.contentId,
+                isInline: $0.isInline,
+                data: $0.data
+            )
+        }
+        var sentMsg = MailMessage(
+            accountId: account.id,
+            folderId: sentFolder.id,
+            folderRole: .sent,
+            uid: 0,
+            subject: draft.subject.isEmpty ? "（无主题）" : draft.subject,
+            from: fromAddr,
+            to: draft.to,
+            cc: draft.cc,
+            date: Date(),
+            snippet: MIMEParser.makeSnippet(from: draft.textBody),
+            textBody: draft.textBody,
+            htmlBody: draft.htmlBody,
+            isRead: true,
+            isStarred: false,
+            hasAttachments: !localAttachments.isEmpty,
+            isBodyLoaded: true,
+            size: draft.textBody.utf8.count,
+            attachments: localAttachments
+        )
+        sentMsg.id = uniqueMsgId
+        try await store.upsertMessage(sentMsg)
+    }
+
+    /// Sends a polite read receipt confirmation when the sender requested `Disposition-Notification-To`.
+    public func sendReadReceipt(for message: MailMessage, account: MailAccount) async throws {
+        guard let recipient = message.readReceiptTo, recipient.contains("@") else {
+            try await store.markReadReceiptHandled(id: message.id)
+            return
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "yyyy年M月d日 HH:mm"
+        let nowStr = formatter.string(from: Date())
+
+        let receiptDraft = OutgoingMessage(
+            fromAccountId: account.id,
+            to: [EmailAddress(address: recipient)],
+            subject: "已读回执：\(message.subject)",
+            textBody: """
+            您好，
+
+            您发送的邮件「\(message.subject)」已于 \(nowStr) 被 \(account.displayName) <\(account.emailAddress)> 阅读。
+
+            （此回执由 UniMail macOS 自动发送）
+            """,
+            inReplyTo: message.messageIdHeader
+        )
+        try await sendMessage(receiptDraft, account: account)
+        try await store.markReadReceiptHandled(id: message.id)
+    }
+
+    /// Maintains a lightweight RFC 2177 IMAP `IDLE` push listener on an account's INBOX.
+    /// Automatically backs off on transient network drops and exits immediately on task cancellation.
+    public func monitorInboxWithIDLE(
+        account: MailAccount,
+        onStateChange: @escaping @Sendable (Bool) -> Void,
+        onServerPush: @escaping @Sendable () async -> Void
+    ) async {
+        guard !account.isDemo, account.isEnabled else { return }
+        var backoffSeconds: UInt64 = 5
+
+        while !Task.isCancelled {
+            let client = IMAPClient(
+                host: account.imapHost,
+                port: account.imapPort,
+                security: account.imapSecurity,
+                timeout: 180
+            )
+            do {
+                try await withTaskCancellationHandler {
+                    try await client.connect()
+                    try await authenticateIMAP(client, account: account)
+                    let supported = try await client.supportsIDLE()
+                    guard supported else {
+                        await client.logout()
+                        onStateChange(false)
+                        // Server does not advertise IDLE — fall back quietly to periodic auto-sync
+                        try await Task.sleep(for: .seconds(3600))
+                        return
+                    }
+                    _ = try await client.select(mailbox: "INBOX")
+                    backoffSeconds = 5
+                    onStateChange(true)
+
+                    while !Task.isCancelled {
+                        let changed = try await client.idleWaitForChange()
+                        if changed {
+                            await onServerPush()
+                        } else {
+                            // Socket timed out cleanly at 180s or received BYE -> cycle fresh IDLE session
+                            break
+                        }
+                    }
+                    await client.logout()
+                } onCancel: {
+                    Task { await client.closeImmediately() }
+                }
+            } catch {
+                await client.closeImmediately()
+                onStateChange(false)
+                if Task.isCancelled { break }
+                try? await Task.sleep(for: .seconds(backoffSeconds))
+                backoffSeconds = min(60, backoffSeconds * 2)
+            }
+        }
+        onStateChange(false)
+    }
+}

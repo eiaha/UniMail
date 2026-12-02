@@ -1,0 +1,1204 @@
+import SwiftUI
+import AppKit
+import UniformTypeIdentifiers
+import UniMailCore
+
+// MARK: - Attachment Center (Unified Cross-Account Attachment Explorer)
+
+struct AttachmentCenterView: View {
+    @Bindable var viewModel: MailViewModel
+    var dismissAction: (() -> Void)? = nil
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var searchText: String = ""
+    @State private var selectedCategory: AttachmentCategory = .all
+    @State private var selectedAccountId: UUID? = nil
+    @State private var items: [AttachmentCatalogItem] = []
+    @State private var isLoading: Bool = true
+    @State private var searchTask: Task<Void, Never>? = nil
+
+    private var accentColor: Color {
+        viewModel.visualVibe.accentTint(for: colorScheme)
+    }
+
+    private var totalCachedSizeText: String {
+        let totalBytes = items.reduce(Int64(0)) { $0 + Int64($1.size) }
+        guard totalBytes > 0 else { return "0 KB" }
+        return ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            WorkspacePageHeader(
+                title: "附件中心",
+                subtitle: "统一检索跨邮箱所有已缓存附件 · 当前共 \(items.count) 个文件（\(totalCachedSizeText)）",
+                icon: "paperclip",
+                iconTint: accentColor,
+                vibe: viewModel.visualVibe
+            ) {
+                HStack(spacing: 10) {
+                    if viewModel.accounts.count > 1 {
+                        Picker("邮箱", selection: $selectedAccountId) {
+                            Text("全部邮箱").tag(UUID?.none)
+                            ForEach(viewModel.accounts) { acc in
+                                Text(acc.displayName).tag(UUID?.some(acc.id))
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 150)
+                    }
+
+                    Button {
+                        reload()
+                    } label: {
+                        Label("刷新", systemImage: "arrow.clockwise")
+                            .font(.system(size: 12, weight: .medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+
+                    if let dismissAction {
+                        Button("关闭", action: dismissAction)
+                            .keyboardShortcut(.cancelAction)
+                    }
+                }
+            }
+
+            Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    // Search & Category Filter Card
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "magnifyingglass")
+                                .font(.system(size: 13))
+                                .foregroundStyle(.tertiary)
+                            TextField("搜索文件名、邮件主题或发件人…", text: $searchText)
+                                .textFieldStyle(.plain)
+                                .font(.system(size: 13))
+                            if !searchText.isEmpty {
+                                Button {
+                                    searchText = ""
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(.tertiary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8.5)
+                        .background(UniTheme.paperSurface.opacity(0.8), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .strokeBorder(UniTheme.hairline, lineWidth: 1)
+                        )
+
+                        HStack(spacing: 8) {
+                            ForEach(AttachmentCategory.allCases) { cat in
+                                let isSel = (selectedCategory == cat)
+                                Button {
+                                    withAnimation(.easeOut(duration: 0.14)) {
+                                        selectedCategory = cat
+                                    }
+                                    reload()
+                                } label: {
+                                    Label(cat.rawValue, systemImage: cat.systemImage)
+                                        .font(.system(size: 12, weight: isSel ? .semibold : .medium))
+                                        .foregroundStyle(isSel ? .white : .secondary)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 5.5)
+                                        .background(
+                                            isSel ? accentColor : UniTheme.subtleFill,
+                                            in: Capsule()
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            Spacer()
+                        }
+                    }
+                    .padding(16)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 13, style: .continuous)
+                            .strokeBorder(UniTheme.hairline, lineWidth: 1)
+                    )
+
+                    // Attachment Content Area
+                    if isLoading {
+                        VStack(spacing: 12) {
+                            ProgressView()
+                                .controlSize(.regular)
+                            Text("正在检索本地缓存附件…")
+                                .font(.system(size: 13))
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 64)
+                    } else if items.isEmpty {
+                        WorkspaceEmptyCard(
+                            icon: "paperclip",
+                            tint: accentColor,
+                            title: searchText.isEmpty ? "暂无符合条件的附件" : "没有找到匹配「\(searchText)」的附件",
+                            subtitle: "打开包含附件的邮件后，附件会自动缓存至本地并按文档、图片、压缩包智能归类在此处。"
+                        )
+                    } else {
+                        LazyVStack(spacing: 8) {
+                            ForEach(items) { item in
+                                AttachmentCatalogRow(
+                                    item: item,
+                                    account: viewModel.account(for: item.accountId),
+                                    onOpen: { openAttachment(item) },
+                                    onSave: { saveAttachment(item) },
+                                    onJumpToMessage: {
+                                        dismissAction?()
+                                        Task { await viewModel.jumpToMessage(id: item.messageId) }
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 28)
+                .padding(.vertical, 22)
+                .frame(maxWidth: 960, alignment: .leading)
+                .frame(maxWidth: .infinity)
+            }
+        }
+        .background(
+            AmbientAuraBackdrop(
+                vibe: viewModel.visualVibe,
+                auraColor: accentColor
+            )
+            .allowsHitTesting(false)
+        )
+        .onAppear { reload() }
+        .onChange(of: selectedAccountId) { _, _ in reload() }
+        .onChange(of: searchText) { _, _ in
+            searchTask?.cancel()
+            searchTask = Task {
+                try? await Task.sleep(for: .milliseconds(160))
+                guard !Task.isCancelled else { return }
+                reload()
+            }
+        }
+    }
+
+    private func reload() {
+        let q = searchText
+        let cat = selectedCategory
+        let accId = selectedAccountId
+        Task {
+            isLoading = true
+            let result = await viewModel.fetchCatalogAttachments(search: q, category: cat, accountId: accId)
+            items = result
+            isLoading = false
+        }
+    }
+
+    private func openAttachment(_ item: AttachmentCatalogItem) {
+        Task {
+            guard let att = await viewModel.loadAttachmentBlob(id: item.id), let data = att.data else {
+                viewModel.showBanner("无法读取附件数据", isError: true)
+                return
+            }
+            let safeName = att.filename.replacingOccurrences(of: "/", with: "_")
+            let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("UniMailAttachments", isDirectory: true)
+            try? FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+            let dest = tmpDir.appendingPathComponent(safeName)
+            do {
+                try data.write(to: dest, options: .atomic)
+                NSWorkspace.shared.open(dest)
+            } catch {
+                viewModel.showBanner("打开附件失败：\(error.localizedDescription)", isError: true)
+            }
+        }
+    }
+
+    private func saveAttachment(_ item: AttachmentCatalogItem) {
+        Task {
+            guard let att = await viewModel.loadAttachmentBlob(id: item.id), let data = att.data else {
+                viewModel.showBanner("无法读取附件数据", isError: true)
+                return
+            }
+            let panel = NSSavePanel()
+            panel.nameFieldStringValue = att.filename
+            panel.canCreateDirectories = true
+            if panel.runModal() == .OK, let url = panel.url {
+                do {
+                    try data.write(to: url)
+                    viewModel.showBanner("已保存附件「\(att.filename)」", isError: false)
+                } catch {
+                    viewModel.showBanner("保存失败：\(error.localizedDescription)", isError: true)
+                }
+            }
+        }
+    }
+}
+
+private struct AttachmentCatalogRow: View {
+    let item: AttachmentCatalogItem
+    let account: MailAccount?
+    let onOpen: () -> Void
+    let onSave: () -> Void
+    let onJumpToMessage: () -> Void
+
+    @State private var isHovered = false
+
+    private var iconTint: Color {
+        switch item.category {
+        case .images: return .purple
+        case .documents: return .blue
+        case .archives: return .orange
+        case .other, .all: return .secondary
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 14) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(iconTint.opacity(0.13))
+                    .frame(width: 42, height: 42)
+                Image(systemName: item.category.systemImage)
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(iconTint)
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 7) {
+                    Text(item.filename)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .lineLimit(1)
+                    Text(item.formattedSize)
+                        .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(UniTheme.subtleFill, in: Capsule())
+                }
+
+                HStack(spacing: 6) {
+                    if let account {
+                        Circle()
+                            .fill(account.color.swiftUIColor)
+                            .frame(width: 6.5, height: 6.5)
+                    }
+                    Text(item.senderName.isEmpty ? item.senderAddress : item.senderName)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Text("·")
+                        .foregroundStyle(.quaternary)
+                    Text(item.messageSubject)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                    Spacer()
+                    Text(MailDateFormatter.shortRelative(item.messageDate))
+                        .font(.system(size: 11).monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                }
+            }
+
+            HStack(spacing: 6) {
+                Button("打开", action: onOpen)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                Button("另存为", action: onSave)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                Button {
+                    onJumpToMessage()
+                } label: {
+                    Image(systemName: "arrow.uturn.right.circle")
+                        .font(.system(size: 14))
+                        .frame(width: 26, height: 26)
+                        .background(isHovered ? UniTheme.subtleFill : Color.clear, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .help("跳转至原邮件")
+            }
+        }
+        .padding(.horizontal, 15)
+        .padding(.vertical, 12)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(isHovered ? Color.accentColor.opacity(0.32) : UniTheme.hairline, lineWidth: 1)
+        )
+        .onHover { isHovered = $0 }
+    }
+}
+
+// MARK: - Email Auto-Rules Manager (Automatic Inbox Filter Rules)
+
+struct MailRulesManagerView: View {
+    @Bindable var viewModel: MailViewModel
+    var dismissAction: (() -> Void)? = nil
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var ruleName: String = ""
+    @State private var accountId: UUID? = nil
+    @State private var matchField: MailRuleField = .any
+    @State private var matchKeyword: String = ""
+    @State private var action: MailRuleAction = .markRead
+    @State private var targetFolderId: String? = nil
+    @State private var isRunningNow: Bool = false
+
+    private var availableFolders: [MailFolder] {
+        if let accountId {
+            return viewModel.foldersByAccount[accountId] ?? []
+        }
+        return viewModel.accounts.flatMap { viewModel.foldersByAccount[$0.id] ?? [] }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            WorkspacePageHeader(
+                title: "邮件自动规则",
+                subtitle: "新邮件同步到达时按条件自动标记已读、加星标或归档至指定文件夹",
+                icon: "line.3.horizontal.decrease.circle.fill",
+                iconTint: .indigo,
+                vibe: viewModel.visualVibe
+            ) {
+                HStack(spacing: 8) {
+                    Button {
+                        Task {
+                            isRunningNow = true
+                            await viewModel.runRulesNow()
+                            isRunningNow = false
+                        }
+                    } label: {
+                        Label(isRunningNow ? "执行中…" : "立即对收件箱执行", systemImage: "play.fill")
+                            .font(.system(size: 12, weight: .medium))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(isRunningNow || viewModel.rules.filter(\.isEnabled).isEmpty)
+
+                    if let dismissAction {
+                        Button("关闭", action: dismissAction)
+                            .keyboardShortcut(.cancelAction)
+                    }
+                }
+            }
+
+            Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    // Add New Rule Card
+                    VStack(alignment: .leading, spacing: 14) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "plus.circle.fill")
+                                .font(.system(size: 14))
+                                .foregroundStyle(.indigo)
+                            Text("新建自动规则")
+                                .font(.system(size: 14, weight: .bold))
+                            Spacer()
+                            Text("支持逗号分隔多个关键词")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.tertiary)
+                        }
+
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text("规则名称")
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                TextField("例如：账单自动归档", text: $ruleName)
+                                    .textFieldStyle(.roundedBorder)
+                            }
+
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text("适用邮箱")
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                Picker("适用邮箱", selection: $accountId) {
+                                    Text("全部邮箱").tag(UUID?.none)
+                                    ForEach(viewModel.accounts) { acc in
+                                        Text(acc.displayName).tag(UUID?.some(acc.id))
+                                    }
+                                }
+                                .labelsHidden()
+                                .frame(width: 185)
+                            }
+                        }
+
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text("匹配字段")
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                Picker("匹配条件", selection: $matchField) {
+                                    ForEach(MailRuleField.allCases) { f in
+                                        Text(f.displayName).tag(f)
+                                    }
+                                }
+                                .labelsHidden()
+                                .frame(width: 185)
+                            }
+
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text("包含关键词")
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                TextField("如：发票, 账单, newsletter", text: $matchKeyword)
+                                    .textFieldStyle(.roundedBorder)
+                            }
+                        }
+
+                        HStack(alignment: .bottom, spacing: 12) {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text("触发动作")
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                Picker("执行动作", selection: $action) {
+                                    ForEach(MailRuleAction.allCases) { a in
+                                        Label(a.displayName, systemImage: a.systemImage).tag(a)
+                                    }
+                                }
+                                .labelsHidden()
+                                .frame(width: 205)
+                            }
+
+                            if action == .moveToFolder {
+                                VStack(alignment: .leading, spacing: 5) {
+                                    Text("目标文件夹")
+                                        .font(.system(size: 11.5, weight: .medium))
+                                        .foregroundStyle(.secondary)
+                                    Picker("目标文件夹", selection: $targetFolderId) {
+                                        Text("请选择目标文件夹").tag(String?.none)
+                                        ForEach(availableFolders) { folder in
+                                            let accName = viewModel.account(for: folder.accountId)?.displayName ?? ""
+                                            Text(accountId == nil ? "\(accName) / \(folder.displayName)" : folder.displayName)
+                                                .tag(String?.some(folder.id))
+                                        }
+                                    }
+                                    .labelsHidden()
+                                }
+                            }
+
+                            Spacer()
+
+                            Button {
+                                addRule()
+                            } label: {
+                                Label("添加规则", systemImage: "plus.circle.fill")
+                                    .font(.system(size: 12.5, weight: .semibold))
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.regular)
+                            .disabled(
+                                matchKeyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                    || (action == .moveToFolder && targetFolderId == nil)
+                            )
+                        }
+                    }
+                    .padding(20)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 13, style: .continuous)
+                            .strokeBorder(UniTheme.hairline, lineWidth: 1)
+                    )
+
+                    // Existing Rules List
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("已配置的规则")
+                                .font(.system(size: 13.5, weight: .bold))
+                            Text("\(viewModel.rules.count)")
+                                .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(UniTheme.subtleFill, in: Capsule())
+                            Spacer()
+                        }
+
+                        if viewModel.rules.isEmpty {
+                            WorkspaceEmptyCard(
+                                icon: "sparkles",
+                                tint: .indigo,
+                                title: "尚未配置自动规则",
+                                subtitle: "可创建规则自动将推广邮件标为已读、给重要客户邮件加星标，或按关键词自动归档。"
+                            )
+                        } else {
+                            VStack(spacing: 8) {
+                                ForEach(viewModel.rules) { rule in
+                                    HStack(spacing: 14) {
+                                        Toggle("", isOn: Binding(
+                                            get: { rule.isEnabled },
+                                            set: { _ in Task { await viewModel.toggleRule(rule) } }
+                                        ))
+                                        .labelsHidden()
+                                        .toggleStyle(.switch)
+                                        .controlSize(.small)
+
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            HStack(spacing: 7) {
+                                                Text(rule.name)
+                                                    .font(.system(size: 13.5, weight: .semibold))
+                                                    .foregroundStyle(rule.isEnabled ? .primary : .secondary)
+                                                if let accId = rule.accountId, let acc = viewModel.account(for: accId) {
+                                                    Text(acc.displayName)
+                                                        .font(.system(size: 10.5, weight: .medium))
+                                                        .foregroundStyle(acc.color.swiftUIColor)
+                                                        .padding(.horizontal, 7)
+                                                        .padding(.vertical, 2)
+                                                        .background(acc.color.swiftUIColor.opacity(0.12), in: Capsule())
+                                                }
+                                            }
+                                            HStack(spacing: 6) {
+                                                Text("当「\(rule.matchField.displayName)」包含「\(rule.matchKeyword)」")
+                                                    .foregroundStyle(.secondary)
+                                                Image(systemName: "arrow.right")
+                                                    .font(.system(size: 10, weight: .semibold))
+                                                    .foregroundStyle(.tertiary)
+                                                Label(actionDescription(for: rule), systemImage: rule.action.systemImage)
+                                                    .foregroundStyle(Color.accentColor)
+                                            }
+                                            .font(.system(size: 12))
+                                        }
+
+                                        Spacer()
+
+                                        Button(role: .destructive) {
+                                            Task { await viewModel.deleteRule(rule) }
+                                        } label: {
+                                            Image(systemName: "trash")
+                                                .font(.system(size: 13))
+                                                .foregroundStyle(.secondary)
+                                                .frame(width: 28, height: 28)
+                                                .background(UniTheme.subtleFill, in: Circle())
+                                        }
+                                        .buttonStyle(.plain)
+                                        .help("删除规则")
+                                    }
+                                    .padding(.horizontal, 16)
+                                    .padding(.vertical, 13)
+                                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .strokeBorder(UniTheme.hairline, lineWidth: 1)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 28)
+                .padding(.vertical, 22)
+                .frame(maxWidth: 960, alignment: .leading)
+                .frame(maxWidth: .infinity)
+            }
+        }
+        .background(
+            AmbientAuraBackdrop(
+                vibe: viewModel.visualVibe,
+                auraColor: viewModel.visualVibe.accentTint(for: colorScheme)
+            )
+            .allowsHitTesting(false)
+        )
+    }
+
+    private func actionDescription(for rule: MailRule) -> String {
+        if rule.action == .moveToFolder,
+           let fid = rule.targetFolderId,
+           let folder = viewModel.folder(for: fid) {
+            return "移动到「\(folder.displayName)」"
+        }
+        return rule.action.displayName
+    }
+
+    private func addRule() {
+        let keyword = matchKeyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !keyword.isEmpty else { return }
+        let trimmedName = ruleName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalName = trimmedName.isEmpty ? "\(action.displayName)：\(keyword)" : trimmedName
+        let resolvedAccountId: UUID?
+        if action == .moveToFolder, let fid = targetFolderId, let folder = viewModel.folder(for: fid) {
+            resolvedAccountId = folder.accountId
+        } else {
+            resolvedAccountId = accountId
+        }
+        let newRule = MailRule(
+            name: finalName,
+            isEnabled: true,
+            accountId: resolvedAccountId,
+            matchField: matchField,
+            matchKeyword: keyword,
+            action: action,
+            targetFolderId: action == .moveToFolder ? targetFolderId : nil
+        )
+        Task {
+            await viewModel.saveRule(newRule)
+            ruleName = ""
+            matchKeyword = ""
+            targetFolderId = nil
+        }
+    }
+}
+
+// MARK: - Contacts Manager (Address Book, Groups, VIP & vCard/CSV Import-Export)
+
+struct ContactsManagerView: View {
+    @Bindable var viewModel: MailViewModel
+    var dismissAction: (() -> Void)? = nil
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var searchText: String = ""
+    @State private var selectedGroup: String = "全部"
+    @State private var editName: String = ""
+    @State private var editEmail: String = ""
+    @State private var editGroup: String = "常用联系人"
+    @State private var editNote: String = ""
+    @State private var editVIP: Bool = false
+
+    private var accentColor: Color {
+        viewModel.visualVibe.accentTint(for: colorScheme)
+    }
+
+    private var allGroups: [String] {
+        let custom = Set(viewModel.contacts.map(\.groupName)).sorted()
+        return ["全部", "VIP"] + custom
+    }
+
+    private var filteredContacts: [MailContact] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return viewModel.contacts.filter { c in
+            let matchesGroup: Bool
+            if selectedGroup == "全部" {
+                matchesGroup = true
+            } else if selectedGroup == "VIP" {
+                matchesGroup = c.isVIP
+            } else {
+                matchesGroup = (c.groupName == selectedGroup)
+            }
+            guard matchesGroup else { return false }
+            if q.isEmpty { return true }
+            return c.name.localizedCaseInsensitiveContains(q)
+                || c.email.localizedCaseInsensitiveContains(q)
+                || c.groupName.localizedCaseInsensitiveContains(q)
+                || c.note.localizedCaseInsensitiveContains(q)
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            WorkspacePageHeader(
+                title: "通讯录",
+                subtitle: "共 \(viewModel.contacts.count) 位联系人 · 支持分组管理、VIP 标记、vCard/CSV 导入导出与群发单显",
+                icon: "person.2.fill",
+                iconTint: .teal,
+                vibe: viewModel.visualVibe
+            ) {
+                HStack(spacing: 8) {
+                    if !viewModel.recentContacts.isEmpty {
+                        Button {
+                            Task { await importRecentContacts() }
+                        } label: {
+                            Label("导入历史往来", systemImage: "arrow.down.circle")
+                                .font(.system(size: 12))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+
+                    Button {
+                        importVCardOrCSVFile()
+                    } label: {
+                        Label("导入 vCard/CSV", systemImage: "square.and.arrow.down")
+                            .font(.system(size: 12))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+
+                    if !viewModel.contacts.isEmpty {
+                        Button {
+                            exportVCardFile()
+                        } label: {
+                            Label("导出 vCard", systemImage: "square.and.arrow.up")
+                                .font(.system(size: 12))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+
+                    if let dismissAction {
+                        Button("关闭", action: dismissAction)
+                            .keyboardShortcut(.cancelAction)
+                    }
+                }
+            }
+
+            Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    // Quick Add Contact Card
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(spacing: 7) {
+                            Image(systemName: "person.badge.plus")
+                                .font(.system(size: 13.5))
+                                .foregroundStyle(.teal)
+                            Text("新增 / 更新联系人")
+                                .font(.system(size: 13.5, weight: .bold))
+                            Spacer()
+                        }
+
+                        HStack(spacing: 10) {
+                            TextField("姓名 / 称呼", text: $editName)
+                                .textFieldStyle(.roundedBorder)
+                                .frame(width: 165)
+                            TextField("邮箱地址 *", text: $editEmail)
+                                .textFieldStyle(.roundedBorder)
+                            TextField("分组（如：同事、客户）", text: $editGroup)
+                                .textFieldStyle(.roundedBorder)
+                                .frame(width: 170)
+                        }
+
+                        HStack(spacing: 12) {
+                            TextField("备注（选填）", text: $editNote)
+                                .textFieldStyle(.roundedBorder)
+                            Toggle("VIP 联系人", isOn: $editVIP)
+                                .toggleStyle(.checkbox)
+                                .font(.system(size: 12.5))
+                            Button {
+                                saveNewContact()
+                            } label: {
+                                Label("保存联系人", systemImage: "plus.circle.fill")
+                                    .font(.system(size: 12.5, weight: .semibold))
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.regular)
+                            .disabled(!editEmail.contains("@"))
+                        }
+                    }
+                    .padding(18)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 13, style: .continuous)
+                            .strokeBorder(UniTheme.hairline, lineWidth: 1)
+                    )
+
+                    // Group Filter + Search + Group Send
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 10) {
+                            HStack(spacing: 7) {
+                                Image(systemName: "magnifyingglass")
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(.tertiary)
+                                TextField("搜索姓名、邮箱、分组或备注…", text: $searchText)
+                                    .textFieldStyle(.plain)
+                                    .font(.system(size: 12.5))
+                                if !searchText.isEmpty {
+                                    Button {
+                                        searchText = ""
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .font(.system(size: 11.5))
+                                            .foregroundStyle(.tertiary)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 7.5)
+                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .strokeBorder(UniTheme.hairline, lineWidth: 1)
+                            )
+
+                            if filteredContacts.count >= 2 {
+                                Button {
+                                    dismissAction?()
+                                    viewModel.openCompose(toContacts: filteredContacts, sendIndividually: true)
+                                } label: {
+                                    Label("给当前 \(filteredContacts.count) 人分别发送", systemImage: "paperplane.circle.fill")
+                                        .font(.system(size: 12, weight: .semibold))
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                                .help("群发单显：每人仅看到自己的邮箱地址")
+                            }
+                        }
+
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 7) {
+                                ForEach(allGroups, id: \.self) { g in
+                                    let isSel = (selectedGroup == g)
+                                    Button {
+                                        withAnimation(.easeOut(duration: 0.14)) {
+                                            selectedGroup = g
+                                        }
+                                    } label: {
+                                        Text(g)
+                                            .font(.system(size: 12, weight: isSel ? .semibold : .medium))
+                                            .foregroundStyle(isSel ? .white : .secondary)
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 5)
+                                            .background(isSel ? accentColor : UniTheme.subtleFill, in: Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+
+                    // Contacts List
+                    if filteredContacts.isEmpty {
+                        WorkspaceEmptyCard(
+                            icon: "person.crop.circle.badge.plus",
+                            tint: .teal,
+                            title: searchText.isEmpty ? "暂无联系人" : "未找到匹配「\(searchText)」的联系人",
+                            subtitle: "可在上方手动添加，或点击右上角「导入历史往来」 / 「导入 vCard/CSV」一键批量建立通讯录。"
+                        )
+                    } else {
+                        LazyVStack(spacing: 8) {
+                            ForEach(filteredContacts) { contact in
+                                HStack(spacing: 12) {
+                                    SenderAvatarView(
+                                        address: contact.asEmailAddress,
+                                        accountColor: contact.isVIP ? .orange : accentColor,
+                                        size: 36,
+                                        showAccountDot: false,
+                                        emphasize: contact.isVIP
+                                    )
+
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        HStack(spacing: 7) {
+                                            Text(contact.name.isEmpty ? contact.email : contact.name)
+                                                .font(.system(size: 13.5, weight: .semibold))
+                                            if contact.isVIP {
+                                                Text("VIP")
+                                                    .font(.system(size: 10, weight: .bold))
+                                                    .foregroundStyle(.orange)
+                                                    .padding(.horizontal, 6)
+                                                    .padding(.vertical, 1.5)
+                                                    .background(Color.orange.opacity(0.14), in: Capsule())
+                                            }
+                                            Text(contact.groupName)
+                                                .font(.system(size: 10.5, weight: .medium))
+                                                .foregroundStyle(.secondary)
+                                                .padding(.horizontal, 7)
+                                                .padding(.vertical, 1.5)
+                                                .background(UniTheme.subtleFill, in: Capsule())
+                                        }
+                                        HStack(spacing: 6) {
+                                            Text(contact.email)
+                                                .font(.system(size: 12))
+                                                .foregroundStyle(.secondary)
+                                            if !contact.note.isEmpty {
+                                                Text("· \(contact.note)")
+                                                    .font(.system(size: 11.5))
+                                                    .foregroundStyle(.tertiary)
+                                                    .lineLimit(1)
+                                            }
+                                        }
+                                    }
+
+                                    Spacer()
+
+                                    Button {
+                                        dismissAction?()
+                                        viewModel.openCompose(toContacts: [contact], sendIndividually: false)
+                                    } label: {
+                                        Label("写信", systemImage: "square.and.pencil")
+                                            .font(.system(size: 12))
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+
+                                    Button(role: .destructive) {
+                                        Task { await viewModel.deleteContact(contact) }
+                                    } label: {
+                                        Image(systemName: "trash")
+                                            .font(.system(size: 12.5))
+                                            .foregroundStyle(.secondary)
+                                            .frame(width: 28, height: 28)
+                                            .background(UniTheme.subtleFill, in: Circle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("删除联系人")
+                                }
+                                .padding(.horizontal, 15)
+                                .padding(.vertical, 11)
+                                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .strokeBorder(UniTheme.hairline, lineWidth: 1)
+                                )
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 28)
+                .padding(.vertical, 22)
+                .frame(maxWidth: 960, alignment: .leading)
+                .frame(maxWidth: .infinity)
+            }
+        }
+        .background(
+            AmbientAuraBackdrop(
+                vibe: viewModel.visualVibe,
+                auraColor: accentColor
+            )
+            .allowsHitTesting(false)
+        )
+    }
+
+    private func saveNewContact() {
+        let email = editEmail.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard email.contains("@") else { return }
+        let contact = MailContact(
+            name: editName.isEmpty ? (email.split(separator: "@").first.map(String.init) ?? email) : editName,
+            email: email,
+            groupName: editGroup,
+            note: editNote,
+            isVIP: editVIP
+        )
+        Task {
+            await viewModel.saveContact(contact)
+            editName = ""
+            editEmail = ""
+            editNote = ""
+            editVIP = false
+        }
+    }
+
+    private func importRecentContacts() async {
+        let existing = Set(viewModel.contacts.map { $0.email.lowercased() })
+        var imported = 0
+        for addr in viewModel.recentContacts.prefix(40) {
+            let key = addr.address.lowercased()
+            if !existing.contains(key) {
+                let c = MailContact(name: addr.displayLabel, email: addr.address, groupName: "历史往来")
+                await viewModel.saveContact(c)
+                imported += 1
+            }
+        }
+        viewModel.showBanner(imported > 0 ? "已导入 \(imported) 位历史往来联系人" : "历史联系人已全部在通讯录中", isError: false)
+    }
+
+    private func importVCardOrCSVFile() {
+        let panel = NSOpenPanel()
+        panel.title = "导入通讯录 (.vcf / .csv)"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        var allowed: [UTType] = [.vCard, .commaSeparatedText]
+        if let vcf = UTType(filenameExtension: "vcf") { allowed.append(vcf) }
+        if let csv = UTType(filenameExtension: "csv") { allowed.append(csv) }
+        panel.allowedContentTypes = allowed
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        do {
+            let data = try Data(contentsOf: url)
+            let text = String(data: data, encoding: .utf8)
+                ?? String(data: data, encoding: .utf16)
+                ?? String(data: data, encoding: .isoLatin1)
+                ?? ""
+            let ext = url.pathExtension.lowercased()
+            let parsed = (ext == "vcf" || text.contains("BEGIN:VCARD"))
+                ? MailContact.importVCard(text)
+                : MailContact.importCSV(text)
+            guard !parsed.isEmpty else {
+                viewModel.showBanner("未在文件中识别到有效的联系人邮箱", isError: true)
+                return
+            }
+            Task {
+                let added = await viewModel.importContacts(parsed)
+                if added > 0 {
+                    viewModel.showBanner("已成功导入 \(added) 位新联系人（共识别 \(parsed.count) 条）", isError: false)
+                } else {
+                    viewModel.showBanner("识别到的 \(parsed.count) 位联系人均已存在通讯录中", isError: false)
+                }
+            }
+        } catch {
+            viewModel.showBanner("读取通讯录文件失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    private func exportVCardFile() {
+        let vcf = MailContact.exportVCard(contacts: viewModel.contacts)
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "UniMail-Contacts.vcf"
+        panel.canCreateDirectories = true
+        if panel.runModal() == .OK, let url = panel.url {
+            do {
+                try vcf.write(to: url, atomically: true, encoding: .utf8)
+                viewModel.showBanner("已导出 \(viewModel.contacts.count) 位联系人至 vCard 文件", isError: false)
+            } catch {
+                viewModel.showBanner("导出失败：\(error.localizedDescription)", isError: true)
+            }
+        }
+    }
+}
+
+// MARK: - Persistent Scheduled Send Queue View
+
+struct ScheduledSendsView: View {
+    @Bindable var viewModel: MailViewModel
+    var dismissAction: (() -> Void)? = nil
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        VStack(spacing: 0) {
+            WorkspacePageHeader(
+                title: "定时发送队列",
+                subtitle: "共 \(viewModel.scheduledSends.count) 封待发送邮件 · 已持久化保存，重启应用不丢失",
+                icon: "clock.badge.checkmark.fill",
+                iconTint: .orange,
+                vibe: viewModel.visualVibe
+            ) {
+                HStack(spacing: 8) {
+                    Button {
+                        viewModel.openCompose()
+                    } label: {
+                        Label("新建定时邮件", systemImage: "square.and.pencil")
+                            .font(.system(size: 12, weight: .medium))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+
+                    if let dismissAction {
+                        Button("关闭", action: dismissAction)
+                            .keyboardShortcut(.cancelAction)
+                    }
+                }
+            }
+
+            Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if viewModel.scheduledSends.isEmpty {
+                        WorkspaceEmptyCard(
+                            icon: "clock.badge.checkmark",
+                            tint: .orange,
+                            title: "当前没有待发送的定时邮件",
+                            subtitle: "在写信窗口点击右下角「定时」按钮，即可预约未来任意时间自动发出，支持群发单显与随时撤回修改。"
+                        )
+                    } else {
+                        VStack(spacing: 10) {
+                            ForEach(viewModel.scheduledSends) { job in
+                                HStack(spacing: 14) {
+                                    ZStack {
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .fill(Color.orange.opacity(0.13))
+                                            .frame(width: 42, height: 42)
+                                        Image(systemName: "clock.fill")
+                                            .font(.system(size: 17))
+                                            .foregroundStyle(.orange)
+                                    }
+
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        HStack(spacing: 7) {
+                                            Text(job.subject)
+                                                .font(.system(size: 14, weight: .semibold))
+                                            if job.draft.sendIndividually && job.draft.to.count > 1 {
+                                                Text("群发单显")
+                                                    .font(.system(size: 10, weight: .semibold))
+                                                    .foregroundStyle(Color.accentColor)
+                                                    .padding(.horizontal, 7)
+                                                    .padding(.vertical, 2)
+                                                    .background(Color.accentColor.opacity(0.12), in: Capsule())
+                                            }
+                                        }
+                                        Text("收件人：\(job.recipientSummary)")
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                        Label("计划发送：\(MailDateFormatter.fullDateTime(job.scheduledAt))", systemImage: "calendar.badge.clock")
+                                            .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                                            .foregroundStyle(.orange)
+                                    }
+
+                                    Spacer()
+
+                                    Button("立即发送") {
+                                        Task { await viewModel.sendScheduledNow(job) }
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
+
+                                    Button("取消并编辑") {
+                                        dismissAction?()
+                                        Task { await viewModel.cancelScheduledSend(job) }
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                }
+                                .padding(16)
+                                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                        .strokeBorder(UniTheme.hairline, lineWidth: 1)
+                                )
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 28)
+                .padding(.vertical, 22)
+                .frame(maxWidth: 960, alignment: .leading)
+                .frame(maxWidth: .infinity)
+            }
+        }
+        .background(
+            AmbientAuraBackdrop(
+                vibe: viewModel.visualVibe,
+                auraColor: viewModel.visualVibe.accentTint(for: colorScheme)
+            )
+            .allowsHitTesting(false)
+        )
+    }
+}
+
+// MARK: - Shared Refined Empty State Card for Right-Pane Tool Pages
+
+struct WorkspaceEmptyCard: View {
+    let icon: String
+    let tint: Color
+    let title: String
+    let subtitle: String
+
+    var body: some View {
+        VStack(spacing: 12) {
+            ZStack {
+                Circle()
+                    .fill(tint.opacity(0.12))
+                    .frame(width: 56, height: 56)
+                Image(systemName: icon)
+                    .font(.system(size: 24, weight: .medium))
+                    .foregroundStyle(tint)
+            }
+
+            Text(title)
+                .font(.system(size: 15, weight: .semibold))
+
+            Text(subtitle)
+                .font(.system(size: 12.5))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 420)
+                .lineSpacing(3)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 48)
+        .padding(.horizontal, 24)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(UniTheme.hairline, lineWidth: 1)
+        )
+    }
+}

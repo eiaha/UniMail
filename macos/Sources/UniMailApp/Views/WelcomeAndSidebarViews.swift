@@ -1,0 +1,1021 @@
+import SwiftUI
+import UniMailCore
+
+// MARK: - Welcome Onboarding (Calm, High-Craft First Impression)
+
+struct WelcomeOnboardingView: View {
+    @Bindable var viewModel: MailViewModel
+
+    private let highlights: [(icon: String, title: String, detail: String)] = [
+        ("sparkles.rectangle.stack", "14+ 国内外邮箱一键适配", "内置 QQ、163/126、阿里/腾讯/飞书企业邮、iCloud、Outlook / Gmail OAuth 2.0 一键登录"),
+        ("checkmark.shield", "专治国内邮箱协议兼容坑", "内置网易 RFC 2971 IMAP ID、Modified UTF-7 中文文件夹与 GB18030/GBK 防乱码"),
+        ("tray.2", "统一收件箱 + 色彩身份区分", "所有邮箱聚合扫读，回复自动匹配原收件账号，不再来回切换多个客户端"),
+        ("lock.laptopcomputer", "AES-256 加密库 + iCloud 云盘同步", "免钥匙串弹窗干扰，支持自定义保存目录迁移、iCloud 备份与原生 MCP AI Agent 接入")
+    ]
+
+    var body: some View {
+        ZStack {
+            RadialGradient(
+                colors: [
+                    Color.accentColor.opacity(0.08),
+                    Color.clear
+                ],
+                center: .top,
+                startRadius: 10,
+                endRadius: 520
+            )
+            .ignoresSafeArea()
+
+            VStack(spacing: 32) {
+                Spacer(minLength: 20)
+
+                VStack(spacing: 14) {
+                    UniMailLogoMark(size: 76)
+
+                    VStack(spacing: 6) {
+                        Text("UniMail")
+                            .font(.system(size: 32, weight: .bold, design: .rounded))
+                            .tracking(-0.6)
+
+                        Text("轻量、原生、高兼容的 macOS 多邮箱统一客户端")
+                            .font(.system(size: 15))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                LazyVGrid(
+                    columns: [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)],
+                    spacing: 14
+                ) {
+                    ForEach(highlights, id: \.title) { item in
+                        HStack(alignment: .top, spacing: 12) {
+                            Image(systemName: item.icon)
+                                .font(.system(size: 17, weight: .medium))
+                                .foregroundStyle(Color.accentColor)
+                                .frame(width: 32, height: 32)
+                                .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(item.title)
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                Text(item.detail)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.secondary)
+                                    .lineSpacing(2.5)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .padding(16)
+                        .background(UniTheme.elevatedSurface.opacity(0.9), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                .strokeBorder(UniTheme.hairline, lineWidth: 1)
+                        )
+                    }
+                }
+                .frame(maxWidth: 740)
+                .padding(.horizontal, 36)
+
+                HStack(spacing: 8) {
+                    ForEach(["QQ", "163", "126", "腾讯企邮", "阿里企邮", "飞书", "iCloud", "Gmail", "Outlook", "自定义 IMAP"], id: \.self) { label in
+                        Text(label)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(UniTheme.subtleFill, in: Capsule())
+                    }
+                }
+
+                HStack(spacing: 12) {
+                    Button {
+                        viewModel.showingAddAccount = true
+                    } label: {
+                        HStack(spacing: 7) {
+                            Image(systemName: "plus.circle.fill")
+                            Text("添加我的第一个邮箱")
+                                .fontWeight(.semibold)
+                        }
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 9)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+
+                    Button {
+                        Task { await viewModel.loadDemoWorkspace() }
+                    } label: {
+                        HStack(spacing: 7) {
+                            Image(systemName: "sparkles")
+                                .foregroundStyle(.orange)
+                            Text("加载 4 账号演示体验")
+                                .fontWeight(.medium)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                }
+
+                Spacer(minLength: 20)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+}
+
+// MARK: - Pixel-Precise Custom Sidebar (Column 1 — Zero Arrow Overlap!)
+
+struct SidebarView: View {
+    @Bindable var viewModel: MailViewModel
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var expandedAccountIds: Set<UUID> = []
+    @State private var showingEmptyTrashAlert: Bool = false
+    @State private var emptyTargetFolder: MailFolder? = nil
+    @State private var newFolderTargetAccount: MailAccount? = nil
+    @State private var newFolderNameInput: String = ""
+    @State private var renameFolderTarget: (folder: MailFolder, account: MailAccount)? = nil
+    @State private var renameFolderNameInput: String = ""
+
+    private var latestSyncDate: Date? {
+        viewModel.accounts.compactMap(\.lastSyncDate).max()
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // Custom ScrollView Sidebar (Clean top breathing room — Compose & Sync live in unified toolbar!)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    // Section 1: Unified Smart Mailboxes
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("统一收件")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                            .padding(.horizontal, 10)
+                            .padding(.bottom, 4)
+
+                        SidebarNavRow(
+                            title: "统一收件箱",
+                            icon: "tray.2",
+                            selectedIcon: "tray.2.fill",
+                            tint: .accentColor,
+                            badge: viewModel.unifiedInboxUnread,
+                            emphasizeBadge: true,
+                            isSelected: viewModel.selection == .unifiedInbox
+                        ) {
+                            select(.unifiedInbox)
+                        }
+                        .contextMenu {
+                            Button("将当前收件箱全部标为已读") {
+                                Task {
+                                    viewModel.selection = .unifiedInbox
+                                    viewModel.accountFilterId = nil
+                                    viewModel.isSelectionMode = false
+                                    viewModel.checkedMessageIds.removeAll()
+                                    await viewModel.reloadMessages()
+                                    await viewModel.markAllVisibleUnreadAsRead()
+                                }
+                            }
+                            Button("同步全部邮箱") {
+                                Task { await viewModel.syncAllAccounts() }
+                            }
+                        }
+
+                        SidebarNavRow(
+                            title: "未读邮件",
+                            icon: "envelope.badge",
+                            selectedIcon: "envelope.badge.fill",
+                            tint: .accentColor,
+                            badge: viewModel.totalUnread,
+                            emphasizeBadge: false,
+                            isSelected: viewModel.selection == .unread
+                        ) {
+                            select(.unread)
+                        }
+                        .contextMenu {
+                            Button("全部标为已读") {
+                                Task {
+                                    viewModel.selection = .unread
+                                    viewModel.isSelectionMode = false
+                                    viewModel.checkedMessageIds.removeAll()
+                                    await viewModel.reloadMessages()
+                                    await viewModel.markAllVisibleUnreadAsRead()
+                                }
+                            }
+                        }
+
+                        SidebarNavRow(
+                            title: "星标邮件",
+                            icon: "star",
+                            selectedIcon: "star.fill",
+                            tint: .orange,
+                            badge: viewModel.totalStarred,
+                            emphasizeBadge: false,
+                            isSelected: viewModel.selection == .starred,
+                            onDropMessages: { payload in
+                                Task { await viewModel.handleDroppedMessages(payload: payload, target: .starred) }
+                                return true
+                            }
+                        ) {
+                            select(.starred)
+                        }
+
+                        SidebarNavRow(
+                            title: "待办提醒",
+                            icon: "bell.badge",
+                            selectedIcon: "bell.badge.fill",
+                            tint: .orange,
+                            badge: viewModel.todoReminderCount,
+                            emphasizeBadge: false,
+                            isSelected: viewModel.selection == .todoReminders
+                        ) {
+                            select(.todoReminders)
+                        }
+
+                        SidebarNavRow(
+                            title: "已发送",
+                            icon: "paperplane",
+                            selectedIcon: "paperplane.fill",
+                            tint: .secondary,
+                            badge: 0,
+                            emphasizeBadge: false,
+                            isSelected: viewModel.selection == .unifiedSent
+                        ) {
+                            select(.unifiedSent)
+                        }
+
+                        SidebarNavRow(
+                            title: "草稿箱",
+                            icon: "doc.text",
+                            selectedIcon: "doc.text.fill",
+                            tint: .secondary,
+                            badge: 0,
+                            emphasizeBadge: false,
+                            isSelected: viewModel.selection == .unifiedDrafts
+                        ) {
+                            select(.unifiedDrafts)
+                        }
+
+                        SidebarNavRow(
+                            title: "归档",
+                            icon: "archivebox",
+                            selectedIcon: "archivebox.fill",
+                            tint: .secondary,
+                            badge: 0,
+                            emphasizeBadge: false,
+                            isSelected: viewModel.selection == .unifiedArchive,
+                            onDropMessages: { payload in
+                                Task { await viewModel.handleDroppedMessages(payload: payload, target: .archive) }
+                                return true
+                            }
+                        ) {
+                            select(.unifiedArchive)
+                        }
+
+                        SidebarNavRow(
+                            title: "废纸篓",
+                            icon: "trash",
+                            selectedIcon: "trash.fill",
+                            tint: .secondary,
+                            badge: 0,
+                            emphasizeBadge: false,
+                            isSelected: viewModel.selection == .unifiedTrash,
+                            onDropMessages: { payload in
+                                Task { await viewModel.handleDroppedMessages(payload: payload, target: .trash) }
+                                return true
+                            }
+                        ) {
+                            select(.unifiedTrash)
+                        }
+                        .contextMenu {
+                            Button("清空全部废纸篓…", role: .destructive) {
+                                emptyTargetFolder = nil
+                                showingEmptyTrashAlert = true
+                            }
+                        }
+                    }
+
+                    // Section 1.5: Saved Smart Searches (shown only when user has saved filters)
+                    if !viewModel.savedSearches.isEmpty {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("智能筛选")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.tertiary)
+                                .padding(.horizontal, 10)
+                                .padding(.bottom, 3)
+
+                            ForEach(viewModel.savedSearches) { saved in
+                                SidebarNavRow(
+                                    title: saved.name,
+                                    icon: "bookmark",
+                                    selectedIcon: "bookmark.fill",
+                                    tint: .indigo,
+                                    badge: 0,
+                                    emphasizeBadge: false,
+                                    isSelected: viewModel.selection == .unifiedInbox && viewModel.searchQuery == saved.query
+                                ) {
+                                    viewModel.applySavedSearch(saved)
+                                }
+                                .contextMenu {
+                                    Button("应用此智能筛选") {
+                                        viewModel.applySavedSearch(saved)
+                                    }
+                                    Divider()
+                                    Button("删除智能筛选", role: .destructive) {
+                                        Task { await viewModel.deleteSavedSearch(saved) }
+                                    }
+                                }
+                                .help("筛选条件：\(saved.query)")
+                            }
+                        }
+                    }
+
+                    // Section 2: Connected Mail Accounts (Custom chevron — zero overlap!)
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack {
+                            Text("邮箱账号 (\(viewModel.accounts.count))")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.tertiary)
+                            Spacer()
+                            Button {
+                                viewModel.requestAddAccountFlow()
+                            } label: {
+                                Image(systemName: "plus")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 20, height: 20)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .help("添加邮箱账号 (⌘⇧A)")
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.bottom, 3)
+
+                        ForEach(viewModel.accounts) { account in
+                            CustomAccountSidebarItem(
+                                account: account,
+                                folders: viewModel.foldersByAccount[account.id] ?? [],
+                                selection: viewModel.selection,
+                                isSyncing: viewModel.syncingAccountIds.contains(account.id),
+                                isExpanded: expandedAccountIds.contains(account.id),
+                                onToggleExpand: {
+                                    withAnimation(.easeInOut(duration: 0.18)) {
+                                        if expandedAccountIds.contains(account.id) {
+                                            expandedAccountIds.remove(account.id)
+                                        } else {
+                                            expandedAccountIds.insert(account.id)
+                                        }
+                                    }
+                                },
+                                onSelectAccount: { select(.account(account.id)) },
+                                onSelectFolder: { folderId in select(.folder(folderId)) },
+                                onSync: { Task { await viewModel.syncAccount(account) } },
+                                onMarkAllRead: { Task { await viewModel.markAccountAllRead(account) } },
+                                onCreateFolder: {
+                                    newFolderNameInput = ""
+                                    newFolderTargetAccount = account
+                                },
+                                onEmptyFolder: { folder in
+                                    emptyTargetFolder = folder
+                                    showingEmptyTrashAlert = true
+                                },
+                                onRenameFolder: { folder in
+                                    renameFolderNameInput = folder.displayName
+                                    renameFolderTarget = (folder, account)
+                                },
+                                onDeleteFolder: { folder in
+                                    Task { await viewModel.deleteCustomFolder(folder, account: account) }
+                                },
+                                onDropToFolder: { payload, folder in
+                                    Task { await viewModel.handleDroppedMessages(payload: payload, target: .folder(folder)) }
+                                    return true
+                                },
+                                onEdit: { viewModel.editingAccount = account },
+                                onDelete: { Task { await viewModel.deleteAccount(account) } }
+                            )
+                        }
+                    }
+
+                    // Section 3: Workspace Tools (All open directly inside the right pane!)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("效率工具")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                            .padding(.horizontal, 10)
+                            .padding(.bottom, 3)
+
+                        SidebarNavRow(
+                            title: "附件中心",
+                            icon: "paperclip",
+                            selectedIcon: "paperclip.circle.fill",
+                            tint: .teal,
+                            badge: viewModel.totalAttachmentCount,
+                            emphasizeBadge: false,
+                            isSelected: viewModel.selection == .tool(.attachments)
+                        ) {
+                            viewModel.openTool(.attachments)
+                        }
+
+                        SidebarNavRow(
+                            title: "自动规则",
+                            icon: "line.3.horizontal.decrease.circle",
+                            selectedIcon: "line.3.horizontal.decrease.circle.fill",
+                            tint: .indigo,
+                            badge: viewModel.rules.filter(\.isEnabled).count,
+                            emphasizeBadge: false,
+                            isSelected: viewModel.selection == .tool(.rules)
+                        ) {
+                            viewModel.openTool(.rules)
+                        }
+
+                        SidebarNavRow(
+                            title: "通讯录",
+                            icon: "person.2",
+                            selectedIcon: "person.2.fill",
+                            tint: .green,
+                            badge: viewModel.contacts.count,
+                            emphasizeBadge: false,
+                            isSelected: viewModel.selection == .tool(.contacts)
+                        ) {
+                            viewModel.openTool(.contacts)
+                        }
+
+                        if !viewModel.scheduledSends.isEmpty {
+                            SidebarNavRow(
+                                title: "定时发送",
+                                icon: "clock",
+                                selectedIcon: "clock.fill",
+                                tint: .blue,
+                                badge: viewModel.scheduledSends.count,
+                                emphasizeBadge: true,
+                                isSelected: viewModel.selection == .tool(.scheduledSends)
+                            ) {
+                                viewModel.openTool(.scheduledSends)
+                            }
+                        }
+
+                        SidebarNavRow(
+                            title: "发送模板",
+                            icon: "doc.text",
+                            selectedIcon: "doc.text.fill",
+                            tint: .orange,
+                            badge: viewModel.templates.count,
+                            emphasizeBadge: false,
+                            isSelected: viewModel.selection == .tool(.templates)
+                        ) {
+                            viewModel.openTool(.templates)
+                        }
+
+                        SidebarNavRow(
+                            title: "主题外观",
+                            icon: "paintpalette",
+                            selectedIcon: "paintpalette.fill",
+                            tint: .pink,
+                            badge: 0,
+                            emphasizeBadge: false,
+                            isSelected: viewModel.selection == .tool(.themes)
+                        ) {
+                            viewModel.openTool(.themes)
+                        }
+
+                        SidebarNavRow(
+                            title: "存储与 iCloud",
+                            icon: "icloud",
+                            selectedIcon: "icloud.fill",
+                            tint: .blue,
+                            badge: 0,
+                            emphasizeBadge: false,
+                            isSelected: viewModel.selection == .tool(.storage)
+                        ) {
+                            viewModel.openTool(.storage)
+                        }
+
+                        SidebarNavRow(
+                            title: "MCP · AI Agent",
+                            icon: "cpu",
+                            selectedIcon: "cpu.fill",
+                            tint: .purple,
+                            badge: 0,
+                            emphasizeBadge: false,
+                            isSelected: viewModel.selection == .tool(.mcp)
+                        ) {
+                            viewModel.openTool(.mcp)
+                        }
+
+                        if MailViewModel.commercialLicensingEnabled {
+                            SidebarNavRow(
+                                title: viewModel.isProUnlocked ? "Pro 授权" : "升级 Pro",
+                                icon: viewModel.isProUnlocked ? "checkmark.seal" : "crown",
+                                selectedIcon: viewModel.isProUnlocked ? "checkmark.seal.fill" : "crown.fill",
+                                tint: viewModel.isProUnlocked ? .green : .orange,
+                                badge: 0,
+                                emphasizeBadge: false,
+                                isSelected: viewModel.selection == .tool(.license)
+                            ) {
+                                viewModel.openTool(.license)
+                            }
+                        }
+
+                        SidebarNavRow(
+                            title: "使用帮助",
+                            icon: "questionmark.circle",
+                            selectedIcon: "questionmark.circle.fill",
+                            tint: .secondary,
+                            badge: 0,
+                            emphasizeBadge: false,
+                            isSelected: viewModel.selection == .tool(.help)
+                        ) {
+                            viewModel.openTool(.help)
+                        }
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.top, 10)
+                .padding(.bottom, 14)
+            }
+
+            Divider()
+
+            // Minimal Live Auto-Sync Status Footer (Clickable to change interval!)
+            HStack(spacing: 7) {
+                Menu {
+                    Section("实时推送与收信频率") {
+                        Button {
+                            viewModel.enableIMAPIdlePush.toggle()
+                        } label: {
+                            Label(
+                                viewModel.enableIMAPIdlePush ? "IMAP IDLE 实时秒推（开）" : "IMAP IDLE 实时秒推（关）",
+                                systemImage: viewModel.enableIMAPIdlePush ? "checkmark" : "bolt.slash"
+                            )
+                        }
+                        Divider()
+                        ForEach(AutoSyncInterval.allCases) { interval in
+                            Button {
+                                viewModel.autoSyncInterval = interval
+                            } label: {
+                                if viewModel.autoSyncInterval == interval {
+                                    Label(interval.displayName, systemImage: "checkmark")
+                                } else {
+                                    Text(interval.displayName)
+                                }
+                            }
+                        }
+                    }
+                    Divider()
+                    Button("立即同步全部邮箱 (⌘R)") {
+                        Task { await viewModel.syncAllAccounts() }
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        if viewModel.isAnySyncing {
+                            ProgressView()
+                                .controlSize(.mini)
+                            Text("正在收信…")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Circle()
+                                .fill(!viewModel.idleConnectedAccountIds.isEmpty ? Color.green : (viewModel.autoSyncInterval == .manual ? Color.secondary.opacity(0.5) : Color.green.opacity(0.85)))
+                                .frame(width: 6, height: 6)
+                            Text(
+                                !viewModel.idleConnectedAccountIds.isEmpty
+                                    ? "IDLE 实时推送 · \(MailDateFormatter.relativeSyncTime(latestSyncDate))"
+                                    : "\(MailDateFormatter.relativeSyncTime(latestSyncDate)) · \(viewModel.autoSyncInterval.shortLabel)"
+                            )
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize(horizontal: false, vertical: true)
+                .help("点击调整自动收信频率或立即同步")
+
+                Spacer(minLength: 4)
+
+                if viewModel.hasDemoAccounts {
+                    Button {
+                        Task { await viewModel.clearDemoWorkspace() }
+                    } label: {
+                        Text("退出演示")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(.orange)
+                    }
+                    .buttonStyle(.plain)
+                    .help("清除全部演示账号与邮件")
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+        }
+        .background(
+            ZStack {
+                viewModel.visualVibe.sidebarFill(for: colorScheme)
+                if viewModel.visualVibe == .aurora {
+                    LinearGradient(
+                        colors: [
+                            viewModel.visualVibe.accentTint(for: colorScheme).opacity(colorScheme == .dark ? 0.16 : 0.08),
+                            Color.clear
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                }
+            }
+        )
+        .alert(
+            emptyTargetFolder == nil ? "确定清空全部废纸篓吗？" : "确定清空「\(emptyTargetFolder!.displayName)」吗？",
+            isPresented: $showingEmptyTrashAlert
+        ) {
+            Button("永久清空", role: .destructive) {
+                let target = emptyTargetFolder
+                emptyTargetFolder = nil
+                Task { await viewModel.emptyTrash(folder: target) }
+            }
+            Button("取消", role: .cancel) {
+                emptyTargetFolder = nil
+            }
+        } message: {
+            Text("清空后将同时从本地和邮箱服务器永久删除这些邮件，无法撤销。")
+        }
+        .alert("新建自定义文件夹", isPresented: Binding(
+            get: { newFolderTargetAccount != nil },
+            set: { if !$0 { newFolderTargetAccount = nil } }
+        )) {
+            TextField("文件夹名称（例如：重要合同）", text: $newFolderNameInput)
+            Button("创建") {
+                if let acc = newFolderTargetAccount {
+                    let name = newFolderNameInput
+                    newFolderTargetAccount = nil
+                    Task { await viewModel.createCustomFolder(name: name, forAccount: acc) }
+                }
+            }
+            Button("取消", role: .cancel) {
+                newFolderTargetAccount = nil
+            }
+        } message: {
+            if let acc = newFolderTargetAccount {
+                Text("将在「\(acc.displayName)」邮箱服务器中创建新文件夹。")
+            }
+        }
+        .alert("重命名自定义文件夹", isPresented: Binding(
+            get: { renameFolderTarget != nil },
+            set: { if !$0 { renameFolderTarget = nil } }
+        )) {
+            TextField("新文件夹名称", text: $renameFolderNameInput)
+            Button("确定重命名") {
+                if let target = renameFolderTarget {
+                    let newName = renameFolderNameInput
+                    renameFolderTarget = nil
+                    Task { await viewModel.renameCustomFolder(target.folder, to: newName, account: target.account) }
+                }
+            }
+            Button("取消", role: .cancel) {
+                renameFolderTarget = nil
+            }
+        } message: {
+            if let target = renameFolderTarget {
+                Text("将「\(target.folder.displayName)」同步重命名至邮箱服务器，文件夹内所有邮件与备注均会保留。")
+            }
+        }
+    }
+
+    private func select(_ newSel: SidebarSelection) {
+        viewModel.selection = newSel
+        viewModel.isSelectionMode = false
+        viewModel.checkedMessageIds.removeAll()
+        if !viewModel.isUnifiedView {
+            viewModel.accountFilterId = nil
+        }
+        Task {
+            await viewModel.reloadMessages()
+            if case .folder(let folderId) = newSel, viewModel.messages.isEmpty {
+                await viewModel.syncFolderOnDemand(folderId)
+            }
+        }
+    }
+}
+
+// MARK: - Custom Sidebar Smart Row
+
+private struct SidebarNavRow: View {
+    let title: String
+    let icon: String
+    let selectedIcon: String
+    let tint: Color
+    let badge: Int
+    let emphasizeBadge: Bool
+    let isSelected: Bool
+    var onDropMessages: ((String) -> Bool)? = nil
+    let action: () -> Void
+
+    @State private var isHovered = false
+    @State private var isDropTargeted = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 9) {
+                Image(systemName: isSelected ? selectedIcon : icon)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(isDropTargeted ? Color.accentColor : (isSelected ? tint : tint.opacity(0.85)))
+                    .frame(width: 18)
+
+                Text(title)
+                    .font(.system(size: 13, weight: (isSelected || isDropTargeted) ? .semibold : .regular))
+                    .foregroundStyle(Color.primary.opacity((isSelected || isDropTargeted) ? 1.0 : 0.86))
+                    .lineLimit(1)
+
+                Spacer()
+
+                if badge > 0 {
+                    Text("\(badge)")
+                        .font(.system(size: 11, weight: emphasizeBadge ? .semibold : .medium, design: .rounded).monospacedDigit())
+                        .foregroundStyle(emphasizeBadge ? Color.accentColor : Color.secondary)
+                        .padding(.horizontal, emphasizeBadge ? 6 : 2)
+                        .padding(.vertical, emphasizeBadge ? 1.5 : 0)
+                        .background(
+                            emphasizeBadge ? Color.accentColor.opacity(0.12) : Color.clear,
+                            in: Capsule()
+                        )
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6.5)
+            .background(
+                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                    .fill(
+                        isDropTargeted
+                            ? Color.accentColor.opacity(0.16)
+                            : (isSelected ? UniTheme.selectedFill : (isHovered ? UniTheme.hoverFill : Color.clear))
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                    .strokeBorder(isDropTargeted ? Color.accentColor.opacity(0.65) : Color.clear, lineWidth: 1.5)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 7.5, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in isHovered = hovering }
+        .dropDestination(for: String.self) { items, _ in
+            guard let onDropMessages,
+                  let payload = items.first(where: { $0.hasPrefix(MailViewModel.dragPayloadPrefix) }) else {
+                return false
+            }
+            return onDropMessages(payload)
+        } isTargeted: { targeted in
+            if onDropMessages != nil {
+                isDropTargeted = targeted
+            }
+        }
+    }
+}
+
+// MARK: - Custom Expandable Account Item (Zero Arrow Collision!)
+
+private struct CustomAccountSidebarItem: View {
+    let account: MailAccount
+    let folders: [MailFolder]
+    let selection: SidebarSelection
+    let isSyncing: Bool
+    let isExpanded: Bool
+    let onToggleExpand: () -> Void
+    let onSelectAccount: () -> Void
+    let onSelectFolder: (String) -> Void
+    let onSync: () -> Void
+    let onMarkAllRead: () -> Void
+    let onCreateFolder: () -> Void
+    let onEmptyFolder: (MailFolder) -> Void
+    let onRenameFolder: (MailFolder) -> Void
+    let onDeleteFolder: (MailFolder) -> Void
+    let onDropToFolder: (String, MailFolder) -> Bool
+    let onEdit: () -> Void
+    let onDelete: () -> Void
+
+    @State private var isHovered = false
+    @State private var showingErrorPopover = false
+
+    private var isAccountSelected: Bool {
+        selection == .account(account.id)
+    }
+
+    private var inboxUnread: Int {
+        folders.first(where: { $0.role == .inbox })?.unreadCount ?? 0
+    }
+
+    private var preset: ProviderPreset {
+        ProviderCatalog.preset(forId: account.providerId)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                // Dedicated Non-Overlapping Expand/Collapse Chevron Button
+                Button(action: onToggleExpand) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                        .frame(width: 16, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(isExpanded ? "收起文件夹" : "展开文件夹")
+
+                // Account Identity Area
+                HStack(spacing: 8) {
+                    ProviderMonogram(
+                        shortText: preset.shortBadge,
+                        color: account.color.swiftUIColor,
+                        size: 22
+                    )
+
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack(spacing: 4) {
+                            Text(account.displayName)
+                                .font(.system(size: 12.5, weight: isAccountSelected ? .semibold : .medium))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            if account.isDemo {
+                                Text("演示")
+                                    .font(.system(size: 9, weight: .medium))
+                                    .foregroundStyle(.orange)
+                            }
+                        }
+                        Text(account.emailAddress)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    if isSyncing {
+                        ProgressView()
+                            .controlSize(.mini)
+                    } else if let err = account.lastError, !err.isEmpty {
+                        Button {
+                            showingErrorPopover = true
+                        } label: {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                        }
+                        .buttonStyle(.plain)
+                        .help("点击查看同步错误并重试")
+                        .popover(isPresented: $showingErrorPopover, arrowEdge: .trailing) {
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "exclamationmark.triangle.fill")
+                                        .foregroundStyle(.orange)
+                                    Text("「\(account.displayName)」同步异常")
+                                        .font(.system(size: 12.5, weight: .semibold))
+                                }
+                                Text(err)
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .frame(maxWidth: 280, alignment: .leading)
+                                HStack(spacing: 8) {
+                                    Button("编辑 / 重新授权") {
+                                        showingErrorPopover = false
+                                        onEdit()
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                    Spacer()
+                                    Button("立即重试") {
+                                        showingErrorPopover = false
+                                        onSync()
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
+                                }
+                            }
+                            .padding(14)
+                        }
+                    } else if inboxUnread > 0 {
+                        Text("\(inboxUnread)")
+                            .font(.system(size: 11, weight: .medium, design: .rounded).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .contentShape(Rectangle())
+                .onTapGesture(perform: onSelectAccount)
+            }
+            .padding(.leading, 4)
+            .padding(.trailing, 10)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                    .fill(isAccountSelected ? UniTheme.selectedFill : (isHovered ? UniTheme.hoverFill : Color.clear))
+            )
+            .onHover { hovering in isHovered = hovering }
+            .contextMenu {
+                Button("立即同步此邮箱", action: onSync)
+                Button("将该邮箱全部标为已读", action: onMarkAllRead)
+                Button("新建文件夹…", action: onCreateFolder)
+                Divider()
+                Button("编辑服务器与颜色设置…", action: onEdit)
+                Divider()
+                Button("移除账号", role: .destructive, action: onDelete)
+            }
+
+            // Cleanly Indented Child Folders
+            if isExpanded {
+                VStack(alignment: .leading, spacing: 1) {
+                    ForEach(folders) { folder in
+                        SidebarFolderRow(
+                            folder: folder,
+                            isSelected: selection == .folder(folder.id),
+                            onEmpty: (folder.role == .trash || folder.role == .junk) ? { onEmptyFolder(folder) } : nil,
+                            onRename: folder.role == .custom ? { onRenameFolder(folder) } : nil,
+                            onDelete: folder.role == .custom ? { onDeleteFolder(folder) } : nil,
+                            onDropMessages: { payload in onDropToFolder(payload, folder) }
+                        ) {
+                            onSelectFolder(folder.id)
+                        }
+                    }
+                }
+                .padding(.leading, 24)
+                .transition(.opacity)
+            }
+        }
+    }
+}
+
+private struct SidebarFolderRow: View {
+    let folder: MailFolder
+    let isSelected: Bool
+    var onEmpty: (() -> Void)? = nil
+    var onRename: (() -> Void)? = nil
+    var onDelete: (() -> Void)? = nil
+    var onDropMessages: ((String) -> Bool)? = nil
+    let action: () -> Void
+    @State private var isHovered = false
+    @State private var isDropTargeted = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: folder.role.sfSymbol)
+                    .font(.system(size: 11))
+                    .foregroundStyle((isSelected || isDropTargeted) ? Color.accentColor : .secondary)
+                    .frame(width: 15)
+                Text(folder.displayName)
+                    .font(.system(size: 12, weight: (isSelected || isDropTargeted) ? .semibold : .regular))
+                    .foregroundStyle((isSelected || isDropTargeted) ? .primary : .secondary)
+                    .lineLimit(1)
+                Spacer()
+                if folder.unreadCount > 0 {
+                    Text("\(folder.unreadCount)")
+                        .font(.system(size: 10.5, weight: .medium, design: .rounded).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(
+                RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                    .fill(
+                        isDropTargeted
+                            ? Color.accentColor.opacity(0.16)
+                            : (isSelected ? UniTheme.selectedFill : (isHovered ? UniTheme.hoverFill : Color.clear))
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                    .strokeBorder(isDropTargeted ? Color.accentColor.opacity(0.65) : Color.clear, lineWidth: 1.5)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in isHovered = hovering }
+        .dropDestination(for: String.self) { items, _ in
+            guard let onDropMessages,
+                  let payload = items.first(where: { $0.hasPrefix(MailViewModel.dragPayloadPrefix) }) else {
+                return false
+            }
+            return onDropMessages(payload)
+        } isTargeted: { targeted in
+            if onDropMessages != nil {
+                isDropTargeted = targeted
+            }
+        }
+        .contextMenu {
+            if let onEmpty {
+                Button("清空「\(folder.displayName)」…", role: .destructive, action: onEmpty)
+            }
+            if let onRename {
+                Button("重命名文件夹…", action: onRename)
+            }
+            if let onDelete {
+                Button("删除自定义文件夹", role: .destructive, action: onDelete)
+            }
+        }
+    }
+}

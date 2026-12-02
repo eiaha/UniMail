@@ -1,0 +1,502 @@
+package protocols
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/base64"
+	"fmt"
+	"io"
+	"net"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"unimail-windows/internal/models"
+)
+
+type IMAPClient struct {
+	conn   net.Conn
+	br     *bufio.Reader
+	bw     *bufio.Writer
+	tagSeq int
+	host   string
+}
+
+type IMAPRawMessage struct {
+	UID       uint32
+	IsRead    bool
+	IsStarred bool
+	Size      int
+	Raw       []byte
+}
+
+func DialIMAP(ctx context.Context, host string, port int, sec models.SecurityMode) (*IMAPClient, error) {
+	addr := net.JoinHostPort(host, strconv.Itoa(port))
+	dialer := &net.Dialer{Timeout: 18 * time.Second}
+	var conn net.Conn
+	var err error
+	if sec == models.SecurityImplicitTLS {
+		tlsDialer := &tls.Dialer{
+			NetDialer: dialer,
+			Config:    &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12},
+		}
+		conn, err = tlsDialer.DialContext(ctx, "tcp", addr)
+	} else {
+		conn, err = dialer.DialContext(ctx, "tcp", addr)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("连接 IMAP 服务器 %s 失败: %w", addr, err)
+	}
+	c := &IMAPClient{
+		conn: conn,
+		br:   bufio.NewReaderSize(conn, 64*1024),
+		bw:   bufio.NewWriterSize(conn, 16*1024),
+		host: host,
+	}
+	_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
+	if _, err := c.readLine(); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("读取 IMAP 欢迎语失败: %w", err)
+	}
+	if sec == models.SecurityStartTLS {
+		if _, err := c.cmd("STARTTLS"); err != nil {
+			_ = conn.Close()
+			return nil, fmt.Errorf("STARTTLS 失败: %w", err)
+		}
+		tlsConn := tls.Client(conn, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12})
+		if err := tlsConn.HandshakeContext(ctx); err != nil {
+			_ = conn.Close()
+			return nil, fmt.Errorf("STARTTLS 握手失败: %w", err)
+		}
+		c.conn = tlsConn
+		c.br = bufio.NewReaderSize(tlsConn, 64*1024)
+		c.bw = bufio.NewWriterSize(tlsConn, 16*1024)
+	}
+	_ = c.conn.SetDeadline(time.Time{})
+	return c, nil
+}
+
+func (c *IMAPClient) Close() error {
+	if c.conn == nil {
+		return nil
+	}
+	_, _ = c.cmd("LOGOUT")
+	return c.conn.Close()
+}
+
+func (c *IMAPClient) nextTag() string {
+	c.tagSeq++
+	return fmt.Sprintf("U%04d", c.tagSeq)
+}
+
+func (c *IMAPClient) readLine() (string, error) {
+	line, err := c.br.ReadString('\n')
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimRight(line, "\r\n"), nil
+}
+
+func (c *IMAPClient) writeRaw(s string) error {
+	if _, err := c.bw.WriteString(s); err != nil {
+		return err
+	}
+	return c.bw.Flush()
+}
+
+var reLiteralEnd = regexp.MustCompile(`\{(\d+)\}$`)
+
+// readResponse reads untagged lines (including literal byte blocks) until the tagged status line arrives.
+func (c *IMAPClient) readResponse(tag string) ([]string, [][]byte, error) {
+	var lines []string
+	var literals [][]byte
+	for {
+		line, err := c.readLine()
+		if err != nil {
+			return lines, literals, err
+		}
+		if strings.HasPrefix(line, tag+" ") {
+			rest := strings.TrimSpace(strings.TrimPrefix(line, tag+" "))
+			upper := strings.ToUpper(rest)
+			if strings.HasPrefix(upper, "OK") {
+				return lines, literals, nil
+			}
+			return lines, literals, fmt.Errorf("IMAP 错误: %s", rest)
+		}
+		lines = append(lines, line)
+		if m := reLiteralEnd.FindStringSubmatch(line); len(m) == 2 {
+			size, _ := strconv.Atoi(m[1])
+			if size >= 0 && size < 50*1024*1024 {
+				buf := make([]byte, size)
+				if _, err := io.ReadFull(c.br, buf); err != nil {
+					return lines, literals, err
+				}
+				literals = append(literals, buf)
+			}
+		}
+	}
+}
+
+func (c *IMAPClient) cmd(command string) ([]string, error) {
+	_ = c.conn.SetDeadline(time.Now().Add(35 * time.Second))
+	defer c.conn.SetDeadline(time.Time{})
+	tag := c.nextTag()
+	if err := c.writeRaw(tag + " " + command + "\r\n"); err != nil {
+		return nil, err
+	}
+	lines, _, err := c.readResponse(tag)
+	return lines, err
+}
+
+func (c *IMAPClient) SendIMAPID() {
+	_, _ = c.cmd(`ID ("name" "UniMail" "version" "3.5.0" "vendor" "UniMail" "support-email" "support@unimail.app")`)
+}
+
+func (c *IMAPClient) Login(username, password string, sendIMAPID bool) error {
+	if sendIMAPID {
+		c.SendIMAPID()
+	}
+	cmd := fmt.Sprintf("LOGIN %s %s", quoteIMAP(username), quoteIMAP(password))
+	if _, err := c.cmd(cmd); err != nil {
+		return err
+	}
+	if sendIMAPID {
+		c.SendIMAPID()
+	}
+	return nil
+}
+
+func (c *IMAPClient) AuthenticateXOAuth2(email, accessToken string) error {
+	authStr := fmt.Sprintf("user=%s\x01auth=Bearer %s\x01\x01", email, accessToken)
+	b64 := base64.StdEncoding.EncodeToString([]byte(authStr))
+	_ = c.conn.SetDeadline(time.Now().Add(25 * time.Second))
+	defer c.conn.SetDeadline(time.Time{})
+	tag := c.nextTag()
+	if err := c.writeRaw(fmt.Sprintf("%s AUTHENTICATE XOAUTH2 %s\r\n", tag, b64)); err != nil {
+		return err
+	}
+	for {
+		line, err := c.readLine()
+		if err != nil {
+			return err
+		}
+		if strings.HasPrefix(line, "+") {
+			// Server sent SASL challenge error payload; send empty line to terminate and get tagged NO
+			_ = c.writeRaw("\r\n")
+			continue
+		}
+		if strings.HasPrefix(line, tag+" ") {
+			rest := strings.TrimSpace(strings.TrimPrefix(line, tag+" "))
+			if strings.HasPrefix(strings.ToUpper(rest), "OK") {
+				return nil
+			}
+			return fmt.Errorf("XOAUTH2 认证失败: %s", rest)
+		}
+	}
+}
+
+var reListLine = regexp.MustCompile(`^\* LIST \(([^)]*)\) (?:"([^"]*)"|NIL) (?:"(.*)"|(.+))$`)
+
+func (c *IMAPClient) ListFolders(accountID string) ([]models.MailFolder, error) {
+	lines, err := c.cmd(`LIST "" "*"`)
+	if err != nil {
+		return nil, err
+	}
+	out := []models.MailFolder{}
+	seen := map[string]bool{}
+	for _, line := range lines {
+		m := reListLine.FindStringSubmatch(line)
+		if len(m) < 5 {
+			continue
+		}
+		attrs := strings.ToLower(m[1])
+		if strings.Contains(attrs, `\noselect`) {
+			continue
+		}
+		rawName := m[3]
+		if rawName == "" {
+			rawName = strings.Trim(strings.TrimSpace(m[4]), `"`)
+		}
+		if rawName == "" || seen[rawName] {
+			continue
+		}
+		seen[rawName] = true
+		decoded := ModifiedUTF7Decode(rawName)
+		role := classifyFolderRole(attrs, decoded)
+		disp := localizedFolderDisplay(role, decoded)
+		out = append(out, models.MailFolder{
+			ID:          accountID + "::" + rawName,
+			AccountID:   accountID,
+			IMAPName:    rawName,
+			DisplayName: disp,
+			Role:        role,
+		})
+	}
+	if !seen["INBOX"] {
+		out = append([]models.MailFolder{{
+			ID: accountID + "::INBOX", AccountID: accountID, IMAPName: "INBOX", DisplayName: "收件箱", Role: models.RoleInbox,
+		}}, out...)
+	}
+	return out, nil
+}
+
+func (c *IMAPClient) Select(mailbox string) error {
+	_, err := c.cmd("SELECT " + quoteIMAP(mailbox))
+	return err
+}
+
+func (c *IMAPClient) UIDSearchAll() ([]uint32, error) {
+	lines, err := c.cmd("UID SEARCH ALL")
+	if err != nil {
+		return nil, err
+	}
+	var uids []uint32
+	for _, l := range lines {
+		if strings.HasPrefix(strings.ToUpper(l), "* SEARCH") {
+			fields := strings.Fields(l)[2:]
+			for _, f := range fields {
+				if v, err := strconv.ParseUint(f, 10, 32); err == nil {
+					uids = append(uids, uint32(v))
+				}
+			}
+		}
+	}
+	sort.Slice(uids, func(i, j int) bool { return uids[i] < uids[j] })
+	return uids, nil
+}
+
+var (
+	reFetchUID   = regexp.MustCompile(`(?i)\bUID\s+(\d+)`)
+	reFetchFlags = regexp.MustCompile(`(?i)\bFLAGS\s+\(([^)]*)\)`)
+	reFetchSize  = regexp.MustCompile(`(?i)\bRFC822\.SIZE\s+(\d+)`)
+)
+
+func (c *IMAPClient) UIDFetchMessages(uids []uint32) ([]IMAPRawMessage, error) {
+	if len(uids) == 0 {
+		return nil, nil
+	}
+	parts := make([]string, len(uids))
+	for i, u := range uids {
+		parts[i] = strconv.FormatUint(uint64(u), 10)
+	}
+	_ = c.conn.SetDeadline(time.Now().Add(90 * time.Second))
+	defer c.conn.SetDeadline(time.Time{})
+
+	tag := c.nextTag()
+	cmd := fmt.Sprintf("%s UID FETCH %s (UID FLAGS RFC822.SIZE BODY.PEEK[])\r\n", tag, strings.Join(parts, ","))
+	if err := c.writeRaw(cmd); err != nil {
+		return nil, err
+	}
+
+	var results []IMAPRawMessage
+	for {
+		line, err := c.readLine()
+		if err != nil {
+			return results, err
+		}
+		if strings.HasPrefix(line, tag+" ") {
+			rest := strings.TrimSpace(strings.TrimPrefix(line, tag+" "))
+			if strings.HasPrefix(strings.ToUpper(rest), "OK") {
+				return results, nil
+			}
+			return results, fmt.Errorf("UID FETCH 失败: %s", rest)
+		}
+		if strings.HasPrefix(line, "* ") && strings.Contains(strings.ToUpper(line), "FETCH") {
+			var item IMAPRawMessage
+			if m := reFetchUID.FindStringSubmatch(line); len(m) == 2 {
+				v, _ := strconv.ParseUint(m[1], 10, 32)
+				item.UID = uint32(v)
+			}
+			if m := reFetchFlags.FindStringSubmatch(line); len(m) == 2 {
+				fl := strings.ToLower(m[1])
+				item.IsRead = strings.Contains(fl, `\seen`)
+				item.IsStarred = strings.Contains(fl, `\flagged`)
+			}
+			if m := reFetchSize.FindStringSubmatch(line); len(m) == 2 {
+				item.Size, _ = strconv.Atoi(m[1])
+			}
+			if m := reLiteralEnd.FindStringSubmatch(line); len(m) == 2 {
+				litSize, _ := strconv.Atoi(m[1])
+				if litSize >= 0 && litSize < 40*1024*1024 {
+					buf := make([]byte, litSize)
+					if _, err := io.ReadFull(c.br, buf); err != nil {
+						return results, err
+					}
+					item.Raw = buf
+					if item.Size == 0 {
+						item.Size = len(buf)
+					}
+				}
+				// Read trailing metadata line after literal until closing ')'
+				tail, err := c.readLine()
+				if err == nil {
+					if item.UID == 0 {
+						if mu := reFetchUID.FindStringSubmatch(tail); len(mu) == 2 {
+							v, _ := strconv.ParseUint(mu[1], 10, 32)
+							item.UID = uint32(v)
+						}
+					}
+					if mf := reFetchFlags.FindStringSubmatch(tail); len(mf) == 2 {
+						fl := strings.ToLower(mf[1])
+						item.IsRead = strings.Contains(fl, `\seen`)
+						item.IsStarred = strings.Contains(fl, `\flagged`)
+					}
+				}
+			}
+			if item.UID > 0 {
+				results = append(results, item)
+			}
+		}
+	}
+}
+
+func (c *IMAPClient) UIDStoreFlag(uid uint32, flag string, add bool) error {
+	op := "+FLAGS.SILENT"
+	if !add {
+		op = "-FLAGS.SILENT"
+	}
+	_, err := c.cmd(fmt.Sprintf("UID STORE %d %s (%s)", uid, op, flag))
+	return err
+}
+
+func (c *IMAPClient) UIDMoveOrCopyDelete(uid uint32, destMailbox string) error {
+	if _, err := c.cmd(fmt.Sprintf("UID COPY %d %s", uid, quoteIMAP(destMailbox))); err != nil {
+		return err
+	}
+	if err := c.UIDStoreFlag(uid, `\Deleted`, true); err != nil {
+		return err
+	}
+	_, err := c.cmd("EXPUNGE")
+	return err
+}
+
+func (c *IMAPClient) Append(mailbox string, flags string, raw []byte) error {
+	_ = c.conn.SetDeadline(time.Now().Add(45 * time.Second))
+	defer c.conn.SetDeadline(time.Time{})
+	tag := c.nextTag()
+	header := fmt.Sprintf("%s APPEND %s (%s) {%d}\r\n", tag, quoteIMAP(mailbox), flags, len(raw))
+	if err := c.writeRaw(header); err != nil {
+		return err
+	}
+	cont, err := c.readLine()
+	if err != nil {
+		return err
+	}
+	if !strings.HasPrefix(cont, "+") {
+		return fmt.Errorf("APPEND 握手失败: %s", cont)
+	}
+	if _, err := c.bw.Write(raw); err != nil {
+		return err
+	}
+	if err := c.writeRaw("\r\n"); err != nil {
+		return err
+	}
+	_, _, err = c.readResponse(tag)
+	return err
+}
+
+// WaitIdle enters RFC 2177 IMAP IDLE and returns true when server notifies EXISTS/RECENT/EXPUNGE.
+func (c *IMAPClient) WaitIdle(ctx context.Context, timeout time.Duration) (bool, error) {
+	tag := c.nextTag()
+	_ = c.conn.SetDeadline(time.Now().Add(10 * time.Second))
+	if err := c.writeRaw(tag + " IDLE\r\n"); err != nil {
+		return false, err
+	}
+	cont, err := c.readLine()
+	if err != nil || !strings.HasPrefix(cont, "+") {
+		return false, fmt.Errorf("服务器不支持 IDLE")
+	}
+
+	doneCh := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = c.conn.SetReadDeadline(time.Now())
+		case <-doneCh:
+		}
+	}()
+	defer close(doneCh)
+
+	_ = c.conn.SetReadDeadline(time.Now().Add(timeout))
+	notified := false
+	for {
+		line, err := c.readLine()
+		if err != nil {
+			break
+		}
+		upper := strings.ToUpper(line)
+		if strings.Contains(upper, " EXISTS") || strings.Contains(upper, " RECENT") || strings.Contains(upper, " EXPUNGE") {
+			notified = true
+			break
+		}
+	}
+	_ = c.conn.SetDeadline(time.Now().Add(8 * time.Second))
+	_ = c.writeRaw("DONE\r\n")
+	_, _, _ = c.readResponse(tag)
+	_ = c.conn.SetDeadline(time.Time{})
+	return notified, nil
+}
+
+func quoteIMAP(s string) string {
+	var b bytes.Buffer
+	b.WriteByte('"')
+	for i := 0; i < len(s); i++ {
+		if s[i] == '"' || s[i] == '\\' {
+			b.WriteByte('\\')
+		}
+		b.WriteByte(s[i])
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
+func classifyFolderRole(attrsLower, decodedName string) models.FolderRole {
+	n := strings.ToLower(strings.TrimSpace(decodedName))
+	if n == "inbox" || strings.Contains(attrsLower, `\inbox`) {
+		return models.RoleInbox
+	}
+	if strings.Contains(attrsLower, `\sent`) || strings.Contains(n, "sent") || strings.Contains(n, "已发送") {
+		return models.RoleSent
+	}
+	if strings.Contains(attrsLower, `\drafts`) || strings.Contains(n, "draft") || strings.Contains(n, "草稿") {
+		return models.RoleDrafts
+	}
+	if strings.Contains(attrsLower, `\trash`) || strings.Contains(n, "trash") || strings.Contains(n, "deleted") || strings.Contains(n, "已删除") || strings.Contains(n, "废纸篓") {
+		return models.RoleTrash
+	}
+	if strings.Contains(attrsLower, `\junk`) || strings.Contains(n, "junk") || strings.Contains(n, "spam") || strings.Contains(n, "垃圾") {
+		return models.RoleJunk
+	}
+	if strings.Contains(attrsLower, `\archive`) || strings.Contains(n, "archive") || strings.Contains(n, "归档") {
+		return models.RoleArchive
+	}
+	if strings.Contains(attrsLower, `\all`) || strings.Contains(n, "all mail") || strings.Contains(n, "所有邮件") {
+		return models.RoleAllMail
+	}
+	return models.RoleCustom
+}
+
+func localizedFolderDisplay(role models.FolderRole, decoded string) string {
+	switch role {
+	case models.RoleInbox:
+		return "收件箱"
+	case models.RoleSent:
+		return "已发送"
+	case models.RoleDrafts:
+		return "草稿箱"
+	case models.RoleTrash:
+		return "废纸篓"
+	case models.RoleJunk:
+		return "垃圾邮件"
+	case models.RoleArchive:
+		return "归档"
+	case models.RoleAllMail:
+		return "全部邮件"
+	default:
+		return decoded
+	}
+}

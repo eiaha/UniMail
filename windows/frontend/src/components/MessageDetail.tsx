@@ -1,0 +1,496 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Reply, ReplyAll, Forward, Archive, Star, MailOpen, Trash2,
+  ExternalLink, Maximize2, Minimize2, FileText, Download, ShieldCheck,
+  Copy, Check, ChevronUp, ChevronDown, Send, Tag, StickyNote, Clock,
+  MoreHorizontal, Search, X,
+} from 'lucide-react';
+import {
+  CorrespondenceResult, MailAccount, MailMessage, MessageDetailResult, SmartHighlight,
+} from '../types/mail';
+import { ACCOUNT_COLOR_HEX } from '../themes/themes';
+import { api } from '../services/bridge';
+
+interface MessageDetailProps {
+  detail: MessageDetailResult | null;
+  account?: MailAccount;
+  isDark: boolean;
+  focusMode: boolean;
+  onToggleFocus: () => void;
+  onReply: (msg: MailMessage, replyAll: boolean) => void;
+  onForward: (msg: MailMessage) => void;
+  onArchive: (msg: MailMessage) => void;
+  onDelete: (msg: MailMessage) => void;
+  onToggleStar: (msg: MailMessage) => void;
+  onToggleRead: (msg: MailMessage) => void;
+  onOpenStandalone: (msg: MailMessage) => void;
+  onCopyHighlight: (val: string, label: string) => void;
+  onSaveAttachment: (attachmentId: string) => void;
+  onQuickReplySend: (msg: MailMessage, replyText: string) => Promise<void>;
+  onUpdateMeta: (msgId: string, label: string, note: string, snoozeISO: string) => Promise<void>;
+  onJumpToMessage: (msg: MailMessage) => void;
+}
+
+export const MessageDetail: React.FC<MessageDetailProps> = ({
+  detail,
+  account,
+  isDark,
+  focusMode,
+  onToggleFocus,
+  onReply,
+  onForward,
+  onArchive,
+  onDelete,
+  onToggleStar,
+  onToggleRead,
+  onOpenStandalone,
+  onCopyHighlight,
+  onSaveAttachment,
+  onQuickReplySend,
+  onUpdateMeta,
+  onJumpToMessage,
+}) => {
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [quickReply, setQuickReply] = useState('');
+  const [sendingQuick, setSendingQuick] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerTab, setDrawerTab] = useState<'subject' | 'sender'>('subject');
+  const [correspondence, setCorrespondence] = useState<CorrespondenceResult | null>(null);
+  const [showMetaEditor, setShowMetaEditor] = useState(false);
+  const [metaLabel, setMetaLabel] = useState('');
+  const [metaNote, setMetaNote] = useState('');
+  const [metaSnooze, setMetaSnooze] = useState('');
+  const [showFindBar, setShowFindBar] = useState(false);
+  const [findText, setFindText] = useState('');
+  const [iframeHeight, setIframeHeight] = useState(420);
+  const iframeRef = useRef<HTMLIFrameElement>(null);
+
+  useEffect(() => {
+    setDrawerOpen(false);
+    setCorrespondence(null);
+    setShowMetaEditor(false);
+    setShowFindBar(false);
+    setFindText('');
+    setQuickReply('');
+    setIframeHeight(420);
+    if (detail) {
+      setMetaLabel(detail.message.label ?? '');
+      setMetaNote(detail.message.note ?? '');
+      setMetaSnooze(detail.message.snoozeUntil ? detail.message.snoozeUntil.slice(0, 16) : '');
+    }
+  }, [detail?.message.id]);
+
+  // Ctrl+Alt+F opens In-Email Find
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.altKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        setShowFindBar((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  const syncIframeHeight = () => {
+    const frame = iframeRef.current;
+    if (!frame) return;
+    try {
+      const doc = frame.contentDocument;
+      if (!doc || !doc.body) return;
+      const h = Math.max(doc.body.scrollHeight, doc.documentElement.scrollHeight, 360);
+      setIframeHeight(h + 24);
+    } catch {
+      // ignore
+    }
+  };
+
+  const loadDrawer = async (tab: 'subject' | 'sender') => {
+    setDrawerTab(tab);
+    if (!drawerOpen) setDrawerOpen(true);
+    if (detail && !correspondence) {
+      try {
+        const res = await api.getCorrespondence(detail.message.id);
+        setCorrespondence(res);
+      } catch {
+        setCorrespondence({ sameSubject: [], sameSender: [] });
+      }
+    }
+  };
+
+  if (!detail) {
+    return (
+      <section className="detail-pane" style={{ alignItems: 'center', justifyContent: 'center', color: 'var(--ink-3)' }}>
+        <div style={{ textAlign: 'center', maxWidth: 320 }}>
+          <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--ink-2)', marginBottom: 6 }}>选择一封邮件开始阅读</div>
+          <div style={{ fontSize: 12.2 }}>双击邮件可在独立窗口对照阅读 · 按 Ctrl+K 呼出命令面板</div>
+        </div>
+      </section>
+    );
+  }
+
+  const msg = detail.message;
+  const accColor = account ? ACCOUNT_COLOR_HEX[account.color] ?? '#0071e3' : '#0071e3';
+  const senderDisplay = msg.from.name || msg.from.address;
+  const regularAttachments = (msg.attachments ?? []).filter((a) => !a.isInline);
+  const formattedDate = new Date(msg.date).toLocaleString('zh-CN', {
+    year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
+  });
+
+  const handleCopy = (hl: SmartHighlight) => {
+    onCopyHighlight(hl.copyValue, hl.label);
+    setCopiedId(hl.id);
+    setTimeout(() => setCopiedId((cur) => (cur === hl.id ? null : cur)), 1500);
+  };
+
+  const submitQuickReply = async () => {
+    if (!quickReply.trim() || sendingQuick) return;
+    setSendingQuick(true);
+    try {
+      await onQuickReplySend(msg, quickReply.trim());
+      setQuickReply('');
+    } finally {
+      setSendingQuick(false);
+    }
+  };
+
+  const saveMeta = async () => {
+    const iso = metaSnooze ? new Date(metaSnooze).toISOString() : '';
+    await onUpdateMeta(msg.id, metaLabel.trim(), metaNote.trim(), iso);
+    setShowMetaEditor(false);
+  };
+
+  // Detect if email HTML declares its own explicit light background; otherwise render seamlessly on dark/light paper!
+  const hasExplicitBg = /bgcolor\s*=|background(?:-color)?\s*:\s*(?:#fff|white|rgb\(255)/i.test(detail.preparedHtml);
+  const textColor = isDark && !hasExplicitBg ? '#f3f4f8' : '#1d1d1f';
+  const bodyBg = hasExplicitBg ? '#ffffff' : 'transparent';
+
+  let renderedHTML = detail.preparedHtml;
+  if (showFindBar && findText.trim() && renderedHTML) {
+    const escaped = findText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    renderedHTML = renderedHTML.replace(
+      new RegExp(`(?![^<]*>)(${escaped})`, 'gi'),
+      '<mark style="background:#fde047;color:#111;border-radius:3px;padding:0 2px;">$1</mark>',
+    );
+  }
+
+  const iframeDoc = renderedHTML
+    ? `<!DOCTYPE html><html><head><meta charset="utf-8"><style>
+        html,body{margin:0;padding:${hasExplicitBg ? '14px' : '2px 0'};background:${bodyBg};color:${textColor};font-family:"Segoe UI Variable","Segoe UI","Microsoft YaHei UI",-apple-system,sans-serif;font-size:14.5px;line-height:1.72;word-break:break-word;overflow:hidden;}
+        img{max-width:100%;height:auto;}
+        a{color:${isDark && !hasExplicitBg ? '#4fa8ff' : '#0071e3'};}
+        table{max-width:100%;}
+        code{font-family:ui-monospace,Consolas,monospace;background:${isDark && !hasExplicitBg ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.06)'};padding:1px 5px;border-radius:4px;font-size:13px;}
+      </style></head><body>${renderedHTML}</body></html>`
+    : '';
+
+  const drawerItems =
+    drawerTab === 'subject' ? correspondence?.sameSubject ?? [] : correspondence?.sameSender ?? [];
+
+  return (
+    <section className="detail-pane">
+      {/* Top Reader Toolbar matching macOS exactly */}
+      <div className="reader-toolbar">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <button type="button" className="pill-action" onClick={() => onReply(msg, false)} title="回复 (Ctrl+Shift+R)">
+            <Reply size={13} /> <span>回复</span>
+          </button>
+          <button type="button" className="pill-action" onClick={() => onReply(msg, true)} title="全部回复">
+            <ReplyAll size={13} /> <span>全部回复</span>
+          </button>
+          <button type="button" className="pill-action" onClick={() => onForward(msg)} title="转发 (Ctrl+Shift+F)">
+            <Forward size={13} /> <span>转发</span>
+          </button>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
+          <button type="button" className="btn-icon" onClick={() => onArchive(msg)} title="归档 (Ctrl+E)">
+            <Archive size={15} />
+          </button>
+          <button type="button" className="btn-icon" onClick={() => onToggleStar(msg)} title="星标 (Ctrl+Shift+L)">
+            <Star size={15} fill={msg.isStarred ? '#f59e0b' : 'none'} color={msg.isStarred ? '#f59e0b' : 'currentColor'} />
+          </button>
+          <button type="button" className="btn-icon" onClick={() => onToggleRead(msg)} title="切换已读 / 未读">
+            <MailOpen size={15} />
+          </button>
+          <button type="button" className="btn-icon btn-danger" onClick={() => onDelete(msg)} title="删除 (Del)">
+            <Trash2 size={15} />
+          </button>
+          <button type="button" className="btn-icon" onClick={() => setShowMetaEditor((v) => !v)} title="标签 / 备注 / 提醒">
+            <MoreHorizontal size={15} />
+          </button>
+          <button type="button" className="btn-icon" onClick={() => setShowFindBar((v) => !v)} title="正文查找 (Ctrl+Alt+F)">
+            <Search size={14} />
+          </button>
+          <div style={{ width: 1, height: 16, background: 'var(--hairline)', margin: '0 4px' }} />
+          <button type="button" className="btn-icon" onClick={() => onOpenStandalone(msg)} title="在独立窗口打开 (Ctrl+Shift+O)">
+            <ExternalLink size={15} />
+          </button>
+          <button type="button" className="btn-icon" onClick={onToggleFocus} title="专注阅读">
+            {focusMode ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+          </button>
+        </div>
+      </div>
+
+      {/* Optional In-Email Find Bar */}
+      {showFindBar && (
+        <div style={{ padding: '7px 22px', borderBottom: '1px solid var(--hairline)', background: 'var(--bg-surface)', display: 'flex', alignItems: 'center', gap: 8 }}>
+          <Search size={13} style={{ color: 'var(--ink-3)' }} />
+          <input
+            autoFocus
+            className="input-field"
+            style={{ maxWidth: 280 }}
+            placeholder="在当前邮件正文中高亮查找..."
+            value={findText}
+            onChange={(e) => setFindText(e.target.value)}
+          />
+          <button type="button" className="btn-icon" onClick={() => { setShowFindBar(false); setFindText(''); }}>
+            <X size={14} />
+          </button>
+        </div>
+      )}
+
+      {/* Optional Label/Note/Snooze Bar */}
+      {showMetaEditor && (
+        <div style={{ padding: '9px 22px', borderBottom: '1px solid var(--hairline)', background: 'var(--bg-surface)', display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <Tag size={13} />
+            <input className="input-field" style={{ width: 120 }} placeholder="标签（如 今日必看）" value={metaLabel} onChange={(e) => setMetaLabel(e.target.value)} />
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 1, minWidth: 160 }}>
+            <StickyNote size={13} />
+            <input className="input-field" placeholder="私人备注..." value={metaNote} onChange={(e) => setMetaNote(e.target.value)} />
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <Clock size={13} />
+            <input type="datetime-local" className="input-field" style={{ width: 175 }} value={metaSnooze} onChange={(e) => setMetaSnooze(e.target.value)} />
+          </div>
+          <button type="button" className="btn btn-primary" onClick={saveMeta}>保存</button>
+        </div>
+      )}
+
+      {/* Seamless Full-Height Reader Scroll Area */}
+      <div className="reader-scroll">
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6, fontSize: 12, color: 'var(--ink-3)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+            <span style={{ width: 6.5, height: 6.5, borderRadius: '50%', background: accColor }} />
+            <span style={{ fontWeight: 500, color: 'var(--ink-2)' }}>{account?.displayName ?? '邮箱账号'}</span>
+            <span>·</span>
+            <span>{account?.emailAddress}</span>
+          </div>
+          <span>{formattedDate}</span>
+        </div>
+
+        <h1 className="reader-subject">{msg.subject}</h1>
+
+        {/* Smart Highlight Copy Pills & Privacy Shield */}
+        {((msg.highlights && msg.highlights.length > 0) || detail.blockedTrackerCount > 0 || msg.label || msg.note) && (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
+            {msg.highlights?.map((hl) => {
+              const cls =
+                copiedId === hl.id
+                  ? 'copied'
+                  : hl.kind === 'verificationCode'
+                    ? 'otp'
+                    : hl.kind === 'trackingNumber'
+                      ? 'track'
+                      : 'amount';
+              return (
+                <button key={hl.id} type="button" className={`smart-pill ${cls}`} onClick={() => handleCopy(hl)}>
+                  {copiedId === hl.id ? <Check size={12} /> : <Copy size={12} />}
+                  <span>{copiedId === hl.id ? `已复制 ${hl.copyValue}` : hl.label}</span>
+                </button>
+              );
+            })}
+            {detail.blockedTrackerCount > 0 && (
+              <span className="smart-pill amount">
+                <ShieldCheck size={12} /> 已拦截 {detail.blockedTrackerCount} 个追踪像素
+              </span>
+            )}
+            {msg.label && (
+              <span className="acct-pill" style={{ background: 'rgba(139,92,246,0.14)', color: '#8b5cf6', padding: '3px 9px', fontSize: 11.5 }}>
+                标签：{msg.label}
+              </span>
+            )}
+            {msg.note && (
+              <span className="acct-pill" style={{ background: 'rgba(245,158,11,0.14)', color: '#d97706', padding: '3px 9px', fontSize: 11.5 }}>
+                备注：{msg.note}
+              </span>
+            )}
+          </div>
+        )}
+
+        {/* Sender Metadata */}
+        <div className="reader-sender-card">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+            <div className="avatar-circle" style={{ background: `${accColor}1f`, color: accColor }}>
+              {senderDisplay.slice(0, 1).toUpperCase()}
+            </div>
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontWeight: 600, fontSize: 13.5 }}>
+                {senderDisplay}{' '}
+                <span style={{ fontWeight: 400, fontSize: 12, color: 'var(--ink-3)' }}>&lt;{msg.from.address}&gt;</span>
+              </div>
+              <div style={{ fontSize: 12, color: 'var(--ink-2)', marginTop: 1 }}>
+                收件人：{msg.to.map((t) => t.name || t.address).join('、') || '我'}
+                {msg.cc.length > 0 && ` · 抄送：${msg.cc.map((c) => c.name || c.address).join('、')}`}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Attachments Cards matching macOS */}
+        {regularAttachments.length > 0 && (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 16 }}>
+            {regularAttachments.map((att) => (
+              <button key={att.id} type="button" className="att-card" onClick={() => onSaveAttachment(att.id)}>
+                <FileText size={16} color={accColor} />
+                <div>
+                  <div style={{ fontSize: 12.5, fontWeight: 600 }}>{att.filename}</div>
+                  <div style={{ fontSize: 11, color: 'var(--ink-3)' }}>
+                    {att.size < 1024 ? `${att.size} bytes` : `${(att.size / 1024).toFixed(1)} KB`}
+                  </div>
+                </div>
+                <Download size={14} style={{ color: 'var(--ink-2)', marginLeft: 4 }} />
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* Full-Height Seamless Email Body (NO tiny 320px box, NO nested scrollbar!) */}
+        <div className="reader-body-stage">
+          {iframeDoc ? (
+            <iframe
+              ref={iframeRef}
+              title="邮件正文"
+              className="reader-iframe"
+              style={{
+                height: `${iframeHeight}px`,
+                borderRadius: hasExplicitBg ? 10 : 0,
+              }}
+              sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
+              scrolling="no"
+              srcDoc={iframeDoc}
+              onLoad={() => {
+                syncIframeHeight();
+                setTimeout(syncIframeHeight, 120);
+                setTimeout(syncIframeHeight, 450);
+              }}
+            />
+          ) : (
+            <div style={{ whiteSpace: 'pre-wrap', fontSize: 14.5, lineHeight: 1.75, color: 'var(--ink)' }}>
+              {msg.textBody || msg.snippet}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Collapsible Correspondence History Drawer (同主题 / 与此人往来) */}
+      <div className="correspondence-drawer">
+        <div style={{ padding: '5px 22px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11.5 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <button
+              type="button"
+              className={`filter-chip ${drawerOpen && drawerTab === 'subject' ? 'active' : ''}`}
+              onClick={() => loadDrawer('subject')}
+            >
+              同主题 ({detail.sameSubjectCount})
+            </button>
+            <button
+              type="button"
+              className={`filter-chip ${drawerOpen && drawerTab === 'sender' ? 'active' : ''}`}
+              onClick={() => loadDrawer('sender')}
+            >
+              与此人往来 ({detail.sameSenderCount})
+            </button>
+          </div>
+          <button
+            type="button"
+            className="btn-icon"
+            style={{ width: 22, height: 22 }}
+            onClick={() => (drawerOpen ? setDrawerOpen(false) : loadDrawer(drawerTab))}
+          >
+            {drawerOpen ? <ChevronDown size={13} /> : <ChevronUp size={13} />}
+          </button>
+        </div>
+
+        {drawerOpen && (
+          <div style={{ maxHeight: 155, overflowY: 'auto', padding: '0 22px 10px', display: 'flex', flexDirection: 'column', gap: 4 }}>
+            {drawerItems.length === 0 ? (
+              <div style={{ fontSize: 12, color: 'var(--ink-3)', padding: '6px 0' }}>暂无更多往来邮件</div>
+            ) : (
+              drawerItems.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => onJumpToMessage(item)}
+                  style={{
+                    border: '1px solid var(--hairline)',
+                    borderRadius: 7,
+                    padding: '5px 10px',
+                    background: item.id === msg.id ? 'var(--accent-soft)' : 'var(--bg-surface)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 12,
+                    fontSize: 12,
+                    textAlign: 'left',
+                  }}
+                >
+                  <span style={{ fontWeight: item.id === msg.id ? 700 : 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {item.from.name || item.from.address} · {item.subject}
+                  </span>
+                  <span style={{ color: 'var(--ink-3)', flexShrink: 0, fontSize: 11 }}>
+                    {new Date(item.date).toLocaleDateString('zh-CN')}
+                  </span>
+                </button>
+              ))
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Quick Reply Bar matching macOS */}
+      <div className="quick-reply-footer">
+        <div className="quick-reply-row">
+          <input
+            id="unimail-quick-reply"
+            type="text"
+            className="quick-reply-input"
+            placeholder={`快速回复 ${senderDisplay}... (Ctrl+Enter 发送)`}
+            value={quickReply}
+            onChange={(e) => setQuickReply(e.target.value)}
+            onKeyDown={(e) => {
+              if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                e.preventDefault();
+                void submitQuickReply();
+              }
+            }}
+          />
+          <button
+            type="button"
+            className="btn-icon"
+            title="展开到完整写信窗口"
+            onClick={() => onReply(msg, false)}
+          >
+            <Maximize2 size={14} />
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            style={{ padding: '7px 14px' }}
+            disabled={!quickReply.trim() || sendingQuick}
+            onClick={() => void submitQuickReply()}
+          >
+            <Send size={13} />
+            <span>{sendingQuick ? '发送中' : '发送'}</span>
+          </button>
+        </div>
+        <div className="quick-reply-meta">
+          <span>发件身份：{account?.displayName ?? '默认账号'} ({account?.emailAddress})</span>
+          <span>Ctrl+Enter 发送 · Ctrl+E 归档 · 双击独立窗口</span>
+        </div>
+      </div>
+    </section>
+  );
+};

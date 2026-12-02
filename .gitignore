@@ -1,0 +1,43 @@
+# OS & Editor
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/
+
+# Secrets & Local Data (NEVER commit)
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+*.enc
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+
+# Swift / macOS Build Artifacts
+macos/.build/
+macos/.swiftpm/
+macos/dist/
+*.dmg
+*.app/
+*.icns
+
+# Go / Wails / Windows Build Artifacts
+windows/dist/
+windows/build/bin/
+windows/unimail-mcp
+windows/unimail-mcp.exe
+windows/UniMail.exe
+*.exe
+*.zip
+*.syso
+
+# Frontend / Node
+node_modules/
+windows/frontend/dist/
+windows/frontend/wailsjs/
+*.tsbuildinfo

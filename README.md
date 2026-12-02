@@ -4,9 +4,9 @@
 
 # UniMail
 
-**极速轻量的原生桌面邮箱（macOS & Windows）· 零云端中转 · 原生内置 14 个 AI MCP 工具**
+**A fast, lightweight, local-first native desktop email client for macOS & Windows — zero cloud relay, 8 curated themes, and 14 built-in local MCP tools for AI Agents.**
 
-*A lightweight, local-first native desktop email client for macOS & Windows — zero cloud relay, 8 curated themes, and 14 built-in local MCP tools for AI Agents.*
+**English** | [简体中文](README.zh-CN.md)
 
 [![GitHub Stars](https://img.shields.io/github/stars/eiaha/UniMail?style=flat&logo=github&color=0071e3)](https://github.com/eiaha/UniMail/stargazers)
 [![GitHub Release](https://img.shields.io/github/v/release/eiaha/UniMail?logo=github&color=10b981)](https://github.com/eiaha/UniMail/releases/latest)
@@ -15,9 +15,9 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![macOS](https://img.shields.io/badge/macOS-14.0%2B%20SwiftUI-000000?logo=apple)](macos/)
 [![Windows](https://img.shields.io/badge/Windows-10%2F11%20Go%20%2B%20Wails-0078D6?logo=windows)](windows/)
-[![MCP](https://img.shields.io/badge/MCP-14%20Native%20Tools-7C3AED)](#原生-mcp--ai-agent-集成)
+[![MCP](https://img.shields.io/badge/MCP-14%20Native%20Tools-7C3AED)](#native-mcp--ai-agent-integration)
 
-[官网下载 Download](https://unimail.51clb.com/) · [GitHub Releases](https://github.com/eiaha/UniMail/releases) · [核心优势](#为什么选择-unimail) · [MCP 配置](#原生-mcp--ai-agent-集成) · [本地构建](#从源码构建)
+[Official Website](https://unimail.51clb.com/) · [GitHub Releases](https://github.com/eiaha/UniMail/releases) · [Why UniMail](#why-unimail) · [MCP Setup](#native-mcp--ai-agent-integration) · [Build from Source](#building-from-source)
 
 </div>
 
@@ -28,14 +28,14 @@
   <img src="docs/screenshots/inbox-dark.webp" alt="UniMail Dark Mode" width="49%" />
 </p>
 
-## 为什么选择 UniMail？
+## Why UniMail?
 
-- **极速轻量，拒绝百兆套壳臃肿**：macOS 版纯 Swift 6.0 / SwiftUI 零第三方依赖（约 5.8 MB）；Windows 版基于纯 Go + Edge WebView2（安装包约 8.9 MB）。
-- **100% 本地隐私，零云端中转**：不设任何云端邮件中转服务器，无需注册账号；设备直连官方 IMAP / SMTP / OAuth 2.0，凭据本机 AES-256-GCM 加密，内置追踪像素拦截与隐私应用锁。
-- **深度兼容国内外主流邮箱**：内置 Gmail、Outlook / Microsoft 365、iCloud、QQ、网易 163/126（自动完成 RFC 2971 IMAP ID 握手）、腾讯企业邮、阿里企业邮、飞书邮箱、Fastmail、Zoho 与自定义 IMAP/SMTP，原生支持中文 GB18030 / GBK 解码与 IMAP IDLE 实时推送。
-- **高频办公细节一次补齐**：验证码 / 快递单号 / 发票金额一键提取胶囊、双击独立多窗阅读、底部「同主题 / 与此人往来」历史抽屉、跨账号附件中心、自动规则、6 套发信模板、回复/转发 100% 保留原始 HTML 表格与内嵌图片。
-- **双端后台常驻与自动更新**：关闭窗口自动最小化到 macOS 顶部菜单栏 / Windows 系统托盘继续后台收信，内置定时自动检测更新与 SHA-256 完整性校验。
-- **8 套全界面氛围主题**：极简瑞士、流光暗夜、暖纸手账、终端极客、松烟墨韵、樱花奶霜、琥珀日落、深海午夜，浅深双色实时切换。
+- **Ultra-lightweight native binaries**: Built with pure Swift 6.0 / SwiftUI on macOS (~5.8 MB DMG, zero third-party SwiftPM dependencies) and Go + Wails v2 + Edge WebView2 on Windows (~8.9 MB installer) — no bloated 150 MB Electron runtime.
+- **100% local-first privacy, zero cloud relay**: No developer backend, no account registration, and no telemetry. Connects directly to official IMAP / SMTP / OAuth 2.0 servers, encrypts credentials locally with AES-256-GCM, blocks tracking pixels, and includes a built-in privacy app lock.
+- **First-class global & Asian email compatibility**: One-click presets for Gmail (OAuth 2.0), Outlook / Microsoft 365, iCloud, QQ Mail, NetEase 163/126 (with automatic RFC 2971 IMAP `ID` handshake), Tencent Exmail, Alibaba Mail, Lark Mail, Fastmail, Zoho, and custom IMAP/SMTP — with native GB18030/GBK decoding and real-time IMAP `IDLE` push.
+- **Built for daily email workflows**: Instant smart extraction pills for OTP verification codes, tracking numbers, and invoice amounts; double-click standalone multi-window reading; collapsible bottom thread/contact history drawer; unified cross-account attachment center; automation rules; 6 compose templates; and 100% faithful HTML quoting for replies and forwards (preserving tables, styles, and inline images).
+- **Background sync & built-in auto-updates**: Closing the main window minimizes to the macOS Menu Bar or Windows System Tray while keeping IMAP `IDLE` and scheduled sync alive. Automatic update checks verify SHA-256 checksums before launching installers.
+- **8 curated themes**: Swiss Minimal, Aurora Night, Warm Paper, Terminal Geek, Ink Bamboo, Sakura Cream, Amber Sunset, and Deep Midnight — with real-time Light & Dark variants.
 
 <p align="center">
   <img src="docs/screenshots/theme-warmpaper.webp" alt="Warm Paper Theme" width="49%" />
@@ -44,21 +44,21 @@
 
 ---
 
-## 原生 MCP · AI Agent 集成
+## Native MCP · AI Agent Integration
 
 <p align="center">
   <img src="docs/screenshots/mcp.webp" alt="UniMail Native MCP Server" width="88%" />
 </p>
 
-UniMail 双端均原生附带零依赖 stdio MCP Server（`unimail-mcp` / `unimail-mcp.exe`），无需 Python 或 Node.js 运行环境，即可在本地安全向 **Antigravity、Claude Desktop、Cursor、Codex CLI** 等 AI 客户端开放 **14 个专业邮件工具**：
+Both macOS and Windows packages ship with a zero-dependency local stdio MCP Server (`unimail-mcp` / `unimail-mcp.exe`). With no Python or Node.js runtime required, you can safely expose **14 local email tools** to **Antigravity, Claude Desktop, Cursor, Codex CLI**, or any standard MCP client:
 
-| 分类 | 内置 MCP 工具 |
+| Category | Built-in MCP Tools |
 | :--- | :--- |
-| **检索与阅读** | `list_accounts`, `list_messages`, `search_messages`, `read_message`, `sync_accounts` |
-| **整理与待办** | `mark_messages`, `set_email_label`, `set_email_snooze`, `set_email_note`, `list_todo_emails` |
-| **发信与模板** | `send_email`, `list_templates`, `save_template`, `delete_template` |
+| **Search & Read** | `list_accounts`, `list_messages`, `search_messages`, `read_message`, `sync_accounts` |
+| **Organize & Triage** | `mark_messages`, `set_email_label`, `set_email_snooze`, `set_email_note`, `list_todo_emails` |
+| **Compose & Templates** | `send_email`, `list_templates`, `save_template`, `delete_template` |
 
-### MCP 配置示例（`mcp_config.json`）
+### MCP Configuration (`mcp_config.json`)
 
 **macOS:**
 ```json
@@ -84,41 +84,41 @@ UniMail 双端均原生附带零依赖 stdio MCP Server（`unimail-mcp` / `unima
 
 ---
 
-## 仓库结构
+## Repository Structure
 
 ```text
 UniMail/
-├── macos/                  # macOS 原生客户端（Swift 6.0 / SwiftUI / 零第三方 SwiftPM 依赖）
+├── macos/                  # Native macOS client (Swift 6.0 / SwiftUI / zero external SwiftPM deps)
 │   ├── Package.swift
 │   ├── Sources/
-│   │   ├── UniMailCore/    # IMAP/SMTP/OAuth/MIME/GB18030/SQLite/AES-256-GCM/MCP 核心库
-│   │   ├── UniMailApp/     # SwiftUI 界面、8 套主题、菜单栏后台常驻与自动更新
-│   │   └── UniMailMCP/     # 独立 stdio MCP 可执行入口
-│   ├── Tests/              # 40 项核心单元测试
+│   │   ├── UniMailCore/    # IMAP/SMTP/OAuth/MIME/GB18030/SQLite/AES-256-GCM/MCP core engine
+│   │   ├── UniMailApp/     # SwiftUI UI, 8 themes, Menu Bar background mode & auto-updater
+│   │   └── UniMailMCP/     # Standalone stdio MCP server executable
+│   ├── Tests/              # 40 core unit tests
 │   └── scripts/            # build-app.sh / release-dmg.sh
-├── windows/                # Windows 原生客户端（Go + Wails v2 + React/TS + Edge WebView2）
-│   ├── cmd/unimail-mcp/    # 零依赖 Windows unimail-mcp.exe 入口
-│   ├── internal/           # 纯 Go 协议栈、纯 Go SQLite、AES 凭据库、MCP 14 工具与自动更新
-│   ├── frontend/           # React 19 + TypeScript + Vite 界面（1:1 复刻 macOS 8 套主题）
-│   ├── tray_windows.go     # 纯 Go Win32 原生系统托盘后台运行
-│   └── scripts/            # build-windows.sh（支持 macOS 一键交叉编译 .exe & NSIS Setup.exe）
-├── docs/screenshots/       # 产品界面预览图
-└── .env.example            # 自建 OAuth 2.0 环境变量示例
+├── windows/                # Native Windows client (Go + Wails v2 + React/TS + Edge WebView2)
+│   ├── cmd/unimail-mcp/    # Zero-dependency Windows unimail-mcp.exe executable
+│   ├── internal/           # Pure-Go protocol stack, pure-Go SQLite, AES vault, 14 MCP tools & updater
+│   ├── frontend/           # React 19 + TypeScript + Vite UI (1:1 parity with macOS 8 themes)
+│   ├── tray_windows.go     # Pure-Go Win32 native System Tray background runner
+│   └── scripts/            # build-windows.sh (supports cross-compiling .exe & NSIS Setup.exe on macOS)
+├── docs/screenshots/       # Product UI screenshots (WebP)
+└── .env.example            # Optional OAuth 2.0 environment variable template
 ```
 
 ---
 
-## 从源码构建
+## Building from Source
 
 ### macOS (macOS 14.0+, Xcode / Swift 6.0+)
 
 ```bash
 cd macos
 
-# 运行全部 40 项单元测试
+# Run all 40 unit tests
 swift test
 
-# 编译 Release 应用与 DMG 安装包
+# Build Release app bundle and DMG installer
 ./scripts/release-dmg.sh
 ```
 
@@ -127,28 +127,28 @@ swift test
 ```bash
 cd windows
 
-# 运行 Go 核心单元测试
+# Run Go core unit tests
 go test -v ./internal/...
 
-# 安装前端依赖并打包（支持在 Windows 本地或 macOS 上交叉编译）
+# Build frontend & package Windows binaries (works natively on Windows or cross-compiled on macOS)
 cd frontend && pnpm install && pnpm run build && cd ..
 ./scripts/build-windows.sh
 ```
 
-### 自建 Google / Microsoft OAuth 2.0 配置（可选）
+### Self-Hosted Google / Microsoft OAuth 2.0 Credentials (Optional)
 
-出于安全规范，本开源仓库**不包含**任何 OAuth Client Secret。你可以：
-1. 直接在客户端「添加账号」界面粘贴自己申请的 Google / Microsoft OAuth Client ID，或使用各邮箱的 IMAP 授权码 / 应用专用密码；
-2. 或参考 [`.env.example`](.env.example) 通过环境变量注入：
+For security, this open-source repository contains **no** hardcoded OAuth Client Secrets. You can:
+1. Paste your own Google / Microsoft OAuth Client ID directly in the app's **Add Account** dialog, or sign in with standard IMAP App Passwords / authorization codes;
+2. Or provide environment variables using [`.env.example`](.env.example):
    - `UNIMAIL_GOOGLE_CLIENT_ID`
    - `UNIMAIL_GOOGLE_CLIENT_SECRET`
    - `UNIMAIL_MICROSOFT_CLIENT_ID`
 
 ---
 
-## 安全与隐私
+## Security & Privacy
 
-详情请参阅 [SECURITY.md](SECURITY.md)。如发现安全问题，欢迎通过 GitHub Security Advisories 私密反馈。
+See [SECURITY.md](SECURITY.md) for our security architecture and vulnerability reporting policy. Please report security issues privately via GitHub Security Advisories.
 
 ## License
 

@@ -8,12 +8,16 @@
 
 *A lightweight, local-first native desktop email client for macOS & Windows — zero cloud relay, 8 curated themes, and 14 built-in local MCP tools for AI Agents.*
 
+[![GitHub Stars](https://img.shields.io/github/stars/eiaha/UniMail?style=flat&logo=github&color=0071e3)](https://github.com/eiaha/UniMail/stargazers)
+[![GitHub Release](https://img.shields.io/github/v/release/eiaha/UniMail?logo=github&color=10b981)](https://github.com/eiaha/UniMail/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/eiaha/UniMail/total?color=6366f1)](https://github.com/eiaha/UniMail/releases)
+[![CI](https://github.com/eiaha/UniMail/actions/workflows/ci.yml/badge.svg)](https://github.com/eiaha/UniMail/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![macOS](https://img.shields.io/badge/macOS-14.0%2B%20SwiftUI-000000?logo=apple)](macos/)
 [![Windows](https://img.shields.io/badge/Windows-10%2F11%20Go%20%2B%20Wails-0078D6?logo=windows)](windows/)
 [![MCP](https://img.shields.io/badge/MCP-14%20Native%20Tools-7C3AED)](#原生-mcp--ai-agent-集成)
 
-[官网下载 Download](https://unimail.51clb.com/) · [核心优势](#核心特性) · [MCP 配置](#原生-mcp--ai-agent-集成) · [本地构建](#从源码构建)
+[官网下载 Download](https://unimail.51clb.com/) · [GitHub Releases](https://github.com/eiaha/UniMail/releases) · [核心优势](#为什么选择-unimail) · [MCP 配置](#原生-mcp--ai-agent-集成) · [本地构建](#从源码构建)
 
 </div>
 
@@ -149,3 +153,15 @@ cd frontend && pnpm install && pnpm run build && cd ..
 ## License
 
 Released under the [MIT License](LICENSE).
+
+---
+
+## Star History
+
+<a href="https://www.star-history.com/#eiaha/UniMail&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=eiaha/unimail&type=Date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=eiaha/unimail&type=Date" />
+    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=eiaha/unimail&type=Date" />
+  </picture>
+</a>

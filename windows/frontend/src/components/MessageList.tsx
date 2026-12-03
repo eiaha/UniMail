@@ -2,33 +2,46 @@ import React, { useMemo, useState } from 'react';
 import {
   Search, SlidersHorizontal, Star, Paperclip, MailOpen, Mail,
   ArrowUpDown, CheckSquare, Archive, Trash2, Copy, Check, X,
+  Reply, ReplyAll, Forward, ExternalLink, FolderInput, Filter,
+  Edit3, RefreshCw,
 } from 'lucide-react';
 import {
-  AppPreferences, MailAccount, MailMessage, SmartHighlight,
+  AppPreferences, MailAccount, MailFolder, MailMessage, SmartHighlight,
 } from '../types/mail';
 import { ACCOUNT_COLOR_HEX } from '../themes/themes';
 import { useI18n } from '../i18n';
+import { ContextMenu, ContextMenuItem } from './ContextMenu';
 
 interface MessageListProps {
   width?: number;
   title: string;
   messages: MailMessage[];
   accounts: MailAccount[];
+  folders: MailFolder[];
   selectedId: string | null;
   searchText: string;
   filter: 'all' | 'unread' | 'starred' | 'attachments';
   accountFilterId: string;
   prefs: AppPreferences;
+  isTrashView?: boolean;
+  canLoadOlder?: boolean;
+  loadingOlder?: boolean;
   onSearchChange: (v: string) => void;
   onFilterChange: (f: 'all' | 'unread' | 'starred' | 'attachments') => void;
   onAccountFilterChange: (id: string) => void;
   onSelectMessage: (msg: MailMessage) => void;
   onOpenStandalone: (msg: MailMessage) => void;
+  onResumeDraft: (msg: MailMessage) => void;
+  onReply: (msg: MailMessage, replyAll: boolean) => void;
+  onForward: (msg: MailMessage) => void;
   onToggleRead: (msg: MailMessage) => void;
   onToggleStar: (msg: MailMessage) => void;
   onArchive: (msg: MailMessage) => void;
   onDelete: (msg: MailMessage) => void;
+  onMoveMessage: (msg: MailMessage, folderId: string, role: string) => void;
   onBatchAction: (ids: string[], action: 'read' | 'star' | 'archive' | 'delete') => void;
+  onEmptyTrash: () => void;
+  onLoadOlder: () => void;
   onCopyHighlight: (val: string, label: string) => void;
   onUpdatePrefs: (patch: Partial<AppPreferences>) => void;
 }
@@ -58,21 +71,31 @@ export const MessageList: React.FC<MessageListProps> = ({
   title,
   messages,
   accounts,
+  folders,
   selectedId,
   searchText,
   filter,
   accountFilterId,
   prefs,
+  isTrashView,
+  canLoadOlder,
+  loadingOlder,
   onSearchChange,
   onFilterChange,
   onAccountFilterChange,
   onSelectMessage,
   onOpenStandalone,
+  onResumeDraft,
+  onReply,
+  onForward,
   onToggleRead,
   onToggleStar,
   onArchive,
   onDelete,
+  onMoveMessage,
   onBatchAction,
+  onEmptyTrash,
+  onLoadOlder,
   onCopyHighlight,
   onUpdatePrefs,
 }) => {
@@ -82,6 +105,7 @@ export const MessageList: React.FC<MessageListProps> = ({
   const [multiMode, setMultiMode] = useState(false);
   const [checkedIds, setCheckedIds] = useState<string[]>([]);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
 
   const accountMap = useMemo(() => {
     const m: Record<string, MailAccount> = {};
@@ -158,6 +182,114 @@ export const MessageList: React.FC<MessageListProps> = ({
     onCopyHighlight(hl.copyValue, hl.label);
     setCopiedId(hl.id);
     setTimeout(() => setCopiedId((cur) => (cur === hl.id ? null : cur)), 1500);
+  };
+
+  const openRowContextMenu = (msg: MailMessage, e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const accFolders = folders.filter((f) => f.accountId === msg.accountId && f.id !== msg.folderId);
+    const moveSubItems: ContextMenuItem[] = accFolders.map((f) => ({
+      id: `mv-${f.id}`,
+      label: f.displayName,
+      icon: <FolderInput size={13} />,
+      onClick: () => onMoveMessage(msg, f.id, f.role),
+    }));
+
+    const items: ContextMenuItem[] = [];
+    if (msg.folderRole === 'drafts') {
+      items.push({
+        id: 'resume-draft',
+        label: tr('继续编辑草稿', 'Continue Editing Draft', '下書きを編集'),
+        icon: <Edit3 size={13} />,
+        onClick: () => onResumeDraft(msg),
+      });
+    }
+    items.push(
+      {
+        id: 'open-standalone',
+        label: tr('在独立窗口打开', 'Open in Standalone Window', '別ウィンドウで開く'),
+        icon: <ExternalLink size={13} />,
+        shortcut: 'Enter',
+        onClick: () => onOpenStandalone(msg),
+      },
+      { id: 'd1', divider: true },
+      {
+        id: 'reply',
+        label: t('回复'),
+        icon: <Reply size={13} />,
+        shortcut: 'R',
+        onClick: () => onReply(msg, false),
+      },
+      {
+        id: 'reply-all',
+        label: t('全部回复'),
+        icon: <ReplyAll size={13} />,
+        shortcut: 'A',
+        onClick: () => onReply(msg, true),
+      },
+      {
+        id: 'forward',
+        label: t('转发'),
+        icon: <Forward size={13} />,
+        shortcut: 'F',
+        onClick: () => onForward(msg),
+      },
+      { id: 'd2', divider: true },
+      {
+        id: 'toggle-read',
+        label: msg.isRead ? t('标为未读') : t('标为已读'),
+        icon: msg.isRead ? <Mail size={13} /> : <MailOpen size={13} />,
+        shortcut: 'U',
+        onClick: () => onToggleRead(msg),
+      },
+      {
+        id: 'toggle-star',
+        label: msg.isStarred ? t('取消星标') : t('加星标'),
+        icon: <Star size={13} fill={msg.isStarred ? '#f59e0b' : 'none'} color={msg.isStarred ? '#f59e0b' : 'currentColor'} />,
+        shortcut: 'S',
+        onClick: () => onToggleStar(msg),
+      },
+      {
+        id: 'archive',
+        label: t('归档'),
+        icon: <Archive size={13} />,
+        shortcut: 'E',
+        onClick: () => onArchive(msg),
+      },
+      ...(moveSubItems.length > 0
+        ? [
+            {
+              id: 'move-to',
+              label: tr('移动到文件夹', 'Move to Folder', 'フォルダへ移動'),
+              icon: <FolderInput size={13} />,
+              children: moveSubItems,
+            },
+          ]
+        : []),
+      {
+        id: 'delete',
+        label: msg.folderRole === 'trash' ? tr('永久删除', 'Delete Permanently', '完全に削除') : t('删除'),
+        icon: <Trash2 size={13} />,
+        shortcut: 'Del',
+        danger: true,
+        onClick: () => onDelete(msg),
+      },
+      { id: 'd3', divider: true },
+      {
+        id: 'filter-sender',
+        label: tr('筛选此发件人往来邮件', 'Filter by This Sender', 'この差出人で絞り込む'),
+        icon: <Filter size={13} />,
+        onClick: () => onSearchChange(msg.from.address),
+      },
+      {
+        id: 'copy-sender',
+        label: tr('复制发件人邮箱', 'Copy Sender Address', '差出人アドレスをコピー'),
+        icon: <Copy size={13} />,
+        onClick: () => onCopyHighlight(msg.from.address, msg.from.address),
+      },
+    );
+
+    setCtxMenu({ x: e.clientX, y: e.clientY, items });
   };
 
   return (
@@ -345,6 +477,21 @@ export const MessageList: React.FC<MessageListProps> = ({
           </div>
         </div>
 
+        {/* Trash Empty Banner */}
+        {isTrashView && displayedMessages.length > 0 && (
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '5px 8px', borderRadius: 7, background: 'rgba(229,72,77,0.09)', fontSize: 11.5, color: '#e5484d' }}>
+            <span>{tr('废纸篓中的邮件可一键清空', 'Clear all emails in Trash', 'ゴミ箱のメールを一括削除できます')}</span>
+            <button
+              type="button"
+              className="filter-status-clear"
+              style={{ background: '#e5484d', color: '#fff' }}
+              onClick={onEmptyTrash}
+            >
+              {tr('清空废纸篓', 'Empty Trash', 'ゴミ箱を空にする')}
+            </button>
+          </div>
+        )}
+
         {/* Active Search / Filter Match Indicator + One-Click Clear Pill */}
         {hasActiveFilter && (
           <div className="filter-status-bar">
@@ -372,9 +519,24 @@ export const MessageList: React.FC<MessageListProps> = ({
         {/* Batch Action Strip when Multi-Select Active */}
         {multiMode && (
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '4px 6px', borderRadius: 7, background: 'var(--accent-soft)', fontSize: 11.5 }}>
-            <span style={{ fontWeight: 600, color: 'var(--accent)' }}>
-              {tr(`已选 ${checkedIds.length} 封`, `${checkedIds.length} selected`, `${checkedIds.length} 件選択中`)}
-            </span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <span style={{ fontWeight: 600, color: 'var(--accent)' }}>
+                {tr(`已选 ${checkedIds.length} 封`, `${checkedIds.length} selected`, `${checkedIds.length} 件選択中`)}
+              </span>
+              <button
+                type="button"
+                style={{ border: 'none', background: 'transparent', fontSize: 11, color: 'var(--ink-2)', textDecoration: 'underline' }}
+                onClick={() =>
+                  setCheckedIds(
+                    checkedIds.length === displayedMessages.length ? [] : displayedMessages.map((m) => m.id),
+                  )
+                }
+              >
+                {checkedIds.length === displayedMessages.length
+                  ? tr('取消全选', 'None', '解除')
+                  : tr('全选', 'All', '全選択')}
+              </button>
+            </div>
             <div style={{ display: 'flex', gap: 4 }}>
               <button type="button" className="btn-icon" style={{ width: 24, height: 24 }} title={t('批量已读')} onClick={() => runBatch('read')}><MailOpen size={13} /></button>
               <button type="button" className="btn-icon" style={{ width: 24, height: 24 }} title={t('批量星标')} onClick={() => runBatch('star')}><Star size={13} /></button>
@@ -449,11 +611,22 @@ export const MessageList: React.FC<MessageListProps> = ({
                         : undefined
                     }
                     onClick={() => (multiMode ? toggleCheck(msg.id) : onSelectMessage(msg))}
-                    onDoubleClick={() => onOpenStandalone(msg)}
+                    onDoubleClick={() => (msg.folderRole === 'drafts' ? onResumeDraft(msg) : onOpenStandalone(msg))}
+                    onContextMenu={(e) => openRowContextMenu(msg, e)}
                   >
                     {/* Floating Trailing Hover Quick-Actions (outside multi-select) */}
                     {!multiMode && (
                       <div className="msg-row-quick-actions" onClick={(e) => e.stopPropagation()}>
+                        {msg.folderRole === 'drafts' && (
+                          <button
+                            type="button"
+                            className="msg-row-quick-btn"
+                            title={tr('继续编辑草稿', 'Edit Draft', '下書きを編集')}
+                            onClick={() => onResumeDraft(msg)}
+                          >
+                            <Edit3 size={12} />
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="msg-row-quick-btn"
@@ -549,7 +722,14 @@ export const MessageList: React.FC<MessageListProps> = ({
 
                     <div className="msg-body-col">
                       <div className="msg-top-line">
-                        <span className="msg-sender">{primaryLine}</span>
+                        <span className="msg-sender">
+                          {msg.folderRole === 'drafts' && (
+                            <span style={{ color: '#e5484d', fontSize: 11, fontWeight: 700, marginRight: 5 }}>
+                              [{tr('草稿', 'Draft', '下書き')}]
+                            </span>
+                          )}
+                          {primaryLine}
+                        </span>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
                           {msg.hasAttachments && <Paperclip size={11} style={{ color: 'var(--ink-3)' }} />}
                           <span className="msg-time" style={!msg.isRead ? { color: accColor, fontWeight: 600 } : undefined}>
@@ -607,7 +787,26 @@ export const MessageList: React.FC<MessageListProps> = ({
             </div>
           ))
         )}
+
+        {canLoadOlder && (
+          <div style={{ padding: '10px 8px 6px', textAlign: 'center' }}>
+            <button
+              type="button"
+              className="btn"
+              style={{ width: '100%', fontSize: 12, color: 'var(--ink-2)' }}
+              disabled={loadingOlder}
+              onClick={onLoadOlder}
+            >
+              <RefreshCw size={12} className={loadingOlder ? 'spin' : ''} />
+              {loadingOlder
+                ? tr('正在拉取更早邮件…', 'Loading older emails…', '過去のメールを取得中…')
+                : tr('拉取更早 30 封邮件', 'Load 30 Older Emails', 'さらに古いメールを30件読み込む')}
+            </button>
+          </div>
+        )}
       </div>
+
+      {ctxMenu && <ContextMenu x={ctxMenu.x} y={ctxMenu.y} items={ctxMenu.items} onClose={() => setCtxMenu(null)} />}
     </section>
   );
 };

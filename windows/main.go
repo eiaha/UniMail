@@ -3,6 +3,8 @@ package main
 import (
 	"embed"
 	"log"
+	"os"
+	"strings"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -15,13 +17,21 @@ var assets embed.FS
 
 func main() {
 	app := NewApp()
+	startHidden := false
+	for _, arg := range os.Args[1:] {
+		if strings.EqualFold(arg, "--minimized") || strings.EqualFold(arg, "--hidden") {
+			startHidden = true
+		}
+	}
 
 	err := wails.Run(&options.App{
-		Title:     "UniMail",
-		Width:     1360,
-		Height:    860,
-		MinWidth:  1024,
-		MinHeight: 680,
+		Title:       "UniMail",
+		Width:       1360,
+		Height:      860,
+		MinWidth:    1024,
+		MinHeight:   680,
+		Frameless:   true,
+		StartHidden: startHidden,
 		AssetServer: &assetserver.Options{
 			Assets: assets,
 		},
@@ -29,6 +39,12 @@ func main() {
 		OnStartup:        app.startup,
 		OnBeforeClose:    app.beforeClose,
 		OnShutdown:       app.shutdown,
+		SingleInstanceLock: &options.SingleInstanceLock{
+			UniqueId: "com.unimail.windows.singleinstance.v1",
+			OnSecondInstanceLaunch: func(secondInstanceData options.SecondInstanceData) {
+				app.BringToFront()
+			},
+		},
 		Bind: []any{
 			app,
 		},
@@ -36,6 +52,7 @@ func main() {
 			WebviewIsTransparent: false,
 			WindowIsTranslucent:  false,
 			DisableWindowIcon:    false,
+			DisablePinchZoom:     true,
 			Theme:                windows.SystemDefault,
 		},
 	})

@@ -12,8 +12,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
-	"runtime"
 	"strings"
 	"time"
 
@@ -257,15 +255,4 @@ func extractEmailFromJWT(jwt string) string {
 		return claims.Email
 	}
 	return claims.PreferredUsername
-}
-
-func OpenSystemURL(target string) error {
-	switch runtime.GOOS {
-	case "windows":
-		return exec.Command("rundll32", "url.dll,FileProtocolHandler", target).Start()
-	case "darwin":
-		return exec.Command("open", target).Start()
-	default:
-		return exec.Command("xdg-open", target).Start()
-	}
 }

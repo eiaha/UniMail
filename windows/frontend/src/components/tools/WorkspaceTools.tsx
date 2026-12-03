@@ -444,7 +444,7 @@ const ThemeGalleryTool: React.FC<{
   onSwitchLanguage: (lang: AppLanguagePref) => void;
   onToast: (m: string) => void;
 }> = ({ prefs, onUpdatePrefs, onSwitchLanguage, onToast }) => {
-  const { t, pref: langPref, lang } = useI18n();
+  const { t, tr, pref: langPref, lang } = useI18n();
   const [pinDraft, setPinDraft] = useState('');
   const sysDetected = LANGUAGE_LABELS[resolveSystemLang()];
 
@@ -574,6 +574,27 @@ const ThemeGalleryTool: React.FC<{
             <span>{t('关闭窗口时最小化到 Windows 系统托盘继续后台收信（推荐开启）')}</span>
             <input type="checkbox" checked={prefs.closeToTray} onChange={(e) => onUpdatePrefs({ closeToTray: e.target.checked })} />
           </label>
+          <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 13 }}>
+            <span>{tr('Windows 开机自动启动（静默驻留系统托盘）', 'Launch at Windows startup (minimized to tray)', 'Windows 起動時に自動起動（トレイに最小化）')}</span>
+            <input
+              type="checkbox"
+              checked={Boolean(prefs.autoStart)}
+              onChange={(e) => onUpdatePrefs({ autoStart: e.target.checked })}
+            />
+          </label>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 13 }}>
+            <span>{tr('撤销发送倒计时（点击发送后可反悔撤回）', 'Undo Send delay (cancel after clicking Send)', '送信取り消し猶予時間')}</span>
+            <select
+              className="input-field"
+              style={{ width: 165 }}
+              value={prefs.undoSendDelay ?? 5}
+              onChange={(e) => onUpdatePrefs({ undoSendDelay: Number(e.target.value) })}
+            >
+              <option value={0}>{tr('关闭（立即发送）', 'Off (Send immediately)', 'オフ（即時送信）')}</option>
+              <option value={5}>{tr('5 秒（推荐）', '5 seconds (Recommended)', '5秒（推奨）')}</option>
+              <option value={10}>{tr('10 秒', '10 seconds', '10秒')}</option>
+            </select>
+          </div>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 13 }}>
             <span>{t('自动轮询收信间隔（除实时 IMAP IDLE 外）')}</span>
             <select

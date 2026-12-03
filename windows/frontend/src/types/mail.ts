@@ -226,11 +226,19 @@ export interface AppPreferences {
   showAccountBadges: boolean;
   autoMarkReadDelay: number;
   autoSyncInterval: number;
+  undoSendDelay?: number;
+  autoStart?: boolean;
   blockTrackers: boolean;
   blockRemoteImages: boolean;
   closeToTray: boolean;
   lockOnLaunch: boolean;
   privacyPinHash?: string;
+}
+
+export interface SyncAccountStatus {
+  accountId: string;
+  status: 'syncing' | 'done' | 'error';
+  error?: string;
 }
 
 export interface StorageStatus {
@@ -304,8 +312,10 @@ export interface ComposeDraftInit {
   accountId: string;
   to: EmailAddress[];
   cc: EmailAddress[];
+  bcc?: EmailAddress[];
   subject: string;
   bodyText: string;
+  bodyHtml?: string;
   quotedHtml?: string;
   quotedPlain?: string;
   inReplyTo?: string;

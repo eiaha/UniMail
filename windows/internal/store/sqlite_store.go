@@ -975,6 +975,77 @@ func (s *MailStore) Counts() (accounts, messages, attachments int) {
 	return
 }
 
+func (s *MailStore) TotalInboxUnread() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var n int
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE folder_role = 'inbox' AND is_read = 0`).Scan(&n)
+	return n
+}
+
+func (s *MailStore) LowestUID(folderID string) uint32 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var uid uint32
+	_ = s.db.QueryRow(`SELECT COALESCE(MIN(uid), 0) FROM messages WHERE folder_id = ? AND uid > 0`, folderID).Scan(&uid)
+	return uid
+}
+
+func (s *MailStore) DeleteFolder(folderID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, _ = s.db.Exec(`DELETE FROM messages WHERE folder_id = ?`, folderID)
+	_, err := s.db.Exec(`DELETE FROM folders WHERE id = ?`, folderID)
+	return err
+}
+
+func (s *MailStore) RenameFolder(folderID, newIMAPName, newDisplayName string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`UPDATE folders SET imap_name = ?, display_name = ? WHERE id = ?`, newIMAPName, newDisplayName, folderID)
+	return err
+}
+
+func (s *MailStore) EmptyTrash(accountID string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var res sql.Result
+	var err error
+	if accountID != "" {
+		res, err = s.db.Exec(`DELETE FROM messages WHERE account_id = ? AND folder_role IN ('trash', 'junk')`, accountID)
+	} else {
+		res, err = s.db.Exec(`DELETE FROM messages WHERE folder_role IN ('trash', 'junk')`)
+	}
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}
+
+func (s *MailStore) MarkAllRead(view, accountID, folderID string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	where := []string{"is_read = 0"}
+	args := []any{}
+	if accountID != "" {
+		where = append(where, "account_id = ?")
+		args = append(args, accountID)
+	}
+	if folderID != "" {
+		where = append(where, "folder_id = ?")
+		args = append(args, folderID)
+	} else if view == "unifiedInbox" || view == "inbox" {
+		where = append(where, "folder_role = 'inbox'")
+	}
+	res, err := s.db.Exec(`UPDATE messages SET is_read = 1 WHERE `+strings.Join(where, " AND "), args...)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}
+
 // --- Helpers ---
 
 func scanMessageRow(rows *sql.Rows, withBody bool) (models.MailMessage, error) {

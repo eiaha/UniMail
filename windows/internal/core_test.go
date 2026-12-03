@@ -151,25 +151,54 @@ func TestVaultSQLiteRulesAndMCP14Tools(t *testing.T) {
 	if err != nil || backupPath == "" {
 		t.Fatalf("backup failed: %v", err)
 	}
+
+	// 5. Verify v3.7.0 store helpers (unread badge, mark all read, folder CRUD, empty trash)
+	if st.TotalInboxUnread() < 1 {
+		t.Fatalf("expected unread demo messages > 0")
+	}
+	if n, err := st.MarkAllRead("unifiedInbox", "", ""); err != nil || n == 0 {
+		t.Fatalf("expected MarkAllRead to mark messages, n=%d err=%v", n, err)
+	}
+	if st.TotalInboxUnread() != 0 {
+		t.Fatalf("expected 0 inbox unread after MarkAllRead, got %d", st.TotalInboxUnread())
+	}
+	accs, _ := st.FetchAccounts()
+	customF := models.MailFolder{ID: accs[0].ID + "::ProjectX", AccountID: accs[0].ID, IMAPName: "ProjectX", DisplayName: "ProjectX", Role: models.RoleCustom}
+	if err := st.UpsertFolders([]models.MailFolder{customF}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RenameFolder(customF.ID, "ProjectY", "ProjectY"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeleteFolder(customF.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.EmptyTrash(""); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestUpdaterVersionComparison(t *testing.T) {
-	if models.AppVersion != "3.6.0" || models.AppBuild != 29 {
-		t.Fatalf("expected version 3.6.0 build 29, got %s build %d", models.AppVersion, models.AppBuild)
+	if models.AppVersion != "3.7.0" || models.AppBuild != 30 {
+		t.Fatalf("expected version 3.7.0 build 30, got %s build %d", models.AppVersion, models.AppBuild)
 	}
-	if models.DefaultPreferences().Language != "system" {
-		t.Fatalf("expected default language to be system, got %q", models.DefaultPreferences().Language)
+	prefs := models.DefaultPreferences()
+	if prefs.Language != "system" {
+		t.Fatalf("expected default language to be system, got %q", prefs.Language)
 	}
-	if !services.IsNewerVersion("3.6.1", 29, "3.6.0", 29) {
-		t.Fatal("expected 3.6.1 > 3.6.0")
+	if prefs.UndoSendDelay != 5 {
+		t.Fatalf("expected default UndoSendDelay to be 5, got %d", prefs.UndoSendDelay)
 	}
-	if !services.IsNewerVersion("3.6.0", 30, "3.6.0", 29) {
-		t.Fatal("expected build 30 > build 29")
+	if !services.IsNewerVersion("3.7.1", 30, "3.7.0", 30) {
+		t.Fatal("expected 3.7.1 > 3.7.0")
 	}
-	if services.IsNewerVersion("3.6.0", 29, "3.6.0", 29) {
+	if !services.IsNewerVersion("3.7.0", 31, "3.7.0", 30) {
+		t.Fatal("expected build 31 > build 30")
+	}
+	if services.IsNewerVersion("3.7.0", 30, "3.7.0", 30) {
 		t.Fatal("expected same version & build not newer")
 	}
-	if services.IsNewerVersion("3.5.9", 99, "3.6.0", 29) {
+	if services.IsNewerVersion("3.6.9", 99, "3.7.0", 30) {
 		t.Fatal("expected older version not newer")
 	}
 }

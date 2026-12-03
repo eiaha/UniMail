@@ -246,6 +246,26 @@ func (c *IMAPClient) ListFolders(accountID string) ([]models.MailFolder, error) 
 
 func (c *IMAPClient) Select(mailbox string) error {
 	_, err := c.cmd("SELECT " + quoteIMAP(mailbox))
+	if err != nil && strings.Contains(strings.ToLower(err.Error()), "unsafe login") {
+		// NetEase 163/126 RFC 2971 auto-recovery
+		c.SendIMAPID()
+		_, err = c.cmd("SELECT " + quoteIMAP(mailbox))
+	}
+	return err
+}
+
+func (c *IMAPClient) CreateMailbox(name string) error {
+	_, err := c.cmd("CREATE " + quoteIMAP(ModifiedUTF7Encode(name)))
+	return err
+}
+
+func (c *IMAPClient) RenameMailbox(oldIMAPName, newDisplayName string) error {
+	_, err := c.cmd("RENAME " + quoteIMAP(oldIMAPName) + " " + quoteIMAP(ModifiedUTF7Encode(newDisplayName)))
+	return err
+}
+
+func (c *IMAPClient) DeleteMailbox(imapName string) error {
+	_, err := c.cmd("DELETE " + quoteIMAP(imapName))
 	return err
 }
 

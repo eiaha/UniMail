@@ -3,6 +3,7 @@
 package main
 
 import (
+	"fmt"
 	"runtime"
 	"strings"
 	"sync"
@@ -23,6 +24,7 @@ var (
 	procPostMessageW             = user32.NewProc("PostMessageW")
 	procPostQuitMessage          = user32.NewProc("PostQuitMessage")
 	procLoadIconW                = user32.NewProc("LoadIconW")
+	procLoadImageW               = user32.NewProc("LoadImageW")
 	procCreatePopupMenu          = user32.NewProc("CreatePopupMenu")
 	procAppendMenuW              = user32.NewProc("AppendMenuW")
 	procTrackPopupMenu           = user32.NewProc("TrackPopupMenu")
@@ -35,8 +37,8 @@ var (
 )
 
 const (
+	wmNull         = 0x0000
 	wmDestroy      = 0x0002
-	wmCommand      = 0x0111
 	wmUser         = 0x0400
 	wmTrayIcon     = wmUser + 1
 	wmLButtonUp    = 0x0202
@@ -48,17 +50,22 @@ const (
 	nifMessage     = 0x00000001
 	nifIcon        = 0x00000002
 	nifTip         = 0x00000004
+	nifInfo        = 0x00000010
+	niifInfo       = 0x00000001
 	mfString       = 0x00000000
 	mfSeparator    = 0x00000800
 	tpmBottomAlign = 0x0020
 	tpmLeftAlign   = 0x0000
 	tpmReturnCmd   = 0x0100
 	idiApplication = 32512
+	imageIcon      = 1
+	lrDefaultColor = 0x00000000
 
-	menuIDOpen   = 1001
-	menuIDSync   = 1002
-	menuIDQuit   = 1003
-	menuIDUpdate = 1004
+	menuIDOpen    = 1001
+	menuIDCompose = 1005
+	menuIDSync    = 1002
+	menuIDUpdate  = 1004
+	menuIDQuit    = 1003
 )
 
 type wndClassExW struct {
@@ -108,24 +115,28 @@ type notifyIconDataW struct {
 
 type trayCallbacks struct {
 	onOpen        func()
+	onCompose     func()
 	onSync        func()
 	onCheckUpdate func()
 	onQuit        func()
 }
 
 type trayStrings struct {
-	tooltip string
-	open    string
-	sync    string
-	update  string
-	quit    string
+	tooltip       string
+	tooltipUnread string
+	open          string
+	compose       string
+	sync          string
+	update        string
+	quit          string
 }
 
 var (
-	trayMu   sync.Mutex
-	trayHwnd uintptr
-	trayCB   trayCallbacks
-	trayLang = "system"
+	trayMu     sync.Mutex
+	trayHwnd   uintptr
+	trayCB     trayCallbacks
+	trayLang   = "system"
+	trayUnread = 0
 )
 
 func detectWindowsSystemLang() string {
@@ -160,29 +171,57 @@ func getTrayStrings(lang string) trayStrings {
 	switch resolveTrayLang(lang) {
 	case "zh-Hans":
 		return trayStrings{
-			tooltip: "UniMail — 后台收信中（点击打开）",
-			open:    "打开 UniMail",
-			sync:    "立即同步全部邮箱",
-			update:  "检查更新…",
-			quit:    "退出 UniMail",
+			tooltip:       "UniMail — 后台收信中（点击打开）",
+			tooltipUnread: "UniMail · %d 封未读邮件",
+			open:          "打开 UniMail",
+			compose:       "撰写新邮件",
+			sync:          "立即同步全部邮箱",
+			update:        "检查更新…",
+			quit:          "退出 UniMail",
 		}
 	case "ja":
 		return trayStrings{
-			tooltip: "UniMail — バックグラウンド受信中（クリックで開く）",
-			open:    "UniMail を開く",
-			sync:    "すべて同期",
-			update:  "アップデートを確認…",
-			quit:    "UniMail を終了",
+			tooltip:       "UniMail — バックグラウンド受信中",
+			tooltipUnread: "UniMail · 未読 %d 件",
+			open:          "UniMail を開く",
+			compose:       "新規メールを作成",
+			sync:          "すべて同期",
+			update:        "アップデートを確認…",
+			quit:          "UniMail を終了",
 		}
 	default:
 		return trayStrings{
-			tooltip: "UniMail — Running in background (Click to open)",
-			open:    "Open UniMail",
-			sync:    "Sync All Accounts",
-			update:  "Check for Updates…",
-			quit:    "Quit UniMail",
+			tooltip:       "UniMail — Running in background",
+			tooltipUnread: "UniMail · %d unread",
+			open:          "Open UniMail",
+			compose:       "Compose New Email",
+			sync:          "Sync All Accounts",
+			update:        "Check for Updates…",
+			quit:          "Quit UniMail",
 		}
 	}
+}
+
+func formatTrayTooltip(lang string, unread int) string {
+	s := getTrayStrings(lang)
+	if unread > 0 {
+		return fmt.Sprintf(s.tooltipUnread, unread)
+	}
+	return s.tooltip
+}
+
+func updateTrayTipLocked(hwnd uintptr, lang string, unread int) {
+	if hwnd == 0 {
+		return
+	}
+	var nid notifyIconDataW
+	nid.cbSize = uint32(unsafe.Sizeof(nid))
+	nid.hWnd = hwnd
+	nid.uID = 1
+	nid.uFlags = nifTip
+	tip, _ := syscall.UTF16FromString(formatTrayTooltip(lang, unread))
+	copy(nid.szTip[:], tip)
+	procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&nid)))
 }
 
 // SetTrayLanguage updates the Win32 system tray language ("system", "zh-Hans", "en", "ja").
@@ -190,30 +229,53 @@ func SetTrayLanguage(lang string) {
 	trayMu.Lock()
 	trayLang = lang
 	hwnd := trayHwnd
+	unread := trayUnread
 	trayMu.Unlock()
-
-	if hwnd != 0 {
-		s := getTrayStrings(lang)
-		var nid notifyIconDataW
-		nid.cbSize = uint32(unsafe.Sizeof(nid))
-		nid.hWnd = hwnd
-		nid.uID = 1
-		nid.uFlags = nifTip
-		tip, _ := syscall.UTF16FromString(s.tooltip)
-		copy(nid.szTip[:], tip)
-		procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&nid)))
-	}
+	updateTrayTipLocked(hwnd, lang, unread)
 }
 
-func startSystemTray(onOpen, onSync, onCheckUpdate, onQuit func()) {
+// UpdateTrayUnread updates the tray tooltip with the live unread count.
+func UpdateTrayUnread(unread int) {
+	trayMu.Lock()
+	trayUnread = unread
+	hwnd := trayHwnd
+	lang := trayLang
+	trayMu.Unlock()
+	updateTrayTipLocked(hwnd, lang, unread)
+}
+
+// ShowTrayNotification pops a native Windows notification banner from the system tray icon.
+func ShowTrayNotification(title, body string) {
+	trayMu.Lock()
+	hwnd := trayHwnd
+	trayMu.Unlock()
+	if hwnd == 0 {
+		return
+	}
+	var nid notifyIconDataW
+	nid.cbSize = uint32(unsafe.Sizeof(nid))
+	nid.hWnd = hwnd
+	nid.uID = 1
+	nid.uFlags = nifInfo
+	nid.dwInfoFlags = niifInfo
+	t16, _ := syscall.UTF16FromString(title)
+	b16, _ := syscall.UTF16FromString(body)
+	copy(nid.szInfoTitle[:], t16)
+	copy(nid.szInfo[:], b16)
+	procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&nid)))
+}
+
+func startSystemTray(onOpen, onCompose, onSync, onCheckUpdate, onQuit func()) {
 	trayMu.Lock()
 	trayCB = trayCallbacks{
 		onOpen:        onOpen,
+		onCompose:     onCompose,
 		onSync:        onSync,
 		onCheckUpdate: onCheckUpdate,
 		onQuit:        onQuit,
 	}
 	curLang := trayLang
+	curUnread := trayUnread
 	trayMu.Unlock()
 
 	go func() {
@@ -224,10 +286,13 @@ func startSystemTray(onOpen, onSync, onCheckUpdate, onQuit func()) {
 		className, _ := syscall.UTF16PtrFromString("UniMailTrayWindowClass")
 		wndProc := syscall.NewCallback(trayWndProc)
 
-		// Try Wails embedded icon resource ID 3, then 1, then default app icon
-		hIcon, _, _ := procLoadIconW.Call(hInst, uintptr(3))
+		// Load crisp 16x16 tray icon from Wails embedded resource (ID 3 or 1)
+		hIcon, _, _ := procLoadImageW.Call(hInst, uintptr(3), imageIcon, 16, 16, lrDefaultColor)
 		if hIcon == 0 {
-			hIcon, _, _ = procLoadIconW.Call(hInst, uintptr(1))
+			hIcon, _, _ = procLoadImageW.Call(hInst, uintptr(1), imageIcon, 16, 16, lrDefaultColor)
+		}
+		if hIcon == 0 {
+			hIcon, _, _ = procLoadIconW.Call(hInst, uintptr(3))
 		}
 		if hIcon == 0 {
 			hIcon, _, _ = procLoadIconW.Call(0, uintptr(idiApplication))
@@ -257,7 +322,6 @@ func startSystemTray(onOpen, onSync, onCheckUpdate, onQuit func()) {
 		trayHwnd = hwnd
 		trayMu.Unlock()
 
-		s := getTrayStrings(curLang)
 		var nid notifyIconDataW
 		nid.cbSize = uint32(unsafe.Sizeof(nid))
 		nid.hWnd = hwnd
@@ -265,7 +329,7 @@ func startSystemTray(onOpen, onSync, onCheckUpdate, onQuit func()) {
 		nid.uFlags = nifMessage | nifIcon | nifTip
 		nid.uCallbackMessage = wmTrayIcon
 		nid.hIcon = hIcon
-		tip, _ := syscall.UTF16FromString(s.tooltip)
+		tip, _ := syscall.UTF16FromString(formatTrayTooltip(curLang, curUnread))
 		copy(nid.szTip[:], tip)
 
 		procShellNotifyIconW.Call(nimAdd, uintptr(unsafe.Pointer(&nid)))
@@ -330,11 +394,13 @@ func showTrayMenu(hwnd uintptr) {
 	s := getTrayStrings(lang)
 
 	sOpen, _ := syscall.UTF16PtrFromString(s.open)
+	sCompose, _ := syscall.UTF16PtrFromString(s.compose)
 	sSync, _ := syscall.UTF16PtrFromString(s.sync)
 	sUpdate, _ := syscall.UTF16PtrFromString(s.update)
 	sQuit, _ := syscall.UTF16PtrFromString(s.quit)
 
 	procAppendMenuW.Call(menu, mfString, menuIDOpen, uintptr(unsafe.Pointer(sOpen)))
+	procAppendMenuW.Call(menu, mfString, menuIDCompose, uintptr(unsafe.Pointer(sCompose)))
 	procAppendMenuW.Call(menu, mfString, menuIDSync, uintptr(unsafe.Pointer(sSync)))
 	procAppendMenuW.Call(menu, mfString, menuIDUpdate, uintptr(unsafe.Pointer(sUpdate)))
 	procAppendMenuW.Call(menu, mfSeparator, 0, 0)
@@ -352,6 +418,8 @@ func showTrayMenu(hwnd uintptr) {
 		hwnd,
 		0,
 	)
+	// MSDN requirement: post WM_NULL so clicking outside the popup cleanly dismisses it next time
+	procPostMessageW.Call(hwnd, wmNull, 0, 0)
 
 	trayMu.Lock()
 	cb := trayCB
@@ -361,6 +429,10 @@ func showTrayMenu(hwnd uintptr) {
 	case menuIDOpen:
 		if cb.onOpen != nil {
 			go cb.onOpen()
+		}
+	case menuIDCompose:
+		if cb.onCompose != nil {
+			go cb.onCompose()
 		}
 	case menuIDSync:
 		if cb.onSync != nil {

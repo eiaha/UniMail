@@ -3,7 +3,7 @@ import {
   Reply, ReplyAll, Forward, Archive, Star, MailOpen, Trash2,
   ExternalLink, Maximize2, Minimize2, FileText, Download, ShieldCheck,
   Copy, Check, ChevronUp, ChevronDown, Send, Tag, StickyNote, Clock,
-  MoreHorizontal, Search, X,
+  MoreHorizontal, Search, X, ZoomIn, ZoomOut, Edit3,
 } from 'lucide-react';
 import {
   CorrespondenceResult, MailAccount, MailMessage, MessageDetailResult, SmartHighlight,
@@ -20,6 +20,7 @@ interface MessageDetailProps {
   onToggleFocus: () => void;
   onReply: (msg: MailMessage, replyAll: boolean) => void;
   onForward: (msg: MailMessage) => void;
+  onResumeDraft?: (msg: MailMessage) => void;
   onArchive: (msg: MailMessage) => void;
   onDelete: (msg: MailMessage) => void;
   onToggleStar: (msg: MailMessage) => void;
@@ -32,6 +33,8 @@ interface MessageDetailProps {
   onJumpToMessage: (msg: MailMessage) => void;
 }
 
+const ZOOM_STORAGE_KEY = 'unimail.readerZoom';
+
 export const MessageDetail: React.FC<MessageDetailProps> = ({
   detail,
   account,
@@ -40,6 +43,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
   onToggleFocus,
   onReply,
   onForward,
+  onResumeDraft,
   onArchive,
   onDelete,
   onToggleStar,
@@ -65,7 +69,27 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
   const [showFindBar, setShowFindBar] = useState(false);
   const [findText, setFindText] = useState('');
   const [iframeHeight, setIframeHeight] = useState(420);
+  const [readerZoom, setReaderZoom] = useState<number>(() => {
+    try {
+      const n = Number(localStorage.getItem(ZOOM_STORAGE_KEY));
+      if (Number.isFinite(n) && n >= 80 && n <= 160) return n;
+    } catch {
+      // ignore
+    }
+    return 100;
+  });
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  const resizeObserverRef = useRef<ResizeObserver | null>(null);
+
+  const adjustZoom = (next: number) => {
+    const clamped = Math.min(160, Math.max(80, next));
+    setReaderZoom(clamped);
+    try {
+      localStorage.setItem(ZOOM_STORAGE_KEY, String(clamped));
+    } catch {
+      // ignore
+    }
+  };
 
   useEffect(() => {
     setDrawerOpen(false);
@@ -80,14 +104,36 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
       setMetaNote(detail.message.note ?? '');
       setMetaSnooze(detail.message.snoozeUntil ? detail.message.snoozeUntil.slice(0, 16) : '');
     }
+    return () => {
+      resizeObserverRef.current?.disconnect();
+      resizeObserverRef.current = null;
+    };
   }, [detail?.message.id]);
 
-  // Ctrl+Alt+F opens In-Email Find
+  // Ctrl+Alt+F opens In-Email Find; Ctrl+=/Ctrl+-/Ctrl+0 adjusts reader zoom
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.altKey && e.key.toLowerCase() === 'f') {
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.altKey && e.key.toLowerCase() === 'f') {
         e.preventDefault();
         setShowFindBar((v) => !v);
+      } else if (mod && (e.key === '=' || e.key === '+')) {
+        e.preventDefault();
+        setReaderZoom((z) => {
+          const n = Math.min(160, z + 10);
+          try { localStorage.setItem(ZOOM_STORAGE_KEY, String(n)); } catch {}
+          return n;
+        });
+      } else if (mod && e.key === '-') {
+        e.preventDefault();
+        setReaderZoom((z) => {
+          const n = Math.max(80, z - 10);
+          try { localStorage.setItem(ZOOM_STORAGE_KEY, String(n)); } catch {}
+          return n;
+        });
+      } else if (mod && e.key === '0') {
+        e.preventDefault();
+        adjustZoom(100);
       }
     };
     window.addEventListener('keydown', onKey);
@@ -101,10 +147,51 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
       const doc = frame.contentDocument;
       if (!doc || !doc.body) return;
       const h = Math.max(doc.body.scrollHeight, doc.documentElement.scrollHeight, 360);
-      setIframeHeight(h + 24);
+      setIframeHeight(h + 28);
     } catch {
       // ignore
     }
+  };
+
+  const attachIframeBehaviors = () => {
+    syncIframeHeight();
+    const frame = iframeRef.current;
+    if (!frame) return;
+    try {
+      const doc = frame.contentDocument;
+      if (!doc || !doc.body) return;
+
+      // 1. Intercept external links and open via native Win32 ShellExecuteW
+      doc.addEventListener('click', (ev) => {
+        const anchor = (ev.target as HTMLElement | null)?.closest('a');
+        if (!anchor) return;
+        const href = anchor.getAttribute('href') || '';
+        if (/^(https?:|mailto:)/i.test(href)) {
+          ev.preventDefault();
+          void api.openExternalURL(href).catch(() => {
+            window.open(href, '_blank', 'noopener,noreferrer');
+          });
+        }
+      });
+
+      // 2. Observe dynamic layout & lazy image resizing so nothing is ever clipped
+      resizeObserverRef.current?.disconnect();
+      const ro = new ResizeObserver(() => syncIframeHeight());
+      ro.observe(doc.body);
+      resizeObserverRef.current = ro;
+
+      const imgs = doc.querySelectorAll('img');
+      imgs.forEach((img) => {
+        if (!img.complete) {
+          img.addEventListener('load', syncIframeHeight, { once: true });
+          img.addEventListener('error', syncIframeHeight, { once: true });
+        }
+      });
+    } catch {
+      // ignore cross-origin restrictions
+    }
+    setTimeout(syncIframeHeight, 120);
+    setTimeout(syncIframeHeight, 500);
   };
 
   const loadDrawer = async (tab: 'subject' | 'sender') => {
@@ -175,13 +262,15 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
     );
   }
 
+  const fontPx = ((14.5 * readerZoom) / 100).toFixed(1);
   const iframeDoc = renderedHTML
     ? `<!DOCTYPE html><html><head><meta charset="utf-8"><style>
-        html,body{margin:0;padding:${hasExplicitBg ? '14px' : '2px 0'};background:${bodyBg};color:${textColor};font-family:"Segoe UI Variable","Segoe UI","Microsoft YaHei UI",-apple-system,sans-serif;font-size:14.5px;line-height:1.72;word-break:break-word;overflow:hidden;}
+        html,body{margin:0;padding:${hasExplicitBg ? '14px' : '2px 0'};background:${bodyBg};color:${textColor};font-family:"Segoe UI Variable","Segoe UI","Microsoft YaHei UI",-apple-system,sans-serif;font-size:${fontPx}px;line-height:1.72;word-break:break-word;overflow-x:auto;overflow-y:hidden;}
         img{max-width:100%;height:auto;}
-        a{color:${isDark && !hasExplicitBg ? '#4fa8ff' : '#0071e3'};}
-        table{max-width:100%;}
-        code{font-family:ui-monospace,Consolas,monospace;background:${isDark && !hasExplicitBg ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.06)'};padding:1px 5px;border-radius:4px;font-size:13px;}
+        a{color:${isDark && !hasExplicitBg ? '#4fa8ff' : '#0071e3'};cursor:pointer;}
+        table{border-collapse:collapse;}
+        blockquote{border-left:3px solid ${isDark && !hasExplicitBg ? 'rgba(255,255,255,0.22)' : '#d0d7de'};margin:8px 0;padding:2px 0 2px 12px;opacity:0.86;}
+        code{font-family:ui-monospace,Consolas,monospace;background:${isDark && !hasExplicitBg ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.06)'};padding:1px 5px;border-radius:4px;font-size:0.9em;}
       </style></head><body>${renderedHTML}</body></html>`
     : '';
 
@@ -194,6 +283,11 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
       {/* Top Reader Toolbar */}
       <div className="reader-toolbar">
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          {msg.folderRole === 'drafts' && onResumeDraft && (
+            <button type="button" className="btn btn-primary" style={{ padding: '4px 11px', fontSize: 12 }} onClick={() => onResumeDraft(msg)}>
+              <Edit3 size={13} /> <span>{tr('继续编辑草稿', 'Edit Draft', '下書きを編集')}</span>
+            </button>
+          )}
           <button type="button" className="pill-action" onClick={() => onReply(msg, false)} title={t('回复 (r / Ctrl+Shift+R)')}>
             <Reply size={13} /> <span>{t('回复')}</span>
           </button>
@@ -224,7 +318,24 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
           <button type="button" className="btn-icon" onClick={() => setShowFindBar((v) => !v)} title={t('正文查找 (Ctrl+Alt+F)')}>
             <Search size={14} />
           </button>
-          <div style={{ width: 1, height: 16, background: 'var(--hairline)', margin: '0 4px' }} />
+          <div style={{ width: 1, height: 16, background: 'var(--hairline)', margin: '0 3px' }} />
+          <button type="button" className="btn-icon" onClick={() => adjustZoom(readerZoom - 10)} title={tr('缩小正文 (Ctrl+-)', 'Zoom Out (Ctrl+-)', '縮小 (Ctrl+-)')}>
+            <ZoomOut size={14} />
+          </button>
+          {readerZoom !== 100 && (
+            <button
+              type="button"
+              style={{ border: 'none', background: 'transparent', fontSize: 10.5, color: 'var(--ink-2)', padding: '0 3px', fontVariantNumeric: 'tabular-nums' }}
+              onClick={() => adjustZoom(100)}
+              title={tr('重置缩放 (Ctrl+0)', 'Reset Zoom (Ctrl+0)', 'リセット (Ctrl+0)')}
+            >
+              {readerZoom}%
+            </button>
+          )}
+          <button type="button" className="btn-icon" onClick={() => adjustZoom(readerZoom + 10)} title={tr('放大正文 (Ctrl+=)', 'Zoom In (Ctrl+=)', '拡大 (Ctrl+=)')}>
+            <ZoomIn size={14} />
+          </button>
+          <div style={{ width: 1, height: 16, background: 'var(--hairline)', margin: '0 3px' }} />
           <button type="button" className="btn-icon" onClick={() => onOpenStandalone(msg)} title={t('在独立窗口打开 (Ctrl+Shift+O)')}>
             <ExternalLink size={15} />
           </button>
@@ -381,16 +492,11 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                 borderRadius: hasExplicitBg ? 10 : 0,
               }}
               sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
-              scrolling="no"
               srcDoc={iframeDoc}
-              onLoad={() => {
-                syncIframeHeight();
-                setTimeout(syncIframeHeight, 120);
-                setTimeout(syncIframeHeight, 450);
-              }}
+              onLoad={attachIframeBehaviors}
             />
           ) : (
-            <div style={{ whiteSpace: 'pre-wrap', fontSize: 14.5, lineHeight: 1.75, color: 'var(--ink)' }}>
+            <div style={{ whiteSpace: 'pre-wrap', fontSize: `${fontPx}px`, lineHeight: 1.75, color: 'var(--ink)' }}>
               {msg.textBody || msg.snippet}
             </div>
           )}

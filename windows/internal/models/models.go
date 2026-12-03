@@ -9,8 +9,8 @@ import (
 )
 
 const (
-	AppVersion = "3.6.0"
-	AppBuild   = 29
+	AppVersion = "3.7.0"
+	AppBuild   = 30
 )
 
 type SecurityMode string
@@ -363,9 +363,11 @@ type AppPreferences struct {
 	ShowAccountBadges    bool   `json:"showAccountBadges"`
 	AutoMarkReadDelay    int    `json:"autoMarkReadDelay"`   // 0, 2, 5, -1(manual)
 	AutoSyncInterval     int    `json:"autoSyncInterval"`    // 0, 1, 3, 5, 15 (minutes)
+	UndoSendDelay        int    `json:"undoSendDelay"`       // 0, 5, 10 (seconds)
 	BlockTrackers        bool   `json:"blockTrackers"`
 	BlockRemoteImages    bool   `json:"blockRemoteImages"`
 	CloseToTray          bool   `json:"closeToTray"`
+	AutoStart            bool   `json:"autoStart"`
 	LockOnLaunch         bool   `json:"lockOnLaunch"`
 	PrivacyPINHash       string `json:"privacyPinHash,omitempty"`
 }
@@ -385,9 +387,11 @@ func DefaultPreferences() AppPreferences {
 		ShowAccountBadges:    true,
 		AutoMarkReadDelay:    2,
 		AutoSyncInterval:     3,
+		UndoSendDelay:        5,
 		BlockTrackers:        true,
 		BlockRemoteImages:    false,
 		CloseToTray:          true,
+		AutoStart:            false,
 		LockOnLaunch:         false,
 	}
 }

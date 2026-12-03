@@ -24,16 +24,17 @@ import (
 )
 
 type App struct {
-	ctx        context.Context
-	dataDir    string
-	store      *store.MailStore
-	vault      *security.Vault
-	engine     *services.SyncEngine
-	mu         sync.Mutex
-	undoStack  []undoEntry
-	syncTicker *time.Ticker
-	syncStop   chan struct{}
-	forceQuit  bool
+	ctx          context.Context
+	dataDir      string
+	store        *store.MailStore
+	vault        *security.Vault
+	engine       *services.SyncEngine
+	mu           sync.Mutex
+	undoStack    []undoEntry
+	syncTicker   *time.Ticker
+	syncStop     chan struct{}
+	forceQuit    bool
+	windowHidden bool
 }
 
 type undoEntry struct {
@@ -43,6 +44,72 @@ type undoEntry struct {
 
 func NewApp() *App {
 	return &App{}
+}
+
+func (a *App) refreshTrayUnread() {
+	if a.store != nil {
+		UpdateTrayUnread(a.store.TotalInboxUnread())
+	}
+}
+
+func (a *App) BringToFront() {
+	if a.ctx == nil {
+		return
+	}
+	a.mu.Lock()
+	a.windowHidden = false
+	a.mu.Unlock()
+	wailsRuntime.WindowShow(a.ctx)
+	wailsRuntime.WindowUnminimise(a.ctx)
+	if runtime.GOOS == "windows" {
+		wailsRuntime.WindowSetAlwaysOnTop(a.ctx, true)
+		go func() {
+			time.Sleep(60 * time.Millisecond)
+			if a.ctx != nil {
+				wailsRuntime.WindowSetAlwaysOnTop(a.ctx, false)
+			}
+		}()
+	}
+}
+
+func (a *App) WindowMinimise() {
+	if a.ctx != nil {
+		wailsRuntime.WindowMinimise(a.ctx)
+	}
+}
+
+func (a *App) WindowToggleMaximise() bool {
+	if a.ctx == nil {
+		return false
+	}
+	wailsRuntime.WindowToggleMaximise(a.ctx)
+	return wailsRuntime.WindowIsMaximised(a.ctx)
+}
+
+func (a *App) WindowIsMaximised() bool {
+	if a.ctx == nil {
+		return false
+	}
+	return wailsRuntime.WindowIsMaximised(a.ctx)
+}
+
+func (a *App) WindowClose() {
+	if a.ctx == nil {
+		return
+	}
+	if a.beforeClose(a.ctx) {
+		return
+	}
+	a.QuitApplication()
+}
+
+func (a *App) OpenExternalURL(rawURL string) error {
+	trimmed := strings.TrimSpace(rawURL)
+	lower := strings.ToLower(trimmed)
+	if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") && !strings.HasPrefix(lower, "mailto:") {
+		return fmt.Errorf("unsupported external URL scheme")
+	}
+	return protocols.OpenSystemURL(trimmed)
 }
 
 func (a *App) openDataDir(dir string) error {
@@ -67,6 +134,31 @@ func (a *App) openDataDir(dir string) error {
 	a.store = st
 	a.vault = v
 	a.engine = services.NewSyncEngine(st, v, func(event string, payload any) {
+		if event == "mail:synced" {
+			a.refreshTrayUnread()
+		}
+		if event == "mail:new-arrivals" {
+			a.refreshTrayUnread()
+			if m, ok := payload.(map[string]any); ok {
+				count, _ := m["count"].(int)
+				subj, _ := m["latestSubject"].(string)
+				acct, _ := m["accountEmail"].(string)
+				a.mu.Lock()
+				hidden := a.windowHidden
+				a.mu.Unlock()
+				minimised := a.ctx != nil && wailsRuntime.WindowIsMinimised(a.ctx)
+				if count > 0 && (hidden || minimised) {
+					title := fmt.Sprintf("UniMail (%d)", count)
+					body := subj
+					if body == "" {
+						body = acct
+					} else if acct != "" {
+						body = acct + " · " + body
+					}
+					ShowTrayNotification(title, body)
+				}
+			}
+		}
 		if a.ctx != nil {
 			wailsRuntime.EventsEmit(a.ctx, event, payload)
 		}
@@ -76,6 +168,13 @@ func (a *App) openDataDir(dir string) error {
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
+	for _, arg := range os.Args[1:] {
+		if strings.EqualFold(arg, "--minimized") || strings.EqualFold(arg, "--hidden") {
+			a.mu.Lock()
+			a.windowHidden = true
+			a.mu.Unlock()
+		}
+	}
 	dir := security.ActiveDataDir()
 	if err := a.openDataDir(dir); err != nil {
 		fmt.Fprintf(os.Stderr, "open store failed: %v\n", err)
@@ -83,22 +182,28 @@ func (a *App) startup(ctx context.Context) {
 	}
 
 	// Seed demo workspace automatically if brand new so first launch is immediately rich & interactive
-	if accs, err := a.store.FetchAccounts(); err == nil && len(accs) == 0 {
+	accs, _ := a.store.FetchAccounts()
+	if len(accs) == 0 {
 		_ = store.SeedDemoWorkspace(a.store)
+		accs, _ = a.store.FetchAccounts()
 	}
 
 	a.engine.StartIdleWatchers()
 	a.restartAutoSyncTimer()
 	a.startAutoUpdateChecker()
 
-	SetTrayLanguage(a.store.LoadPreferences().Language)
+	prefs := a.store.LoadPreferences()
+	SetTrayLanguage(prefs.Language)
 
 	// Start native Windows System Tray icon so closing window minimizes cleanly to background
 	startSystemTray(
 		func() {
+			a.BringToFront()
+		},
+		func() {
+			a.BringToFront()
 			if a.ctx != nil {
-				wailsRuntime.WindowShow(a.ctx)
-				wailsRuntime.WindowUnminimise(a.ctx)
+				wailsRuntime.EventsEmit(a.ctx, "app:open-compose", nil)
 			}
 		},
 		func() {
@@ -107,9 +212,8 @@ func (a *App) startup(ctx context.Context) {
 			_, _ = a.engine.SyncAllAccounts(ctxSync)
 		},
 		func() {
+			a.BringToFront()
 			if a.ctx != nil {
-				wailsRuntime.WindowShow(a.ctx)
-				wailsRuntime.WindowUnminimise(a.ctx)
 				ctxUpd, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 				defer cancel()
 				res, err := services.CheckForUpdates(ctxUpd)
@@ -129,6 +233,28 @@ func (a *App) startup(ctx context.Context) {
 			}
 		},
 	)
+	a.refreshTrayUnread()
+
+	// Kick off an immediate non-blocking background sync for real accounts shortly after launch
+	hasReal := false
+	for _, acc := range accs {
+		if acc.IsEnabled && !acc.IsDemo {
+			hasReal = true
+			break
+		}
+	}
+	if hasReal {
+		go func() {
+			select {
+			case <-time.After(1500 * time.Millisecond):
+			case <-ctx.Done():
+				return
+			}
+			syncCtx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+			defer cancel()
+			_, _ = a.engine.SyncAllAccounts(syncCtx)
+		}()
+	}
 }
 
 func (a *App) beforeClose(ctx context.Context) (prevent bool) {
@@ -139,6 +265,9 @@ func (a *App) beforeClose(ctx context.Context) (prevent bool) {
 		return false
 	}
 	if a.store != nil && a.store.LoadPreferences().CloseToTray {
+		a.mu.Lock()
+		a.windowHidden = true
+		a.mu.Unlock()
 		wailsRuntime.WindowHide(ctx)
 		return true
 	}
@@ -223,11 +352,15 @@ func (a *App) GetBootstrap() (BootstrapPayload, error) {
 		undoLbl = a.undoStack[len(a.undoStack)-1].Description
 	}
 	a.mu.Unlock()
+	prefs := a.store.LoadPreferences()
+	if runtime.GOOS == "windows" {
+		prefs.AutoStart = getWindowsAutoStart()
+	}
 	return BootstrapPayload{
 		Version:     models.AppVersion,
 		Accounts:    accs,
 		Folders:     folders,
-		Preferences: a.store.LoadPreferences(),
+		Preferences: prefs,
 		Providers:   models.ProviderPresets,
 		MCP:         a.GetMCPInfo(),
 		UndoLabel:   undoLbl,
@@ -289,6 +422,10 @@ func (a *App) SaveAccount(req SaveAccountRequest) (models.MailAccount, error) {
 	if err := a.store.UpsertAccount(acc); err != nil {
 		return acc, err
 	}
+	// Automatically exit Demo mode when the user connects their first real mailbox
+	if !acc.IsDemo {
+		_ = a.store.DeleteDemoAccounts()
+	}
 	// Trigger initial sync in background
 	go func(account models.MailAccount) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -301,7 +438,131 @@ func (a *App) SaveAccount(req SaveAccountRequest) (models.MailAccount, error) {
 
 func (a *App) DeleteAccount(accountID string) error {
 	_ = a.vault.DeleteAccountSecrets(accountID)
-	return a.store.DeleteAccount(accountID)
+	err := a.store.DeleteAccount(accountID)
+	a.refreshTrayUnread()
+	return err
+}
+
+func (a *App) CreateFolder(accountID, name string) (models.MailFolder, error) {
+	accs, err := a.store.FetchAccounts()
+	if err != nil {
+		return models.MailFolder{}, err
+	}
+	for _, acc := range accs {
+		if acc.ID == accountID {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			return a.engine.CreateFolder(ctx, acc, name)
+		}
+	}
+	return models.MailFolder{}, fmt.Errorf("account not found")
+}
+
+func (a *App) RenameFolder(accountID, folderID, newName string) error {
+	accs, err := a.store.FetchAccounts()
+	if err != nil {
+		return err
+	}
+	folders, err := a.store.FetchFolders()
+	if err != nil {
+		return err
+	}
+	var targetAcc *models.MailAccount
+	for i := range accs {
+		if accs[i].ID == accountID {
+			targetAcc = &accs[i]
+			break
+		}
+	}
+	var targetFolder *models.MailFolder
+	for i := range folders {
+		if folders[i].ID == folderID {
+			targetFolder = &folders[i]
+			break
+		}
+	}
+	if targetAcc == nil || targetFolder == nil {
+		return fmt.Errorf("folder not found")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return a.engine.RenameFolder(ctx, *targetAcc, *targetFolder, newName)
+}
+
+func (a *App) DeleteFolder(accountID, folderID string) error {
+	accs, err := a.store.FetchAccounts()
+	if err != nil {
+		return err
+	}
+	folders, err := a.store.FetchFolders()
+	if err != nil {
+		return err
+	}
+	var targetAcc *models.MailAccount
+	for i := range accs {
+		if accs[i].ID == accountID {
+			targetAcc = &accs[i]
+			break
+		}
+	}
+	var targetFolder *models.MailFolder
+	for i := range folders {
+		if folders[i].ID == folderID {
+			targetFolder = &folders[i]
+			break
+		}
+	}
+	if targetAcc == nil || targetFolder == nil {
+		return fmt.Errorf("folder not found")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	err = a.engine.DeleteFolder(ctx, *targetAcc, *targetFolder)
+	a.refreshTrayUnread()
+	return err
+}
+
+func (a *App) EmptyTrash(accountID string) (int, error) {
+	n, err := a.store.EmptyTrash(accountID)
+	a.refreshTrayUnread()
+	return n, err
+}
+
+func (a *App) MarkAllRead(view, accountID, folderID string) (int, error) {
+	n, err := a.store.MarkAllRead(view, accountID, folderID)
+	a.refreshTrayUnread()
+	return n, err
+}
+
+func (a *App) LoadOlderMessages(accountID, folderID string) (int, error) {
+	accs, err := a.store.FetchAccounts()
+	if err != nil {
+		return 0, err
+	}
+	folders, err := a.store.FetchFolders()
+	if err != nil {
+		return 0, err
+	}
+	var targetAcc *models.MailAccount
+	for i := range accs {
+		if accs[i].ID == accountID {
+			targetAcc = &accs[i]
+			break
+		}
+	}
+	var targetFolder *models.MailFolder
+	for i := range folders {
+		if folders[i].ID == folderID {
+			targetFolder = &folders[i]
+			break
+		}
+	}
+	if targetAcc == nil || targetFolder == nil {
+		return 0, fmt.Errorf("folder not found")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	return a.engine.LoadOlderMessages(ctx, *targetAcc, *targetFolder)
 }
 
 func (a *App) SyncAllAccounts() (int, error) {
@@ -473,6 +734,7 @@ func (a *App) ToggleRead(messageID string, isRead bool) error {
 	if msg != nil {
 		a.engine.SyncFlagRemote(*msg, `\Seen`, isRead)
 	}
+	a.refreshTrayUnread()
 	return nil
 }
 
@@ -642,7 +904,26 @@ func (a *App) DeleteTemplate(id string) error { return a.store.DeleteTemplate(id
 
 // --- Preferences & Privacy Lock ---
 
-func (a *App) GetPreferences() models.AppPreferences { return a.store.LoadPreferences() }
+func (a *App) GetPreferences() models.AppPreferences {
+	prefs := a.store.LoadPreferences()
+	if runtime.GOOS == "windows" {
+		prefs.AutoStart = getWindowsAutoStart()
+	}
+	return prefs
+}
+
+func (a *App) GetAutoStart() bool {
+	return getWindowsAutoStart()
+}
+
+func (a *App) SetAutoStart(enabled bool) error {
+	if err := setWindowsAutoStart(enabled); err != nil {
+		return err
+	}
+	prefs := a.store.LoadPreferences()
+	prefs.AutoStart = enabled
+	return a.store.SavePreferences(prefs)
+}
 
 func (a *App) SavePreferences(prefs models.AppPreferences) error {
 	if prefs.Language == "" {
@@ -650,6 +931,9 @@ func (a *App) SavePreferences(prefs models.AppPreferences) error {
 	}
 	if err := a.store.SavePreferences(prefs); err != nil {
 		return err
+	}
+	if runtime.GOOS == "windows" {
+		_ = setWindowsAutoStart(prefs.AutoStart)
 	}
 	SetTrayLanguage(prefs.Language)
 	a.restartAutoSyncTimer()
@@ -918,7 +1202,15 @@ func (a *App) GetMCPInfo() models.MCPInfo {
 	if st, err := os.Stat(cand); err == nil && !st.IsDir() {
 		exists = true
 	} else if runtime.GOOS == "windows" {
-		cand = `C:\Program Files\UniMail\unimail-mcp.exe`
+		localApp := os.Getenv("LOCALAPPDATA")
+		if localApp != "" {
+			cand = filepath.Join(localApp, "Programs", "UniMail", "unimail-mcp.exe")
+			if st2, err2 := os.Stat(cand); err2 == nil && !st2.IsDir() {
+				exists = true
+			}
+		} else {
+			cand = `%LOCALAPPDATA%\Programs\UniMail\unimail-mcp.exe`
+		}
 	}
 
 	cfg := map[string]any{

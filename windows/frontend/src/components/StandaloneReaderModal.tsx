@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ChevronUp, ChevronDown, X, Reply, ReplyAll, Forward, Archive, Trash2 } from 'lucide-react';
 import { MailAccount, MailMessage, MessageDetailResult } from '../types/mail';
 import { api } from '../services/bridge';
@@ -29,9 +29,12 @@ export const StandaloneReaderModal: React.FC<StandaloneReaderModalProps> = ({
 }) => {
   const { t, tr, locale } = useI18n();
   const [detail, setDetail] = useState<MessageDetailResult | null>(null);
+  const [frameHeight, setFrameHeight] = useState(500);
+  const frameRef = useRef<HTMLIFrameElement>(null);
 
   useEffect(() => {
     let active = true;
+    setFrameHeight(500);
     void api.getMessageDetail(messageId).then((res) => {
       if (active) setDetail(res);
     });
@@ -39,6 +42,28 @@ export const StandaloneReaderModal: React.FC<StandaloneReaderModalProps> = ({
       active = false;
     };
   }, [messageId]);
+
+  const syncStandaloneFrame = () => {
+    const f = frameRef.current;
+    if (!f) return;
+    try {
+      const doc = f.contentDocument;
+      if (!doc || !doc.body) return;
+      const h = Math.max(doc.body.scrollHeight, doc.documentElement.scrollHeight, 460);
+      setFrameHeight(h + 24);
+      doc.addEventListener('click', (ev) => {
+        const anchor = (ev.target as HTMLElement | null)?.closest('a');
+        if (!anchor) return;
+        const href = anchor.getAttribute('href') || '';
+        if (/^(https?:|mailto:)/i.test(href)) {
+          ev.preventDefault();
+          void api.openExternalURL(href).catch(() => window.open(href, '_blank', 'noopener,noreferrer'));
+        }
+      });
+    } catch {
+      // ignore
+    }
+  };
 
   const idx = allMessages.findIndex((m) => m.id === messageId);
   const canPrev = idx > 0;
@@ -133,11 +158,16 @@ export const StandaloneReaderModal: React.FC<StandaloneReaderModalProps> = ({
               {detail?.preparedHtml ? (
                 <div style={{ background: '#fff', borderRadius: 12, padding: 14, border: '1px solid var(--hairline)' }}>
                   <iframe
+                    ref={frameRef}
                     title={t('独立窗口正文')}
                     className="reader-iframe"
-                    style={{ minHeight: 460 }}
-                    sandbox="allow-popups allow-popups-to-escape-sandbox"
-                    srcDoc={`<!DOCTYPE html><html><head><meta charset="utf-8"><style>body{margin:0;padding:4px;font-family:"Segoe UI","Microsoft YaHei UI",sans-serif;font-size:14px;line-height:1.68;color:#1d1d1f;}img{max-width:100%;height:auto;}</style></head><body>${detail.preparedHtml}</body></html>`}
+                    style={{ height: `${frameHeight}px`, minHeight: 460 }}
+                    sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
+                    onLoad={() => {
+                      syncStandaloneFrame();
+                      setTimeout(syncStandaloneFrame, 250);
+                    }}
+                    srcDoc={`<!DOCTYPE html><html><head><meta charset="utf-8"><style>html,body{margin:0;padding:4px;font-family:"Segoe UI Variable","Segoe UI","Microsoft YaHei UI",sans-serif;font-size:14.5px;line-height:1.7;color:#1d1d1f;overflow-x:auto;overflow-y:hidden;}img{max-width:100%;height:auto;}a{color:#0071e3;cursor:pointer;}</style></head><body>${detail.preparedHtml}</body></html>`}
                   />
                 </div>
               ) : (

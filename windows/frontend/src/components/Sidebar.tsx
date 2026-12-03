@@ -2,11 +2,13 @@ import React, { useState } from 'react';
 import {
   Inbox, Mail, Star, Bell, Send, FileText, Archive, Trash2,
   Paperclip, Filter, Users, FileCode2, Palette, HardDrive, Cpu, HelpCircle,
-  Plus, ChevronDown, ChevronRight, Folder, Settings2,
+  Plus, ChevronDown, ChevronRight, Folder, Settings2, RefreshCw, AlertCircle,
+  FolderPlus, Pencil, CheckCheck, X,
 } from 'lucide-react';
-import { FolderRole, MailAccount, MailFolder, SidebarNavTarget } from '../types/mail';
+import { FolderRole, MailAccount, MailFolder, SidebarNavTarget, SyncAccountStatus } from '../types/mail';
 import { ACCOUNT_COLOR_HEX } from '../themes/themes';
 import { useI18n } from '../i18n';
+import { ContextMenu, ContextMenuItem } from './ContextMenu';
 
 interface SidebarProps {
   width?: number;
@@ -19,11 +21,18 @@ interface SidebarProps {
   attachmentCount: number;
   templateCount: number;
   syncing: boolean;
+  syncStatusByAccount: Record<string, SyncAccountStatus>;
   autoSyncMinutes: number;
   onSelectNav: (target: SidebarNavTarget) => void;
   onAddAccount: () => void;
   onEditAccount: (acc: MailAccount) => void;
   onSyncAll: () => void;
+  onSyncAccount: (accountId: string) => void;
+  onCreateFolder: (accountId: string, name: string) => Promise<void>;
+  onRenameFolder: (accountId: string, folder: MailFolder, newName: string) => Promise<void>;
+  onDeleteFolder: (accountId: string, folder: MailFolder) => Promise<void>;
+  onMarkAllRead: (view: string, accountId: string, folderId: string) => Promise<void>;
+  onEmptyTrash: (accountId: string) => Promise<void>;
   onDropMessage: (
     messageId: string,
     action: { kind: 'star' | 'archive' | 'trash' } | { kind: 'folder'; folderId: string; role: string },
@@ -58,11 +67,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
   attachmentCount,
   templateCount,
   syncing,
+  syncStatusByAccount,
   autoSyncMinutes,
   onSelectNav,
   onAddAccount,
   onEditAccount,
   onSyncAll,
+  onSyncAccount,
+  onCreateFolder,
+  onRenameFolder,
+  onDeleteFolder,
+  onMarkAllRead,
+  onEmptyTrash,
   onDropMessage,
   onExitDemo,
   onLoadDemo,
@@ -70,6 +86,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const { t, tr } = useI18n();
   const [expandedAccounts, setExpandedAccounts] = useState<Record<string, boolean>>({});
   const [dropTargetKey, setDropTargetKey] = useState<string | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
+  const [folderDialog, setFolderDialog] = useState<
+    | { mode: 'create'; accountId: string; accountName: string }
+    | { mode: 'rename'; accountId: string; folder: MailFolder }
+    | null
+  >(null);
+  const [folderNameInput, setFolderNameInput] = useState('');
+  const [folderBusy, setFolderBusy] = useState(false);
+
   const hasDemo = accounts.some((a) => a.isDemo);
 
   const folderDisplayName = (f: MailFolder): string => {
@@ -109,6 +134,141 @@ export const Sidebar: React.FC<SidebarProps> = ({
     if (msgId) onDropMessage(msgId, action);
   };
 
+  const submitFolderDialog = async () => {
+    const trimmed = folderNameInput.trim();
+    if (!folderDialog || !trimmed || folderBusy) return;
+    setFolderBusy(true);
+    try {
+      if (folderDialog.mode === 'create') {
+        await onCreateFolder(folderDialog.accountId, trimmed);
+        setExpandedAccounts((p) => ({ ...p, [folderDialog.accountId]: true }));
+      } else {
+        await onRenameFolder(folderDialog.accountId, folderDialog.folder, trimmed);
+      }
+      setFolderDialog(null);
+      setFolderNameInput('');
+    } finally {
+      setFolderBusy(false);
+    }
+  };
+
+  const openMailboxMenu = (
+    view: 'unifiedInbox' | 'unread' | 'starred' | 'todos' | 'sent' | 'drafts' | 'archive' | 'trash',
+    e: React.MouseEvent,
+  ) => {
+    const items: ContextMenuItem[] = [];
+    if (view === 'unifiedInbox' || view === 'unread') {
+      items.push(
+        {
+          id: 'mark-all-read',
+          label: tr('全部标为已读', 'Mark All as Read', 'すべて既読にする'),
+          icon: <CheckCheck size={13} />,
+          onClick: () => void onMarkAllRead(view, '', ''),
+        },
+        {
+          id: 'sync-all',
+          label: tr('立即同步全部邮箱', 'Sync All Accounts', 'すべてのアカウントを同期'),
+          icon: <RefreshCw size={13} />,
+          onClick: onSyncAll,
+        },
+      );
+    } else if (view === 'trash') {
+      items.push({
+        id: 'empty-trash',
+        label: tr('清空废纸篓', 'Empty Trash', 'ゴミ箱を空にする'),
+        icon: <Trash2 size={13} />,
+        danger: true,
+        onClick: () => void onEmptyTrash(''),
+      });
+    }
+    if (items.length > 0) {
+      e.preventDefault();
+      e.stopPropagation();
+      setCtxMenu({ x: e.clientX, y: e.clientY, items });
+    }
+  };
+
+  const openAccountMenu = (acc: MailAccount, e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const items: ContextMenuItem[] = [
+      {
+        id: 'sync-acc',
+        label: tr('同步此邮箱', 'Sync This Account', 'このアカウントを同期'),
+        icon: <RefreshCw size={13} />,
+        disabled: acc.isDemo,
+        onClick: () => onSyncAccount(acc.id),
+      },
+      {
+        id: 'new-folder',
+        label: tr('新建文件夹…', 'New Folder…', '新規フォルダ…'),
+        icon: <FolderPlus size={13} />,
+        onClick: () => {
+          setFolderNameInput('');
+          setFolderDialog({ mode: 'create', accountId: acc.id, accountName: acc.displayName });
+        },
+      },
+      {
+        id: 'mark-acc-read',
+        label: tr('收件箱全部已读', 'Mark Inbox Read', '受信トレイをすべて既読'),
+        icon: <CheckCheck size={13} />,
+        onClick: () => void onMarkAllRead('inbox', acc.id, ''),
+      },
+      { id: 'div-acc', divider: true },
+      {
+        id: 'manage-acc',
+        label: tr('管理账号设置…', 'Account Settings…', 'アカウント設定…'),
+        icon: <Settings2 size={13} />,
+        onClick: () => onEditAccount(acc),
+      },
+    ];
+    setCtxMenu({ x: e.clientX, y: e.clientY, items });
+  };
+
+  const openFolderMenu = (acc: MailAccount, f: MailFolder, e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const items: ContextMenuItem[] = [
+      {
+        id: 'mark-folder-read',
+        label: tr('此文件夹全部已读', 'Mark Folder as Read', 'フォルダをすべて既読'),
+        icon: <CheckCheck size={13} />,
+        onClick: () => void onMarkAllRead('folder', acc.id, f.id),
+      },
+    ];
+    if (f.role === 'trash') {
+      items.push({
+        id: 'empty-acc-trash',
+        label: tr('清空此账号废纸篓', 'Empty Account Trash', 'このゴミ箱を空にする'),
+        icon: <Trash2 size={13} />,
+        danger: true,
+        onClick: () => void onEmptyTrash(acc.id),
+      });
+    }
+    if (f.role === 'custom') {
+      items.push(
+        { id: 'div-fld', divider: true },
+        {
+          id: 'rename-fld',
+          label: tr('重命名文件夹…', 'Rename Folder…', 'フォルダ名を変更…'),
+          icon: <Pencil size={13} />,
+          onClick: () => {
+            setFolderNameInput(f.displayName);
+            setFolderDialog({ mode: 'rename', accountId: acc.id, folder: f });
+          },
+        },
+        {
+          id: 'delete-fld',
+          label: tr('删除文件夹', 'Delete Folder', 'フォルダを削除'),
+          icon: <Trash2 size={13} />,
+          danger: true,
+          onClick: () => void onDeleteFolder(acc.id, f),
+        },
+      );
+    }
+    setCtxMenu({ x: e.clientX, y: e.clientY, items });
+  };
+
   const mailboxes: Array<{
     view: 'unifiedInbox' | 'unread' | 'starred' | 'todos' | 'sent' | 'drafts' | 'archive' | 'trash';
     label: string;
@@ -142,10 +302,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { tool: 'help', label: t('帮助与快捷键'), icon: <HelpCircle size={14} color="var(--ink-2)" /> },
   ];
 
-  const syncFooterText = syncing
+  const anyAccountSyncing = syncing || Object.values(syncStatusByAccount).some((s) => s.status === 'syncing');
+  const syncFooterText = anyAccountSyncing
     ? t('正在同步…')
     : autoSyncMinutes > 0
-      ? tr(`刚刚同步 · 每${autoSyncMinutes}分钟自动`, `Synced · Auto ${autoSyncMinutes}m`, `同期済 · ${autoSyncMinutes}分毎`)
+      ? tr(`已同步 · 每${autoSyncMinutes}分钟自动`, `Synced · Auto ${autoSyncMinutes}m`, `同期済 · ${autoSyncMinutes}分毎`)
       : t('手动同步');
 
   return (
@@ -161,6 +322,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               type="button"
               className={`sidebar-item ${isNavActive(target) ? 'active' : ''} ${dropTargetKey === dropKey ? 'drop-over' : ''}`}
               onClick={() => onSelectNav(target)}
+              onContextMenu={(e) => openMailboxMenu(mb.view, e)}
               onDragOver={mb.dropAction ? (e) => handleDragOver(dropKey, e) : undefined}
               onDragLeave={() => dropTargetKey === dropKey && setDropTargetKey(null)}
               onDrop={mb.dropAction ? (e) => handleDrop(mb.dropAction!, e) : undefined}
@@ -187,12 +349,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
           const inboxUnread = accFolders.find((f) => f.role === 'inbox')?.unreadCount ?? 0;
           const colorHex = ACCOUNT_COLOR_HEX[acc.color] ?? '#0071e3';
           const badge = shortProviderBadge(acc.providerId, acc.displayName);
+          const liveStatus = syncStatusByAccount[acc.id];
+          const isAccSyncing = liveStatus?.status === 'syncing';
+          const errText = liveStatus?.status === 'error' ? liveStatus.error : acc.lastError;
+
           return (
             <div key={acc.id}>
               <div
                 className="sidebar-item"
                 style={{ cursor: 'pointer' }}
                 onClick={() => setExpandedAccounts((p) => ({ ...p, [acc.id]: !p[acc.id] }))}
+                onContextMenu={(e) => openAccountMenu(acc, e)}
               >
                 <span className="sidebar-item-left">
                   {expanded ? <ChevronDown size={12} color="var(--ink-3)" /> : <ChevronRight size={12} color="var(--ink-3)" />}
@@ -225,6 +392,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   </div>
                 </span>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+                  {isAccSyncing && <RefreshCw size={11} className="spin" style={{ color: 'var(--accent)' }} />}
+                  {!isAccSyncing && errText && (
+                    <button
+                      type="button"
+                      className="btn-icon"
+                      style={{ width: 20, height: 20, color: '#e5484d' }}
+                      title={tr(`同步失败：${errText}（点击重试）`, `Sync failed: ${errText} (Click to retry)`, `同期失敗：${errText}（クリックで再試行）`)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSyncAccount(acc.id);
+                      }}
+                    >
+                      <AlertCircle size={12} />
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="btn-icon"
@@ -254,6 +436,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         className={`sidebar-item ${isNavActive(fTarget) ? 'active' : ''} ${dropTargetKey === dropKey ? 'drop-over' : ''}`}
                         style={{ padding: '4px 8px', fontSize: 12 }}
                         onClick={() => onSelectNav(fTarget)}
+                        onContextMenu={(e) => openFolderMenu(acc, f, e)}
                         onDragOver={(e) => handleDragOver(dropKey, e)}
                         onDragLeave={() => dropTargetKey === dropKey && setDropTargetKey(null)}
                         onDrop={(e) => handleDrop({ kind: 'folder', folderId: f.id, role: f.role }, e)}
@@ -266,6 +449,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       </button>
                     );
                   })}
+                  <button
+                    type="button"
+                    className="sidebar-item"
+                    style={{ padding: '3px 8px', fontSize: 11.2, color: 'var(--ink-3)' }}
+                    onClick={() => {
+                      setFolderNameInput('');
+                      setFolderDialog({ mode: 'create', accountId: acc.id, accountName: acc.displayName });
+                    }}
+                  >
+                    <span className="sidebar-item-left" style={{ gap: 6 }}>
+                      <FolderPlus size={11} />
+                      <span>{tr('新建文件夹', 'New Folder', '新規フォルダ')}</span>
+                    </span>
+                  </button>
                 </div>
               )}
             </div>
@@ -295,12 +492,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div className="sidebar-footer">
         <button
           type="button"
-          style={{ border: 'none', background: 'transparent', fontSize: 11, color: 'var(--ink-2)', display: 'flex', alignItems: 'center', gap: 4, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+          style={{ border: 'none', background: 'transparent', fontSize: 11, color: 'var(--ink-2)', display: 'flex', alignItems: 'center', gap: 5, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
           onClick={onSyncAll}
-          disabled={syncing}
+          disabled={anyAccountSyncing}
+          title={t('点击立即同步全部邮箱')}
         >
-          <span>{syncFooterText}</span>
+          <span
+            style={{
+              width: 6,
+              height: 6,
+              borderRadius: '50%',
+              background: anyAccountSyncing ? 'var(--accent)' : '#22c55e',
+              flexShrink: 0,
+            }}
+          />
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{syncFooterText}</span>
         </button>
+
         {hasDemo ? (
           <button
             type="button"
@@ -309,16 +517,62 @@ export const Sidebar: React.FC<SidebarProps> = ({
           >
             {t('退出演示')}
           </button>
-        ) : (
+        ) : accounts.length === 0 ? (
           <button
             type="button"
-            style={{ border: 'none', background: 'transparent', fontSize: 11, color: 'var(--ink-3)', flexShrink: 0 }}
+            style={{ border: 'none', background: 'transparent', fontSize: 11, color: 'var(--accent)', fontWeight: 600, flexShrink: 0 }}
             onClick={onLoadDemo}
           >
-            {t('加载演示')}
+            {t('载入演示')}
           </button>
-        )}
+        ) : null}
       </div>
+
+      {ctxMenu && <ContextMenu x={ctxMenu.x} y={ctxMenu.y} items={ctxMenu.items} onClose={() => setCtxMenu(null)} />}
+
+      {/* Native-Style Folder Create / Rename Dialog */}
+      {folderDialog && (
+        <div className="modal-backdrop" onClick={() => !folderBusy && setFolderDialog(null)}>
+          <div className="modal-window" style={{ width: 'min(380px, 92vw)' }} onClick={(e) => e.stopPropagation()}>
+            <div className="reader-toolbar" style={{ background: 'var(--bg-chrome)', height: 42 }}>
+              <strong style={{ fontSize: 13.5 }}>
+                {folderDialog.mode === 'create'
+                  ? tr(`新建文件夹 · ${folderDialog.accountName}`, `New Folder · ${folderDialog.accountName}`, `新規フォルダ · ${folderDialog.accountName}`)
+                  : tr('重命名文件夹', 'Rename Folder', 'フォルダ名を変更')}
+              </strong>
+              <button type="button" className="btn-icon" onClick={() => setFolderDialog(null)} disabled={folderBusy}>
+                <X size={15} />
+              </button>
+            </div>
+            <div style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <input
+                autoFocus
+                className="input-field"
+                placeholder={tr('输入文件夹名称（支持中文）', 'Enter folder name', 'フォルダ名を入力')}
+                value={folderNameInput}
+                onChange={(e) => setFolderNameInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void submitFolderDialog();
+                  if (e.key === 'Escape') setFolderDialog(null);
+                }}
+              />
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                <button type="button" className="btn" onClick={() => setFolderDialog(null)} disabled={folderBusy}>
+                  {t('取消')}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={!folderNameInput.trim() || folderBusy}
+                  onClick={() => void submitFolderDialog()}
+                >
+                  {folderBusy ? tr('保存中…', 'Saving…', '保存中…') : t('保存')}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </aside>
   );
 };

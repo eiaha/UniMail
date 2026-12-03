@@ -6,6 +6,7 @@ import {
   CorrespondenceResult,
   DetectedProvider,
   MailAccount,
+  MailFolder,
   MailMessage,
   MailRule,
   MailTemplate,
@@ -59,6 +60,26 @@ export const api = {
   batchAction: (messageIds: string[], action: 'read' | 'unread' | 'star' | 'archive' | 'delete') =>
     invoke<number>('BatchAction', messageIds, action),
   quitApplication: () => invoke<void>('QuitApplication'),
+
+  // Native Frameless Window Controls & System Shell
+  windowMinimise: () => invoke<void>('WindowMinimise'),
+  windowToggleMaximise: () => invoke<boolean>('WindowToggleMaximise'),
+  windowIsMaximised: () => invoke<boolean>('WindowIsMaximised'),
+  windowClose: () => invoke<void>('WindowClose'),
+  openExternalURL: (url: string) => invoke<void>('OpenExternalURL', url),
+  getAutoStart: () => invoke<boolean>('GetAutoStart'),
+  setAutoStart: (enabled: boolean) => invoke<void>('SetAutoStart', enabled),
+
+  // Folder & Bulk List Operations
+  createFolder: (accountId: string, name: string) => invoke<MailFolder>('CreateFolder', accountId, name),
+  renameFolder: (accountId: string, folderId: string, newName: string) =>
+    invoke<void>('RenameFolder', accountId, folderId, newName),
+  deleteFolder: (accountId: string, folderId: string) => invoke<void>('DeleteFolder', accountId, folderId),
+  emptyTrash: (accountId: string) => invoke<number>('EmptyTrash', accountId),
+  markAllRead: (view: string, accountId: string, folderId: string) =>
+    invoke<number>('MarkAllRead', view, accountId, folderId),
+  loadOlderMessages: (accountId: string, folderId: string) =>
+    invoke<number>('LoadOlderMessages', accountId, folderId),
 
   syncAllAccounts: () => invoke<number>('SyncAllAccounts'),
   syncAccount: (accountId: string) => invoke<number>('SyncAccount', accountId),

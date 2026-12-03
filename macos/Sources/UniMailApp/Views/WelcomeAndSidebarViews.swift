@@ -6,15 +6,29 @@ import UniMailCore
 struct WelcomeOnboardingView: View {
     @Bindable var viewModel: MailViewModel
 
-    private let highlights: [(icon: String, title: String, detail: String)] = [
-        ("sparkles.rectangle.stack", "14+ 国内外邮箱一键适配", "内置 QQ、163/126、阿里/腾讯/飞书企业邮、iCloud、Outlook / Gmail OAuth 2.0 一键登录"),
-        ("checkmark.shield", "专治国内邮箱协议兼容坑", "内置网易 RFC 2971 IMAP ID、Modified UTF-7 中文文件夹与 GB18030/GBK 防乱码"),
-        ("tray.2", "统一收件箱 + 色彩身份区分", "所有邮箱聚合扫读，回复自动匹配原收件账号，不再来回切换多个客户端"),
-        ("lock.laptopcomputer", "AES-256 加密库 + iCloud 云盘同步", "免钥匙串弹窗干扰，支持自定义保存目录迁移、iCloud 备份与原生 MCP AI Agent 接入")
-    ]
+    private var highlights: [(icon: String, title: String, detail: String)] {
+        [
+            ("sparkles.rectangle.stack", L("14+ 国内外邮箱一键适配"), L("内置 QQ、163/126、阿里/腾讯/飞书企业邮、iCloud、Outlook / Gmail OAuth 2.0 一键登录")),
+            ("checkmark.shield", L("专治国内邮箱协议兼容坑"), L("内置网易 RFC 2971 IMAP ID、Modified UTF-7 中文文件夹与 GB18030/GBK 防乱码")),
+            ("tray.2", L("统一收件箱 + 色彩身份区分"), L("所有邮箱聚合扫读，回复自动匹配原收件账号，不再来回切换多个客户端")),
+            ("lock.laptopcomputer", L("AES-256 加密库 + iCloud 云盘同步"), L("免钥匙串弹窗干扰，支持自定义保存目录迁移、iCloud 备份与原生 MCP AI Agent 接入"))
+        ]
+    }
+
+    private var providerPills: [String] {
+        switch L10n.shared.resolved {
+        case .zhHans:
+            return ["QQ", "163", "126", "腾讯企邮", "阿里企邮", "飞书", "iCloud", "Gmail", "Outlook", "自定义 IMAP"]
+        case .en:
+            return ["Gmail", "Outlook", "iCloud", "Fastmail", "Zoho", "QQ", "163", "126", "Enterprise", "Custom IMAP"]
+        case .ja:
+            return ["Gmail", "Outlook", "iCloud", "Fastmail", "Zoho", "QQ", "163", "126", "法人メール", "カスタム IMAP"]
+        }
+    }
 
     var body: some View {
-        ZStack {
+        let _ = L10n.shared.resolved
+        ZStack(alignment: .topTrailing) {
             RadialGradient(
                 colors: [
                     Color.accentColor.opacity(0.08),
@@ -37,7 +51,7 @@ struct WelcomeOnboardingView: View {
                             .font(.system(size: 32, weight: .bold, design: .rounded))
                             .tracking(-0.6)
 
-                        Text("轻量、原生、高兼容的 macOS 多邮箱统一客户端")
+                        Text(L("轻量、原生、高兼容的 macOS 多邮箱统一客户端"))
                             .font(.system(size: 15))
                             .foregroundStyle(.secondary)
                     }
@@ -47,7 +61,7 @@ struct WelcomeOnboardingView: View {
                     columns: [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)],
                     spacing: 14
                 ) {
-                    ForEach(highlights, id: \.title) { item in
+                    ForEach(highlights, id: \.icon) { item in
                         HStack(alignment: .top, spacing: 12) {
                             Image(systemName: item.icon)
                                 .font(.system(size: 17, weight: .medium))
@@ -78,7 +92,7 @@ struct WelcomeOnboardingView: View {
                 .padding(.horizontal, 36)
 
                 HStack(spacing: 8) {
-                    ForEach(["QQ", "163", "126", "腾讯企邮", "阿里企邮", "飞书", "iCloud", "Gmail", "Outlook", "自定义 IMAP"], id: \.self) { label in
+                    ForEach(providerPills, id: \.self) { label in
                         Text(label)
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(.secondary)
@@ -94,7 +108,7 @@ struct WelcomeOnboardingView: View {
                     } label: {
                         HStack(spacing: 7) {
                             Image(systemName: "plus.circle.fill")
-                            Text("添加我的第一个邮箱")
+                            Text(L("添加我的第一个邮箱"))
                                 .fontWeight(.semibold)
                         }
                         .padding(.horizontal, 18)
@@ -109,7 +123,7 @@ struct WelcomeOnboardingView: View {
                         HStack(spacing: 7) {
                             Image(systemName: "sparkles")
                                 .foregroundStyle(.orange)
-                            Text("加载 4 账号演示体验")
+                            Text(L("加载 4 账号演示体验"))
                                 .fontWeight(.medium)
                         }
                         .padding(.horizontal, 14)
@@ -122,6 +136,42 @@ struct WelcomeOnboardingView: View {
                 Spacer(minLength: 20)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            // Top-right compact language picker pill for immediate onboarding accessibility
+            Menu {
+                ForEach(AppLanguage.allCases) { lang in
+                    Button {
+                        L10n.shared.preference = lang
+                    } label: {
+                        if L10n.shared.preference == lang {
+                            Label(lang.displayName, systemImage: "checkmark")
+                        } else {
+                            Text(lang.displayName)
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "globe")
+                        .font(.system(size: 11.5, weight: .medium))
+                    Text(L10n.shared.preference == .system ? L10n.shared.resolved.shortLabel : L10n.shared.preference.shortCode)
+                        .font(.system(size: 11.5, weight: .medium))
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(UniTheme.elevatedSurface.opacity(0.92), in: Capsule())
+                .overlay(Capsule().strokeBorder(UniTheme.hairline, lineWidth: 1))
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .padding(.top, 18)
+            .padding(.trailing, 22)
+            .help(L("切换界面语言", en: "Switch Language", ja: "言語を切り替え"))
         }
     }
 }
@@ -150,14 +200,14 @@ struct SidebarView: View {
                 VStack(alignment: .leading, spacing: 18) {
                     // Section 1: Unified Smart Mailboxes
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("统一收件")
+                        Text(L("统一收件"))
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(.tertiary)
                             .padding(.horizontal, 10)
                             .padding(.bottom, 4)
 
                         SidebarNavRow(
-                            title: "统一收件箱",
+                            title: L("统一收件箱"),
                             icon: "tray.2",
                             selectedIcon: "tray.2.fill",
                             tint: .accentColor,
@@ -168,7 +218,7 @@ struct SidebarView: View {
                             select(.unifiedInbox)
                         }
                         .contextMenu {
-                            Button("将当前收件箱全部标为已读") {
+                            Button(L("将当前收件箱全部标为已读")) {
                                 Task {
                                     viewModel.selection = .unifiedInbox
                                     viewModel.accountFilterId = nil
@@ -178,13 +228,13 @@ struct SidebarView: View {
                                     await viewModel.markAllVisibleUnreadAsRead()
                                 }
                             }
-                            Button("同步全部邮箱") {
+                            Button(L("同步全部邮箱")) {
                                 Task { await viewModel.syncAllAccounts() }
                             }
                         }
 
                         SidebarNavRow(
-                            title: "未读邮件",
+                            title: L("未读邮件"),
                             icon: "envelope.badge",
                             selectedIcon: "envelope.badge.fill",
                             tint: .accentColor,
@@ -195,7 +245,7 @@ struct SidebarView: View {
                             select(.unread)
                         }
                         .contextMenu {
-                            Button("全部标为已读") {
+                            Button(L("全部标为已读")) {
                                 Task {
                                     viewModel.selection = .unread
                                     viewModel.isSelectionMode = false
@@ -207,7 +257,7 @@ struct SidebarView: View {
                         }
 
                         SidebarNavRow(
-                            title: "星标邮件",
+                            title: L("星标邮件"),
                             icon: "star",
                             selectedIcon: "star.fill",
                             tint: .orange,
@@ -223,7 +273,7 @@ struct SidebarView: View {
                         }
 
                         SidebarNavRow(
-                            title: "待办提醒",
+                            title: L("待办提醒"),
                             icon: "bell.badge",
                             selectedIcon: "bell.badge.fill",
                             tint: .orange,
@@ -235,7 +285,7 @@ struct SidebarView: View {
                         }
 
                         SidebarNavRow(
-                            title: "已发送",
+                            title: L("已发送"),
                             icon: "paperplane",
                             selectedIcon: "paperplane.fill",
                             tint: .secondary,
@@ -247,7 +297,7 @@ struct SidebarView: View {
                         }
 
                         SidebarNavRow(
-                            title: "草稿箱",
+                            title: L("草稿箱"),
                             icon: "doc.text",
                             selectedIcon: "doc.text.fill",
                             tint: .secondary,
@@ -259,7 +309,7 @@ struct SidebarView: View {
                         }
 
                         SidebarNavRow(
-                            title: "归档",
+                            title: L("归档"),
                             icon: "archivebox",
                             selectedIcon: "archivebox.fill",
                             tint: .secondary,
@@ -275,7 +325,7 @@ struct SidebarView: View {
                         }
 
                         SidebarNavRow(
-                            title: "废纸篓",
+                            title: L("废纸篓"),
                             icon: "trash",
                             selectedIcon: "trash.fill",
                             tint: .secondary,
@@ -290,7 +340,7 @@ struct SidebarView: View {
                             select(.unifiedTrash)
                         }
                         .contextMenu {
-                            Button("清空全部废纸篓…", role: .destructive) {
+                            Button(L("清空全部废纸篓…"), role: .destructive) {
                                 emptyTargetFolder = nil
                                 showingEmptyTrashAlert = true
                             }
@@ -300,7 +350,7 @@ struct SidebarView: View {
                     // Section 1.5: Saved Smart Searches (shown only when user has saved filters)
                     if !viewModel.savedSearches.isEmpty {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("智能筛选")
+                            Text(L("智能筛选"))
                                 .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(.tertiary)
                                 .padding(.horizontal, 10)
@@ -319,15 +369,15 @@ struct SidebarView: View {
                                     viewModel.applySavedSearch(saved)
                                 }
                                 .contextMenu {
-                                    Button("应用此智能筛选") {
+                                    Button(L("应用此智能筛选")) {
                                         viewModel.applySavedSearch(saved)
                                     }
                                     Divider()
-                                    Button("删除智能筛选", role: .destructive) {
+                                    Button(L("删除智能筛选"), role: .destructive) {
                                         Task { await viewModel.deleteSavedSearch(saved) }
                                     }
                                 }
-                                .help("筛选条件：\(saved.query)")
+                                .help(L("筛选条件：\(saved.query)", en: "Filter: \(saved.query)", ja: "フィルタ：\(saved.query)"))
                             }
                         }
                     }
@@ -335,7 +385,7 @@ struct SidebarView: View {
                     // Section 2: Connected Mail Accounts (Custom chevron — zero overlap!)
                     VStack(alignment: .leading, spacing: 3) {
                         HStack {
-                            Text("邮箱账号 (\(viewModel.accounts.count))")
+                            Text(L("邮箱账号 (\(viewModel.accounts.count))", en: "Accounts (\(viewModel.accounts.count))", ja: "アカウント (\(viewModel.accounts.count))"))
                                 .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(.tertiary)
                             Spacer()
@@ -349,7 +399,7 @@ struct SidebarView: View {
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .help("添加邮箱账号 (⌘⇧A)")
+                            .help(L("添加邮箱账号 (⌘⇧A)"))
                         }
                         .padding(.horizontal, 10)
                         .padding(.bottom, 3)
@@ -401,14 +451,14 @@ struct SidebarView: View {
 
                     // Section 3: Workspace Tools (All open directly inside the right pane!)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("效率工具")
+                        Text(L("效率工具"))
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(.tertiary)
                             .padding(.horizontal, 10)
                             .padding(.bottom, 3)
 
                         SidebarNavRow(
-                            title: "附件中心",
+                            title: L("附件中心"),
                             icon: "paperclip",
                             selectedIcon: "paperclip.circle.fill",
                             tint: .teal,
@@ -420,7 +470,7 @@ struct SidebarView: View {
                         }
 
                         SidebarNavRow(
-                            title: "自动规则",
+                            title: L("自动规则"),
                             icon: "line.3.horizontal.decrease.circle",
                             selectedIcon: "line.3.horizontal.decrease.circle.fill",
                             tint: .indigo,
@@ -432,7 +482,7 @@ struct SidebarView: View {
                         }
 
                         SidebarNavRow(
-                            title: "通讯录",
+                            title: L("通讯录"),
                             icon: "person.2",
                             selectedIcon: "person.2.fill",
                             tint: .green,
@@ -445,7 +495,7 @@ struct SidebarView: View {
 
                         if !viewModel.scheduledSends.isEmpty {
                             SidebarNavRow(
-                                title: "定时发送",
+                                title: L("定时发送"),
                                 icon: "clock",
                                 selectedIcon: "clock.fill",
                                 tint: .blue,
@@ -458,7 +508,7 @@ struct SidebarView: View {
                         }
 
                         SidebarNavRow(
-                            title: "发送模板",
+                            title: L("发送模板"),
                             icon: "doc.text",
                             selectedIcon: "doc.text.fill",
                             tint: .orange,
@@ -470,7 +520,7 @@ struct SidebarView: View {
                         }
 
                         SidebarNavRow(
-                            title: "主题外观",
+                            title: L("主题外观"),
                             icon: "paintpalette",
                             selectedIcon: "paintpalette.fill",
                             tint: .pink,
@@ -482,7 +532,7 @@ struct SidebarView: View {
                         }
 
                         SidebarNavRow(
-                            title: "存储与 iCloud",
+                            title: L("存储与 iCloud"),
                             icon: "icloud",
                             selectedIcon: "icloud.fill",
                             tint: .blue,
@@ -494,7 +544,7 @@ struct SidebarView: View {
                         }
 
                         SidebarNavRow(
-                            title: "MCP · AI Agent",
+                            title: L("MCP · AI Agent"),
                             icon: "cpu",
                             selectedIcon: "cpu.fill",
                             tint: .purple,
@@ -507,7 +557,7 @@ struct SidebarView: View {
 
                         if MailViewModel.commercialLicensingEnabled {
                             SidebarNavRow(
-                                title: viewModel.isProUnlocked ? "Pro 授权" : "升级 Pro",
+                                title: viewModel.isProUnlocked ? L("Pro 授权") : L("升级 Pro"),
                                 icon: viewModel.isProUnlocked ? "checkmark.seal" : "crown",
                                 selectedIcon: viewModel.isProUnlocked ? "checkmark.seal.fill" : "crown.fill",
                                 tint: viewModel.isProUnlocked ? .green : .orange,
@@ -520,7 +570,7 @@ struct SidebarView: View {
                         }
 
                         SidebarNavRow(
-                            title: "使用帮助",
+                            title: L("使用帮助"),
                             icon: "questionmark.circle",
                             selectedIcon: "questionmark.circle.fill",
                             tint: .secondary,
@@ -542,12 +592,12 @@ struct SidebarView: View {
             // Minimal Live Auto-Sync Status Footer (Clickable to change interval!)
             HStack(spacing: 7) {
                 Menu {
-                    Section("实时推送与收信频率") {
+                    Section(L("实时推送与收信频率")) {
                         Button {
                             viewModel.enableIMAPIdlePush.toggle()
                         } label: {
                             Label(
-                                viewModel.enableIMAPIdlePush ? "IMAP IDLE 实时秒推（开）" : "IMAP IDLE 实时秒推（关）",
+                                viewModel.enableIMAPIdlePush ? L("IMAP IDLE 实时秒推（开）") : L("IMAP IDLE 实时秒推（关）"),
                                 systemImage: viewModel.enableIMAPIdlePush ? "checkmark" : "bolt.slash"
                             )
                         }
@@ -557,15 +607,15 @@ struct SidebarView: View {
                                 viewModel.autoSyncInterval = interval
                             } label: {
                                 if viewModel.autoSyncInterval == interval {
-                                    Label(interval.displayName, systemImage: "checkmark")
+                                    Label(interval.localizedDisplayName, systemImage: "checkmark")
                                 } else {
-                                    Text(interval.displayName)
+                                    Text(interval.localizedDisplayName)
                                 }
                             }
                         }
                     }
                     Divider()
-                    Button("立即同步全部邮箱 (⌘R)") {
+                    Button(L("立即同步全部邮箱 (⌘R)")) {
                         Task { await viewModel.syncAllAccounts() }
                     }
                 } label: {
@@ -573,7 +623,7 @@ struct SidebarView: View {
                         if viewModel.isAnySyncing {
                             ProgressView()
                                 .controlSize(.mini)
-                            Text("正在收信…")
+                            Text(L("正在收信…"))
                                 .font(.system(size: 11))
                                 .foregroundStyle(.secondary)
                         } else {
@@ -582,8 +632,8 @@ struct SidebarView: View {
                                 .frame(width: 6, height: 6)
                             Text(
                                 !viewModel.idleConnectedAccountIds.isEmpty
-                                    ? "IDLE 实时推送 · \(MailDateFormatter.relativeSyncTime(latestSyncDate))"
-                                    : "\(MailDateFormatter.relativeSyncTime(latestSyncDate)) · \(viewModel.autoSyncInterval.shortLabel)"
+                                    ? L("IDLE 实时推送 · \(MailDateFormatter.relativeSyncTime(latestSyncDate))", en: "IDLE Push · \(MailDateFormatter.relativeSyncTime(latestSyncDate))", ja: "IDLE 受信中 · \(MailDateFormatter.relativeSyncTime(latestSyncDate))")
+                                    : "\(MailDateFormatter.relativeSyncTime(latestSyncDate)) · \(viewModel.autoSyncInterval.localizedShortLabel)"
                             )
                                 .font(.system(size: 10.5))
                                 .foregroundStyle(.secondary)
@@ -593,7 +643,7 @@ struct SidebarView: View {
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize(horizontal: false, vertical: true)
-                .help("点击调整自动收信频率或立即同步")
+                .help(L("点击调整自动收信频率或立即同步"))
 
                 Spacer(minLength: 4)
 
@@ -601,12 +651,12 @@ struct SidebarView: View {
                     Button {
                         Task { await viewModel.clearDemoWorkspace() }
                     } label: {
-                        Text("退出演示")
+                        Text(L("退出演示"))
                             .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(.orange)
                     }
                     .buttonStyle(.plain)
-                    .help("清除全部演示账号与邮件")
+                    .help(L("清除全部演示账号与邮件"))
                 }
             }
             .padding(.horizontal, 12)
@@ -628,58 +678,60 @@ struct SidebarView: View {
             }
         )
         .alert(
-            emptyTargetFolder == nil ? "确定清空全部废纸篓吗？" : "确定清空「\(emptyTargetFolder!.displayName)」吗？",
+            emptyTargetFolder == nil
+                ? L("确定清空全部废纸篓吗？")
+                : L("确定清空「\(emptyTargetFolder!.displayName)」吗？", en: "Empty \"\(emptyTargetFolder!.displayName)\"?", ja: "「\(emptyTargetFolder!.displayName)」を空にしますか？"),
             isPresented: $showingEmptyTrashAlert
         ) {
-            Button("永久清空", role: .destructive) {
+            Button(L("永久清空"), role: .destructive) {
                 let target = emptyTargetFolder
                 emptyTargetFolder = nil
                 Task { await viewModel.emptyTrash(folder: target) }
             }
-            Button("取消", role: .cancel) {
+            Button(L("取消"), role: .cancel) {
                 emptyTargetFolder = nil
             }
         } message: {
-            Text("清空后将同时从本地和邮箱服务器永久删除这些邮件，无法撤销。")
+            Text(L("清空后将同时从本地和邮箱服务器永久删除这些邮件，无法撤销。"))
         }
-        .alert("新建自定义文件夹", isPresented: Binding(
+        .alert(L("新建自定义文件夹"), isPresented: Binding(
             get: { newFolderTargetAccount != nil },
             set: { if !$0 { newFolderTargetAccount = nil } }
         )) {
-            TextField("文件夹名称（例如：重要合同）", text: $newFolderNameInput)
-            Button("创建") {
+            TextField(L("文件夹名称（例如：重要合同）"), text: $newFolderNameInput)
+            Button(L("创建")) {
                 if let acc = newFolderTargetAccount {
                     let name = newFolderNameInput
                     newFolderTargetAccount = nil
                     Task { await viewModel.createCustomFolder(name: name, forAccount: acc) }
                 }
             }
-            Button("取消", role: .cancel) {
+            Button(L("取消"), role: .cancel) {
                 newFolderTargetAccount = nil
             }
         } message: {
             if let acc = newFolderTargetAccount {
-                Text("将在「\(acc.displayName)」邮箱服务器中创建新文件夹。")
+                Text(L("将在「\(acc.displayName)」邮箱服务器中创建新文件夹。", en: "A new folder will be created on \"\(acc.displayName)\".", ja: "「\(acc.displayName)」のサーバーに新規フォルダを作成します。"))
             }
         }
-        .alert("重命名自定义文件夹", isPresented: Binding(
+        .alert(L("重命名自定义文件夹"), isPresented: Binding(
             get: { renameFolderTarget != nil },
             set: { if !$0 { renameFolderTarget = nil } }
         )) {
-            TextField("新文件夹名称", text: $renameFolderNameInput)
-            Button("确定重命名") {
+            TextField(L("新文件夹名称"), text: $renameFolderNameInput)
+            Button(L("确定重命名")) {
                 if let target = renameFolderTarget {
                     let newName = renameFolderNameInput
                     renameFolderTarget = nil
                     Task { await viewModel.renameCustomFolder(target.folder, to: newName, account: target.account) }
                 }
             }
-            Button("取消", role: .cancel) {
+            Button(L("取消"), role: .cancel) {
                 renameFolderTarget = nil
             }
         } message: {
             if let target = renameFolderTarget {
-                Text("将「\(target.folder.displayName)」同步重命名至邮箱服务器，文件夹内所有邮件与备注均会保留。")
+                Text(L("将「\(target.folder.displayName)」同步重命名至邮箱服务器，文件夹内所有邮件与备注均会保留。", en: "Rename \"\(target.folder.displayName)\" on the server while keeping all messages and notes.", ja: "「\(target.folder.displayName)」をサーバー上で名前変更します。メールとメモはすべて保持されます。"))
             }
         }
     }
@@ -824,7 +876,7 @@ private struct CustomAccountSidebarItem: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(isExpanded ? "收起文件夹" : "展开文件夹")
+                .help(isExpanded ? L("收起文件夹") : L("展开文件夹"))
 
                 // Account Identity Area
                 HStack(spacing: 8) {
@@ -841,7 +893,7 @@ private struct CustomAccountSidebarItem: View {
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
                             if account.isDemo {
-                                Text("演示")
+                                Text(L("演示"))
                                     .font(.system(size: 9, weight: .medium))
                                     .foregroundStyle(.orange)
                             }
@@ -866,13 +918,13 @@ private struct CustomAccountSidebarItem: View {
                                 .foregroundStyle(.orange)
                         }
                         .buttonStyle(.plain)
-                        .help("点击查看同步错误并重试")
+                        .help(L("点击查看同步错误并重试"))
                         .popover(isPresented: $showingErrorPopover, arrowEdge: .trailing) {
                             VStack(alignment: .leading, spacing: 10) {
                                 HStack(spacing: 6) {
                                     Image(systemName: "exclamationmark.triangle.fill")
                                         .foregroundStyle(.orange)
-                                    Text("「\(account.displayName)」同步异常")
+                                    Text(L("「\(account.displayName)」同步异常", en: "\"\(account.displayName)\" Sync Error", ja: "「\(account.displayName)」同期エラー"))
                                         .font(.system(size: 12.5, weight: .semibold))
                                 }
                                 Text(err)
@@ -881,14 +933,14 @@ private struct CustomAccountSidebarItem: View {
                                     .fixedSize(horizontal: false, vertical: true)
                                     .frame(maxWidth: 280, alignment: .leading)
                                 HStack(spacing: 8) {
-                                    Button("编辑 / 重新授权") {
+                                    Button(L("编辑 / 重新授权")) {
                                         showingErrorPopover = false
                                         onEdit()
                                     }
                                     .buttonStyle(.bordered)
                                     .controlSize(.small)
                                     Spacer()
-                                    Button("立即重试") {
+                                    Button(L("立即重试")) {
                                         showingErrorPopover = false
                                         onSync()
                                     }
@@ -916,13 +968,13 @@ private struct CustomAccountSidebarItem: View {
             )
             .onHover { hovering in isHovered = hovering }
             .contextMenu {
-                Button("立即同步此邮箱", action: onSync)
-                Button("将该邮箱全部标为已读", action: onMarkAllRead)
-                Button("新建文件夹…", action: onCreateFolder)
+                Button(L("立即同步此邮箱"), action: onSync)
+                Button(L("将该邮箱全部标为已读"), action: onMarkAllRead)
+                Button(L("新建文件夹…"), action: onCreateFolder)
                 Divider()
-                Button("编辑服务器与颜色设置…", action: onEdit)
+                Button(L("编辑服务器与颜色设置…"), action: onEdit)
                 Divider()
-                Button("移除账号", role: .destructive, action: onDelete)
+                Button(L("移除账号"), role: .destructive, action: onDelete)
             }
 
             // Cleanly Indented Child Folders
@@ -1008,13 +1060,13 @@ private struct SidebarFolderRow: View {
         }
         .contextMenu {
             if let onEmpty {
-                Button("清空「\(folder.displayName)」…", role: .destructive, action: onEmpty)
+                Button(L("清空「\(folder.displayName)」…", en: "Empty \"\(folder.displayName)\"…", ja: "「\(folder.displayName)」を空にする…"), role: .destructive, action: onEmpty)
             }
             if let onRename {
-                Button("重命名文件夹…", action: onRename)
+                Button(L("重命名文件夹…"), action: onRename)
             }
             if let onDelete {
-                Button("删除自定义文件夹", role: .destructive, action: onDelete)
+                Button(L("删除自定义文件夹"), role: .destructive, action: onDelete)
             }
         }
     }

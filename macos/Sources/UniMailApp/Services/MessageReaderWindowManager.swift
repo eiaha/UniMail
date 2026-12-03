@@ -34,7 +34,7 @@ final class MessageReaderWindowManager: NSObject, NSWindowDelegate {
             viewModel: viewModel,
             onUpdateTitle: { [weak window] newTitle in
                 let trimmed = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-                window?.title = trimmed.isEmpty ? "（无主题）" : trimmed
+                window?.title = trimmed.isEmpty ? L("（无主题）") : trimmed
             },
             onCloseWindow: { [weak self] in
                 self?.close(windowKey: windowKey)
@@ -46,7 +46,7 @@ final class MessageReaderWindowManager: NSObject, NSWindowDelegate {
         hostingController.sizingOptions = []
 
         let trimmedSubject = message.subject.trimmingCharacters(in: .whitespacesAndNewlines)
-        window.title = trimmedSubject.isEmpty ? "（无主题）" : trimmedSubject
+        window.title = trimmedSubject.isEmpty ? L("（无主题）") : trimmedSubject
         window.minSize = NSSize(width: 740, height: 560)
         window.contentViewController = hostingController
         window.setContentSize(targetSize)

@@ -28,18 +28,23 @@ struct AttachmentCenterView: View {
     }
 
     var body: some View {
+        let _ = L10n.shared.resolved
         VStack(spacing: 0) {
             WorkspacePageHeader(
-                title: "附件中心",
-                subtitle: "统一检索跨邮箱所有已缓存附件 · 当前共 \(items.count) 个文件（\(totalCachedSizeText)）",
+                title: L("附件中心"),
+                subtitle: L(
+                    "统一检索跨邮箱所有已缓存附件 · 当前共 \(items.count) 个文件（\(totalCachedSizeText)）",
+                    en: "Search cached attachments across all accounts · \(items.count) files (\(totalCachedSizeText))",
+                    ja: "全アカウントのキャッシュ済み添付ファイルを一括検索 · 現在 \(items.count) 件（\(totalCachedSizeText)）"
+                ),
                 icon: "paperclip",
                 iconTint: accentColor,
                 vibe: viewModel.visualVibe
             ) {
                 HStack(spacing: 10) {
                     if viewModel.accounts.count > 1 {
-                        Picker("邮箱", selection: $selectedAccountId) {
-                            Text("全部邮箱").tag(UUID?.none)
+                        Picker(L("邮箱"), selection: $selectedAccountId) {
+                            Text(L("全部邮箱")).tag(UUID?.none)
                             ForEach(viewModel.accounts) { acc in
                                 Text(acc.displayName).tag(UUID?.some(acc.id))
                             }
@@ -51,14 +56,14 @@ struct AttachmentCenterView: View {
                     Button {
                         reload()
                     } label: {
-                        Label("刷新", systemImage: "arrow.clockwise")
+                        Label(L("刷新"), systemImage: "arrow.clockwise")
                             .font(.system(size: 12, weight: .medium))
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
 
                     if let dismissAction {
-                        Button("关闭", action: dismissAction)
+                        Button(L("关闭"), action: dismissAction)
                             .keyboardShortcut(.cancelAction)
                     }
                 }
@@ -74,7 +79,7 @@ struct AttachmentCenterView: View {
                             Image(systemName: "magnifyingglass")
                                 .font(.system(size: 13))
                                 .foregroundStyle(.tertiary)
-                            TextField("搜索文件名、邮件主题或发件人…", text: $searchText)
+                            TextField(L("搜索文件名、邮件主题或发件人…"), text: $searchText)
                                 .textFieldStyle(.plain)
                                 .font(.system(size: 13))
                             if !searchText.isEmpty {
@@ -105,7 +110,7 @@ struct AttachmentCenterView: View {
                                     }
                                     reload()
                                 } label: {
-                                    Label(cat.rawValue, systemImage: cat.systemImage)
+                                    Label(cat.localizedName, systemImage: cat.systemImage)
                                         .font(.system(size: 12, weight: isSel ? .semibold : .medium))
                                         .foregroundStyle(isSel ? .white : .secondary)
                                         .padding(.horizontal, 12)
@@ -132,7 +137,7 @@ struct AttachmentCenterView: View {
                         VStack(spacing: 12) {
                             ProgressView()
                                 .controlSize(.regular)
-                            Text("正在检索本地缓存附件…")
+                            Text(L("正在检索本地缓存附件…"))
                                 .font(.system(size: 13))
                                 .foregroundStyle(.secondary)
                         }
@@ -142,8 +147,10 @@ struct AttachmentCenterView: View {
                         WorkspaceEmptyCard(
                             icon: "paperclip",
                             tint: accentColor,
-                            title: searchText.isEmpty ? "暂无符合条件的附件" : "没有找到匹配「\(searchText)」的附件",
-                            subtitle: "打开包含附件的邮件后，附件会自动缓存至本地并按文档、图片、压缩包智能归类在此处。"
+                            title: searchText.isEmpty
+                                ? L("暂无符合条件的附件")
+                                : L("没有找到匹配「\(searchText)」的附件", en: "No attachments matching \"\(searchText)\"", ja: "「\(searchText)」に一致する添付ファイルはありません"),
+                            subtitle: L("打开包含附件的邮件后，附件会自动缓存至本地并按文档、图片、压缩包智能归类在此处。")
                         )
                     } else {
                         LazyVStack(spacing: 8) {
@@ -202,7 +209,7 @@ struct AttachmentCenterView: View {
     private func openAttachment(_ item: AttachmentCatalogItem) {
         Task {
             guard let att = await viewModel.loadAttachmentBlob(id: item.id), let data = att.data else {
-                viewModel.showBanner("无法读取附件数据", isError: true)
+                viewModel.showBanner(L("无法读取附件数据"), isError: true)
                 return
             }
             let safeName = att.filename.replacingOccurrences(of: "/", with: "_")
@@ -213,7 +220,10 @@ struct AttachmentCenterView: View {
                 try data.write(to: dest, options: .atomic)
                 NSWorkspace.shared.open(dest)
             } catch {
-                viewModel.showBanner("打开附件失败：\(error.localizedDescription)", isError: true)
+                viewModel.showBanner(
+                    L("打开附件失败：\(error.localizedDescription)", en: "Failed to open attachment: \(error.localizedDescription)", ja: "添付ファイルを開けませんでした：\(error.localizedDescription)"),
+                    isError: true
+                )
             }
         }
     }
@@ -221,7 +231,7 @@ struct AttachmentCenterView: View {
     private func saveAttachment(_ item: AttachmentCatalogItem) {
         Task {
             guard let att = await viewModel.loadAttachmentBlob(id: item.id), let data = att.data else {
-                viewModel.showBanner("无法读取附件数据", isError: true)
+                viewModel.showBanner(L("无法读取附件数据"), isError: true)
                 return
             }
             let panel = NSSavePanel()
@@ -230,9 +240,15 @@ struct AttachmentCenterView: View {
             if panel.runModal() == .OK, let url = panel.url {
                 do {
                     try data.write(to: url)
-                    viewModel.showBanner("已保存附件「\(att.filename)」", isError: false)
+                    viewModel.showBanner(
+                        L("已保存附件「\(att.filename)」", en: "Saved attachment \"\(att.filename)\"", ja: "添付ファイル「\(att.filename)」を保存しました"),
+                        isError: false
+                    )
                 } catch {
-                    viewModel.showBanner("保存失败：\(error.localizedDescription)", isError: true)
+                    viewModel.showBanner(
+                        L("保存失败：\(error.localizedDescription)", en: "Save failed: \(error.localizedDescription)", ja: "保存に失敗しました：\(error.localizedDescription)"),
+                        isError: true
+                    )
                 }
             }
         }
@@ -258,6 +274,7 @@ private struct AttachmentCatalogRow: View {
     }
 
     var body: some View {
+        let _ = L10n.shared.resolved
         HStack(spacing: 14) {
             ZStack {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -305,10 +322,10 @@ private struct AttachmentCatalogRow: View {
             }
 
             HStack(spacing: 6) {
-                Button("打开", action: onOpen)
+                Button(L("打开"), action: onOpen)
                     .buttonStyle(.bordered)
                     .controlSize(.small)
-                Button("另存为", action: onSave)
+                Button(L("另存为"), action: onSave)
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                 Button {
@@ -321,7 +338,7 @@ private struct AttachmentCatalogRow: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
-                .help("跳转至原邮件")
+                .help(L("跳转至原邮件"))
             }
         }
         .padding(.horizontal, 15)
@@ -358,10 +375,11 @@ struct MailRulesManagerView: View {
     }
 
     var body: some View {
+        let _ = L10n.shared.resolved
         VStack(spacing: 0) {
             WorkspacePageHeader(
-                title: "邮件自动规则",
-                subtitle: "新邮件同步到达时按条件自动标记已读、加星标或归档至指定文件夹",
+                title: L("邮件自动规则"),
+                subtitle: L("新邮件同步到达时按条件自动标记已读、加星标或归档至指定文件夹"),
                 icon: "line.3.horizontal.decrease.circle.fill",
                 iconTint: .indigo,
                 vibe: viewModel.visualVibe
@@ -374,7 +392,7 @@ struct MailRulesManagerView: View {
                             isRunningNow = false
                         }
                     } label: {
-                        Label(isRunningNow ? "执行中…" : "立即对收件箱执行", systemImage: "play.fill")
+                        Label(isRunningNow ? L("执行中…") : L("立即对收件箱执行"), systemImage: "play.fill")
                             .font(.system(size: 12, weight: .medium))
                     }
                     .buttonStyle(.borderedProminent)
@@ -382,7 +400,7 @@ struct MailRulesManagerView: View {
                     .disabled(isRunningNow || viewModel.rules.filter(\.isEnabled).isEmpty)
 
                     if let dismissAction {
-                        Button("关闭", action: dismissAction)
+                        Button(L("关闭"), action: dismissAction)
                             .keyboardShortcut(.cancelAction)
                     }
                 }
@@ -398,29 +416,29 @@ struct MailRulesManagerView: View {
                             Image(systemName: "plus.circle.fill")
                                 .font(.system(size: 14))
                                 .foregroundStyle(.indigo)
-                            Text("新建自动规则")
+                            Text(L("新建自动规则"))
                                 .font(.system(size: 14, weight: .bold))
                             Spacer()
-                            Text("支持逗号分隔多个关键词")
+                            Text(L("支持逗号分隔多个关键词"))
                                 .font(.system(size: 11))
                                 .foregroundStyle(.tertiary)
                         }
 
                         HStack(spacing: 12) {
                             VStack(alignment: .leading, spacing: 5) {
-                                Text("规则名称")
+                                Text(L("规则名称"))
                                     .font(.system(size: 11.5, weight: .medium))
                                     .foregroundStyle(.secondary)
-                                TextField("例如：账单自动归档", text: $ruleName)
+                                TextField(L("例如：账单自动归档"), text: $ruleName)
                                     .textFieldStyle(.roundedBorder)
                             }
 
                             VStack(alignment: .leading, spacing: 5) {
-                                Text("适用邮箱")
+                                Text(L("适用邮箱"))
                                     .font(.system(size: 11.5, weight: .medium))
                                     .foregroundStyle(.secondary)
-                                Picker("适用邮箱", selection: $accountId) {
-                                    Text("全部邮箱").tag(UUID?.none)
+                                Picker(L("适用邮箱"), selection: $accountId) {
+                                    Text(L("全部邮箱")).tag(UUID?.none)
                                     ForEach(viewModel.accounts) { acc in
                                         Text(acc.displayName).tag(UUID?.some(acc.id))
                                     }
@@ -432,12 +450,12 @@ struct MailRulesManagerView: View {
 
                         HStack(spacing: 12) {
                             VStack(alignment: .leading, spacing: 5) {
-                                Text("匹配字段")
+                                Text(L("匹配字段"))
                                     .font(.system(size: 11.5, weight: .medium))
                                     .foregroundStyle(.secondary)
-                                Picker("匹配条件", selection: $matchField) {
+                                Picker(L("匹配字段"), selection: $matchField) {
                                     ForEach(MailRuleField.allCases) { f in
-                                        Text(f.displayName).tag(f)
+                                        Text(f.localizedName).tag(f)
                                     }
                                 }
                                 .labelsHidden()
@@ -445,22 +463,22 @@ struct MailRulesManagerView: View {
                             }
 
                             VStack(alignment: .leading, spacing: 5) {
-                                Text("包含关键词")
+                                Text(L("包含关键词"))
                                     .font(.system(size: 11.5, weight: .medium))
                                     .foregroundStyle(.secondary)
-                                TextField("如：发票, 账单, newsletter", text: $matchKeyword)
+                                TextField(L("如：发票, 账单, newsletter"), text: $matchKeyword)
                                     .textFieldStyle(.roundedBorder)
                             }
                         }
 
                         HStack(alignment: .bottom, spacing: 12) {
                             VStack(alignment: .leading, spacing: 5) {
-                                Text("触发动作")
+                                Text(L("触发动作"))
                                     .font(.system(size: 11.5, weight: .medium))
                                     .foregroundStyle(.secondary)
-                                Picker("执行动作", selection: $action) {
+                                Picker(L("触发动作"), selection: $action) {
                                     ForEach(MailRuleAction.allCases) { a in
-                                        Label(a.displayName, systemImage: a.systemImage).tag(a)
+                                        Label(a.localizedName, systemImage: a.systemImage).tag(a)
                                     }
                                 }
                                 .labelsHidden()
@@ -469,11 +487,11 @@ struct MailRulesManagerView: View {
 
                             if action == .moveToFolder {
                                 VStack(alignment: .leading, spacing: 5) {
-                                    Text("目标文件夹")
+                                    Text(L("目标文件夹"))
                                         .font(.system(size: 11.5, weight: .medium))
                                         .foregroundStyle(.secondary)
-                                    Picker("目标文件夹", selection: $targetFolderId) {
-                                        Text("请选择目标文件夹").tag(String?.none)
+                                    Picker(L("目标文件夹"), selection: $targetFolderId) {
+                                        Text(L("请选择目标文件夹")).tag(String?.none)
                                         ForEach(availableFolders) { folder in
                                             let accName = viewModel.account(for: folder.accountId)?.displayName ?? ""
                                             Text(accountId == nil ? "\(accName) / \(folder.displayName)" : folder.displayName)
@@ -489,7 +507,7 @@ struct MailRulesManagerView: View {
                             Button {
                                 addRule()
                             } label: {
-                                Label("添加规则", systemImage: "plus.circle.fill")
+                                Label(L("添加规则"), systemImage: "plus.circle.fill")
                                     .font(.system(size: 12.5, weight: .semibold))
                             }
                             .buttonStyle(.borderedProminent)
@@ -510,7 +528,7 @@ struct MailRulesManagerView: View {
                     // Existing Rules List
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
-                            Text("已配置的规则")
+                            Text(L("已配置的规则"))
                                 .font(.system(size: 13.5, weight: .bold))
                             Text("\(viewModel.rules.count)")
                                 .font(.system(size: 11, weight: .semibold).monospacedDigit())
@@ -525,8 +543,8 @@ struct MailRulesManagerView: View {
                             WorkspaceEmptyCard(
                                 icon: "sparkles",
                                 tint: .indigo,
-                                title: "尚未配置自动规则",
-                                subtitle: "可创建规则自动将推广邮件标为已读、给重要客户邮件加星标，或按关键词自动归档。"
+                                title: L("尚未配置自动规则"),
+                                subtitle: L("可创建规则自动将推广邮件标为已读、给重要客户邮件加星标，或按关键词自动归档。")
                             )
                         } else {
                             VStack(spacing: 8) {
@@ -555,7 +573,11 @@ struct MailRulesManagerView: View {
                                                 }
                                             }
                                             HStack(spacing: 6) {
-                                                Text("当「\(rule.matchField.displayName)」包含「\(rule.matchKeyword)」")
+                                                Text(L(
+                                                    "当「\(rule.matchField.localizedName)」包含「\(rule.matchKeyword)」",
+                                                    en: "When \(rule.matchField.localizedName) contains \"\(rule.matchKeyword)\"",
+                                                    ja: "「\(rule.matchField.localizedName)」に「\(rule.matchKeyword)」を含むとき"
+                                                ))
                                                     .foregroundStyle(.secondary)
                                                 Image(systemName: "arrow.right")
                                                     .font(.system(size: 10, weight: .semibold))
@@ -578,7 +600,7 @@ struct MailRulesManagerView: View {
                                                 .background(UniTheme.subtleFill, in: Circle())
                                         }
                                         .buttonStyle(.plain)
-                                        .help("删除规则")
+                                        .help(L("删除规则"))
                                     }
                                     .padding(.horizontal, 16)
                                     .padding(.vertical, 13)
@@ -611,16 +633,18 @@ struct MailRulesManagerView: View {
         if rule.action == .moveToFolder,
            let fid = rule.targetFolderId,
            let folder = viewModel.folder(for: fid) {
-            return "移动到「\(folder.displayName)」"
+            return L("移动到「\(folder.displayName)」", en: "Move to \"\(folder.displayName)\"", ja: "「\(folder.displayName)」へ移動")
         }
-        return rule.action.displayName
+        return rule.action.localizedName
     }
 
     private func addRule() {
         let keyword = matchKeyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !keyword.isEmpty else { return }
         let trimmedName = ruleName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let finalName = trimmedName.isEmpty ? "\(action.displayName)：\(keyword)" : trimmedName
+        let finalName = trimmedName.isEmpty
+            ? L("\(action.localizedName)：\(keyword)", en: "\(action.localizedName): \(keyword)", ja: "\(action.localizedName)：\(keyword)")
+            : trimmedName
         let resolvedAccountId: UUID?
         if action == .moveToFolder, let fid = targetFolderId, let folder = viewModel.folder(for: fid) {
             resolvedAccountId = folder.accountId
@@ -656,7 +680,7 @@ struct ContactsManagerView: View {
     @State private var selectedGroup: String = "全部"
     @State private var editName: String = ""
     @State private var editEmail: String = ""
-    @State private var editGroup: String = "常用联系人"
+    @State private var editGroup: String = ""
     @State private var editNote: String = ""
     @State private var editVIP: Bool = false
 
@@ -690,10 +714,15 @@ struct ContactsManagerView: View {
     }
 
     var body: some View {
+        let _ = L10n.shared.resolved
         VStack(spacing: 0) {
             WorkspacePageHeader(
-                title: "通讯录",
-                subtitle: "共 \(viewModel.contacts.count) 位联系人 · 支持分组管理、VIP 标记、vCard/CSV 导入导出与群发单显",
+                title: L("通讯录"),
+                subtitle: L(
+                    "共 \(viewModel.contacts.count) 位联系人 · 支持分组管理、VIP 标记、vCard/CSV 导入导出与群发单显",
+                    en: "\(viewModel.contacts.count) contacts · Groups, VIP tags, vCard/CSV import & export, and individual send",
+                    ja: "全 \(viewModel.contacts.count) 件の連絡先 · グループ管理・VIP・vCard/CSV 入出力・個別送信に対応"
+                ),
                 icon: "person.2.fill",
                 iconTint: .teal,
                 vibe: viewModel.visualVibe
@@ -703,7 +732,7 @@ struct ContactsManagerView: View {
                         Button {
                             Task { await importRecentContacts() }
                         } label: {
-                            Label("导入历史往来", systemImage: "arrow.down.circle")
+                            Label(L("导入历史往来"), systemImage: "arrow.down.circle")
                                 .font(.system(size: 12))
                         }
                         .buttonStyle(.bordered)
@@ -713,7 +742,7 @@ struct ContactsManagerView: View {
                     Button {
                         importVCardOrCSVFile()
                     } label: {
-                        Label("导入 vCard/CSV", systemImage: "square.and.arrow.down")
+                        Label(L("导入 vCard/CSV"), systemImage: "square.and.arrow.down")
                             .font(.system(size: 12))
                     }
                     .buttonStyle(.bordered)
@@ -723,7 +752,7 @@ struct ContactsManagerView: View {
                         Button {
                             exportVCardFile()
                         } label: {
-                            Label("导出 vCard", systemImage: "square.and.arrow.up")
+                            Label(L("导出 vCard"), systemImage: "square.and.arrow.up")
                                 .font(.system(size: 12))
                         }
                         .buttonStyle(.bordered)
@@ -731,7 +760,7 @@ struct ContactsManagerView: View {
                     }
 
                     if let dismissAction {
-                        Button("关闭", action: dismissAction)
+                        Button(L("关闭"), action: dismissAction)
                             .keyboardShortcut(.cancelAction)
                     }
                 }
@@ -747,32 +776,32 @@ struct ContactsManagerView: View {
                             Image(systemName: "person.badge.plus")
                                 .font(.system(size: 13.5))
                                 .foregroundStyle(.teal)
-                            Text("新增 / 更新联系人")
+                            Text(L("新增 / 更新联系人"))
                                 .font(.system(size: 13.5, weight: .bold))
                             Spacer()
                         }
 
                         HStack(spacing: 10) {
-                            TextField("姓名 / 称呼", text: $editName)
+                            TextField(L("姓名 / 称呼"), text: $editName)
                                 .textFieldStyle(.roundedBorder)
                                 .frame(width: 165)
-                            TextField("邮箱地址 *", text: $editEmail)
+                            TextField(L("邮箱地址 *"), text: $editEmail)
                                 .textFieldStyle(.roundedBorder)
-                            TextField("分组（如：同事、客户）", text: $editGroup)
+                            TextField(L("分组（如：同事、客户）"), text: $editGroup)
                                 .textFieldStyle(.roundedBorder)
                                 .frame(width: 170)
                         }
 
                         HStack(spacing: 12) {
-                            TextField("备注（选填）", text: $editNote)
+                            TextField(L("备注（选填）"), text: $editNote)
                                 .textFieldStyle(.roundedBorder)
-                            Toggle("VIP 联系人", isOn: $editVIP)
+                            Toggle(L("VIP 联系人"), isOn: $editVIP)
                                 .toggleStyle(.checkbox)
                                 .font(.system(size: 12.5))
                             Button {
                                 saveNewContact()
                             } label: {
-                                Label("保存联系人", systemImage: "plus.circle.fill")
+                                Label(L("保存联系人"), systemImage: "plus.circle.fill")
                                     .font(.system(size: 12.5, weight: .semibold))
                             }
                             .buttonStyle(.borderedProminent)
@@ -794,7 +823,7 @@ struct ContactsManagerView: View {
                                 Image(systemName: "magnifyingglass")
                                     .font(.system(size: 12.5))
                                     .foregroundStyle(.tertiary)
-                                TextField("搜索姓名、邮箱、分组或备注…", text: $searchText)
+                                TextField(L("搜索姓名、邮箱、分组或备注…"), text: $searchText)
                                     .textFieldStyle(.plain)
                                     .font(.system(size: 12.5))
                                 if !searchText.isEmpty {
@@ -821,12 +850,15 @@ struct ContactsManagerView: View {
                                     dismissAction?()
                                     viewModel.openCompose(toContacts: filteredContacts, sendIndividually: true)
                                 } label: {
-                                    Label("给当前 \(filteredContacts.count) 人分别发送", systemImage: "paperplane.circle.fill")
+                                    Label(
+                                        L("给当前 \(filteredContacts.count) 人分别发送", en: "Send Individually to \(filteredContacts.count)", ja: "現在の \(filteredContacts.count) 人へ個別送信"),
+                                        systemImage: "paperplane.circle.fill"
+                                    )
                                         .font(.system(size: 12, weight: .semibold))
                                 }
                                 .buttonStyle(.borderedProminent)
                                 .controlSize(.small)
-                                .help("群发单显：每人仅看到自己的邮箱地址")
+                                .help(L("群发单显：每人仅看到自己的邮箱地址"))
                             }
                         }
 
@@ -839,7 +871,7 @@ struct ContactsManagerView: View {
                                             selectedGroup = g
                                         }
                                     } label: {
-                                        Text(g)
+                                        Text(L(g))
                                             .font(.system(size: 12, weight: isSel ? .semibold : .medium))
                                             .foregroundStyle(isSel ? .white : .secondary)
                                             .padding(.horizontal, 12)
@@ -857,8 +889,10 @@ struct ContactsManagerView: View {
                         WorkspaceEmptyCard(
                             icon: "person.crop.circle.badge.plus",
                             tint: .teal,
-                            title: searchText.isEmpty ? "暂无联系人" : "未找到匹配「\(searchText)」的联系人",
-                            subtitle: "可在上方手动添加，或点击右上角「导入历史往来」 / 「导入 vCard/CSV」一键批量建立通讯录。"
+                            title: searchText.isEmpty
+                                ? L("暂无联系人")
+                                : L("未找到匹配「\(searchText)」的联系人", en: "No contacts matching \"\(searchText)\"", ja: "「\(searchText)」に一致する連絡先はありません"),
+                            subtitle: L("可在上方手动添加，或点击右上角「导入历史往来」 / 「导入 vCard/CSV」一键批量建立通讯录。")
                         )
                     } else {
                         LazyVStack(spacing: 8) {
@@ -884,7 +918,7 @@ struct ContactsManagerView: View {
                                                     .padding(.vertical, 1.5)
                                                     .background(Color.orange.opacity(0.14), in: Capsule())
                                             }
-                                            Text(contact.groupName)
+                                            Text(L(contact.groupName))
                                                 .font(.system(size: 10.5, weight: .medium))
                                                 .foregroundStyle(.secondary)
                                                 .padding(.horizontal, 7)
@@ -910,7 +944,7 @@ struct ContactsManagerView: View {
                                         dismissAction?()
                                         viewModel.openCompose(toContacts: [contact], sendIndividually: false)
                                     } label: {
-                                        Label("写信", systemImage: "square.and.pencil")
+                                        Label(L("写信"), systemImage: "square.and.pencil")
                                             .font(.system(size: 12))
                                     }
                                     .buttonStyle(.bordered)
@@ -926,7 +960,7 @@ struct ContactsManagerView: View {
                                             .background(UniTheme.subtleFill, in: Circle())
                                     }
                                     .buttonStyle(.plain)
-                                    .help("删除联系人")
+                                    .help(L("删除联系人"))
                                 }
                                 .padding(.horizontal, 15)
                                 .padding(.vertical, 11)
@@ -957,10 +991,11 @@ struct ContactsManagerView: View {
     private func saveNewContact() {
         let email = editEmail.trimmingCharacters(in: .whitespacesAndNewlines)
         guard email.contains("@") else { return }
+        let trimmedGroup = editGroup.trimmingCharacters(in: .whitespacesAndNewlines)
         let contact = MailContact(
             name: editName.isEmpty ? (email.split(separator: "@").first.map(String.init) ?? email) : editName,
             email: email,
-            groupName: editGroup,
+            groupName: trimmedGroup.isEmpty ? L("常用联系人") : trimmedGroup,
             note: editNote,
             isVIP: editVIP
         )
@@ -979,17 +1014,22 @@ struct ContactsManagerView: View {
         for addr in viewModel.recentContacts.prefix(40) {
             let key = addr.address.lowercased()
             if !existing.contains(key) {
-                let c = MailContact(name: addr.displayLabel, email: addr.address, groupName: "历史往来")
+                let c = MailContact(name: addr.displayLabel, email: addr.address, groupName: L("历史往来"))
                 await viewModel.saveContact(c)
                 imported += 1
             }
         }
-        viewModel.showBanner(imported > 0 ? "已导入 \(imported) 位历史往来联系人" : "历史联系人已全部在通讯录中", isError: false)
+        viewModel.showBanner(
+            imported > 0
+                ? L("已导入 \(imported) 位历史往来联系人", en: "Imported \(imported) recent contacts", ja: "履歴から \(imported) 件の連絡先をインポートしました")
+                : L("历史联系人已全部在通讯录中"),
+            isError: false
+        )
     }
 
     private func importVCardOrCSVFile() {
         let panel = NSOpenPanel()
-        panel.title = "导入通讯录 (.vcf / .csv)"
+        panel.title = L("导入通讯录 (.vcf / .csv)")
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
@@ -1010,19 +1050,28 @@ struct ContactsManagerView: View {
                 ? MailContact.importVCard(text)
                 : MailContact.importCSV(text)
             guard !parsed.isEmpty else {
-                viewModel.showBanner("未在文件中识别到有效的联系人邮箱", isError: true)
+                viewModel.showBanner(L("未在文件中识别到有效的联系人邮箱"), isError: true)
                 return
             }
             Task {
                 let added = await viewModel.importContacts(parsed)
                 if added > 0 {
-                    viewModel.showBanner("已成功导入 \(added) 位新联系人（共识别 \(parsed.count) 条）", isError: false)
+                    viewModel.showBanner(
+                        L("已成功导入 \(added) 位新联系人（共识别 \(parsed.count) 条）", en: "Imported \(added) new contacts (\(parsed.count) found)", ja: "\(added) 件の新しい連絡先をインポートしました（全 \(parsed.count) 件検出）"),
+                        isError: false
+                    )
                 } else {
-                    viewModel.showBanner("识别到的 \(parsed.count) 位联系人均已存在通讯录中", isError: false)
+                    viewModel.showBanner(
+                        L("识别到的 \(parsed.count) 位联系人均已存在通讯录中", en: "All \(parsed.count) found contacts already exist", ja: "検出された \(parsed.count) 件の連絡先はすべて登録済みです"),
+                        isError: false
+                    )
                 }
             }
         } catch {
-            viewModel.showBanner("读取通讯录文件失败：\(error.localizedDescription)", isError: true)
+            viewModel.showBanner(
+                L("读取通讯录文件失败：\(error.localizedDescription)", en: "Failed to read contacts file: \(error.localizedDescription)", ja: "連絡先ファイルの読み込みに失敗しました：\(error.localizedDescription)"),
+                isError: true
+            )
         }
     }
 
@@ -1034,9 +1083,15 @@ struct ContactsManagerView: View {
         if panel.runModal() == .OK, let url = panel.url {
             do {
                 try vcf.write(to: url, atomically: true, encoding: .utf8)
-                viewModel.showBanner("已导出 \(viewModel.contacts.count) 位联系人至 vCard 文件", isError: false)
+                viewModel.showBanner(
+                    L("已导出 \(viewModel.contacts.count) 位联系人至 vCard 文件", en: "Exported \(viewModel.contacts.count) contacts to vCard", ja: "\(viewModel.contacts.count) 件の連絡先を vCard に書き出しました"),
+                    isError: false
+                )
             } catch {
-                viewModel.showBanner("导出失败：\(error.localizedDescription)", isError: true)
+                viewModel.showBanner(
+                    L("导出失败：\(error.localizedDescription)", en: "Export failed: \(error.localizedDescription)", ja: "書き出しに失敗しました：\(error.localizedDescription)"),
+                    isError: true
+                )
             }
         }
     }
@@ -1051,10 +1106,15 @@ struct ScheduledSendsView: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        let _ = L10n.shared.resolved
         VStack(spacing: 0) {
             WorkspacePageHeader(
-                title: "定时发送队列",
-                subtitle: "共 \(viewModel.scheduledSends.count) 封待发送邮件 · 已持久化保存，重启应用不丢失",
+                title: L("定时发送队列"),
+                subtitle: L(
+                    "共 \(viewModel.scheduledSends.count) 封待发送邮件 · 已持久化保存，重启应用不丢失",
+                    en: "\(viewModel.scheduledSends.count) scheduled messages · Persisted safely across app restarts",
+                    ja: "全 \(viewModel.scheduledSends.count) 件の予約メール · 永続保存されアプリ再起動後も失われません"
+                ),
                 icon: "clock.badge.checkmark.fill",
                 iconTint: .orange,
                 vibe: viewModel.visualVibe
@@ -1063,14 +1123,14 @@ struct ScheduledSendsView: View {
                     Button {
                         viewModel.openCompose()
                     } label: {
-                        Label("新建定时邮件", systemImage: "square.and.pencil")
+                        Label(L("新建定时邮件"), systemImage: "square.and.pencil")
                             .font(.system(size: 12, weight: .medium))
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
 
                     if let dismissAction {
-                        Button("关闭", action: dismissAction)
+                        Button(L("关闭"), action: dismissAction)
                             .keyboardShortcut(.cancelAction)
                     }
                 }
@@ -1084,8 +1144,8 @@ struct ScheduledSendsView: View {
                         WorkspaceEmptyCard(
                             icon: "clock.badge.checkmark",
                             tint: .orange,
-                            title: "当前没有待发送的定时邮件",
-                            subtitle: "在写信窗口点击右下角「定时」按钮，即可预约未来任意时间自动发出，支持群发单显与随时撤回修改。"
+                            title: L("当前没有待发送的定时邮件"),
+                            subtitle: L("在写信窗口点击右下角「定时」按钮，即可预约未来任意时间自动发出，支持群发单显与随时撤回修改。")
                         )
                     } else {
                         VStack(spacing: 10) {
@@ -1105,7 +1165,7 @@ struct ScheduledSendsView: View {
                                             Text(job.subject)
                                                 .font(.system(size: 14, weight: .semibold))
                                             if job.draft.sendIndividually && job.draft.to.count > 1 {
-                                                Text("群发单显")
+                                                Text(L("群发单显"))
                                                     .font(.system(size: 10, weight: .semibold))
                                                     .foregroundStyle(Color.accentColor)
                                                     .padding(.horizontal, 7)
@@ -1113,24 +1173,27 @@ struct ScheduledSendsView: View {
                                                     .background(Color.accentColor.opacity(0.12), in: Capsule())
                                             }
                                         }
-                                        Text("收件人：\(job.recipientSummary)")
+                                        Text(L("收件人：\(job.recipientSummary)", en: "To: \(job.recipientSummary)", ja: "宛先：\(job.recipientSummary)"))
                                             .font(.system(size: 12))
                                             .foregroundStyle(.secondary)
                                             .lineLimit(1)
-                                        Label("计划发送：\(MailDateFormatter.fullDateTime(job.scheduledAt))", systemImage: "calendar.badge.clock")
+                                        Label(
+                                            L("计划发送：\(MailDateFormatter.fullDateTime(job.scheduledAt))", en: "Scheduled: \(MailDateFormatter.fullDateTime(job.scheduledAt))", ja: "送信予定：\(MailDateFormatter.fullDateTime(job.scheduledAt))"),
+                                            systemImage: "calendar.badge.clock"
+                                        )
                                             .font(.system(size: 11.5, weight: .medium).monospacedDigit())
                                             .foregroundStyle(.orange)
                                     }
 
                                     Spacer()
 
-                                    Button("立即发送") {
+                                    Button(L("立即发送")) {
                                         Task { await viewModel.sendScheduledNow(job) }
                                     }
                                     .buttonStyle(.borderedProminent)
                                     .controlSize(.small)
 
-                                    Button("取消并编辑") {
+                                    Button(L("取消并编辑")) {
                                         dismissAction?()
                                         Task { await viewModel.cancelScheduledSend(job) }
                                     }

@@ -91,6 +91,8 @@ func (a *App) startup(ctx context.Context) {
 	a.restartAutoSyncTimer()
 	a.startAutoUpdateChecker()
 
+	SetTrayLanguage(a.store.LoadPreferences().Language)
+
 	// Start native Windows System Tray icon so closing window minimizes cleanly to background
 	startSystemTray(
 		func() {
@@ -103,6 +105,20 @@ func (a *App) startup(ctx context.Context) {
 			ctxSync, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 			defer cancel()
 			_, _ = a.engine.SyncAllAccounts(ctxSync)
+		},
+		func() {
+			if a.ctx != nil {
+				wailsRuntime.WindowShow(a.ctx)
+				wailsRuntime.WindowUnminimise(a.ctx)
+				ctxUpd, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer cancel()
+				res, err := services.CheckForUpdates(ctxUpd)
+				if err == nil && res.HasUpdate {
+					wailsRuntime.EventsEmit(a.ctx, "app:update-available", res)
+				} else {
+					wailsRuntime.EventsEmit(a.ctx, "app:update-checked", res)
+				}
+			}
 		},
 		func() {
 			a.mu.Lock()
@@ -629,11 +645,19 @@ func (a *App) DeleteTemplate(id string) error { return a.store.DeleteTemplate(id
 func (a *App) GetPreferences() models.AppPreferences { return a.store.LoadPreferences() }
 
 func (a *App) SavePreferences(prefs models.AppPreferences) error {
+	if prefs.Language == "" {
+		prefs.Language = "system"
+	}
 	if err := a.store.SavePreferences(prefs); err != nil {
 		return err
 	}
+	SetTrayLanguage(prefs.Language)
 	a.restartAutoSyncTimer()
 	return nil
+}
+
+func (a *App) SetTrayLanguage(lang string) {
+	SetTrayLanguage(lang)
 }
 
 func (a *App) SetPrivacyPIN(pin string) error {

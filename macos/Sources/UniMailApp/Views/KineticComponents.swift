@@ -65,7 +65,7 @@ struct AnimatedStarButton: View {
                 isHovered = hovering
             }
         }
-        .help(isStarred ? "取消星标 (⌘⇧L)" : "添加星标 (⌘⇧L)")
+        .help(isStarred ? L("取消星标 (⌘⇧L)") : L("添加星标 (⌘⇧L)"))
     }
 
     private func triggerBurst() {
@@ -125,7 +125,7 @@ struct SmartHighlightPill: View {
             HStack(spacing: 5) {
                 Image(systemName: iconName)
                     .font(.system(size: compact ? 9.5 : 11, weight: .semibold))
-                Text(didCopy ? "已复制 \(highlight.copyValue)" : highlight.label)
+                Text(didCopy ? L("已复制 \(highlight.copyValue)", en: "Copied \(highlight.copyValue)", ja: "コピー済み \(highlight.copyValue)") : highlight.label)
                     .font(.system(size: compact ? 10.5 : 11.5, weight: .semibold, design: .monospaced))
                     .lineLimit(1)
                 if !didCopy && !compact {
@@ -152,7 +152,7 @@ struct SmartHighlightPill: View {
                 isHovered = hovering
             }
         }
-        .help("点击一键复制「\(highlight.copyValue)」")
+        .help(L("点击一键复制「\(highlight.copyValue)」", en: "Click to copy \"\(highlight.copyValue)\"", ja: "クリックして「\(highlight.copyValue)」をコピー"))
     }
 }
 
@@ -510,16 +510,16 @@ struct InboxZeroCelebrationView: View {
             }
 
             VStack(spacing: 4) {
-                Text("Inbox Zero · 全部未读已清空")
+                Text(L("Inbox Zero · 全部未读已清空"))
                     .font(.system(size: 14.5, weight: .bold, design: .rounded))
-                Text("所有邮箱的未读消息都已处理完毕，享受此刻的专注与宁静。")
+                Text(L("所有邮箱的未读消息都已处理完毕，享受此刻的专注与宁静。"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 24)
             }
 
-            Button("查看全部邮件", action: onShowAll)
+            Button(L("查看全部邮件"), action: onShowAll)
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .padding(.top, 2)
@@ -533,26 +533,42 @@ struct InboxZeroCelebrationView: View {
 struct ShortcutGuideOverlay: View {
     let onClose: () -> Void
 
-    private let shortcuts: [(keys: String, title: String, category: String)] = [
-        ("⌘ 1 ~ 6", "收件箱 / 未读 / 星标 / 已发送 / 草稿 / 待办提醒", "导航"),
-        ("⌘ ↓ / ↑", "下一封 / 上一封邮件", "浏览"),
-        ("⌘ F", "搜索邮件列表（支持 from: / has:attachment）", "浏览"),
-        ("⌘ ⇧ F", "在当前邮件正文中查找关键词", "阅读"),
-        ("⌘ \\", "进入 / 退出沉浸专注阅读", "浏览"),
-        ("⌘ + / - / 0", "放大 / 缩小 / 重置正文字号", "阅读"),
-        ("⌘ E", "归档当前邮件（可 ⌘Z 撤销）", "操作"),
-        ("⌘ ⇧ L", "切换星标（带烟花动效）", "操作"),
-        ("⌘ ⇧ U", "切换已读 / 未读", "操作"),
-        ("⌘ ⇧ E", "聚焦底部行内快速回复", "操作"),
-        ("⌘ ↩", "发送邮件（支持 5 秒撤销发送）", "操作"),
-        ("⌘ Z", "撤销刚刚的删除或归档", "操作"),
-        ("⌘ O", "打开本地 .eml 邮件文件预览", "全局"),
-        ("⌘ K", "唤出快捷命令与邮件跳转", "全局"),
-        ("⌘ N", "打开独立多账号写信窗口", "全局"),
-        ("⌘ R", "同步全部已接入邮箱", "全局")
-    ]
+    private var singleKeyShortcuts: [(keys: String, title: String)] {
+        [
+            ("J / K", L("下一封 / 上一封邮件", en: "Next / Previous Message", ja: "次 / 前のメッセージ")),
+            ("E", L("归档当前邮件", en: "Archive Message", ja: "メッセージをアーカイブ")),
+            ("S", L("切换星标", en: "Toggle Star", ja: "スターを切り替え")),
+            ("U", L("切换已读 / 未读", en: "Toggle Read / Unread", ja: "既読 / 未読を切り替え")),
+            ("R / A", L("回复 / 全部回复", en: "Reply / Reply All", ja: "返信 / 全員に返信")),
+            ("F", L("转发当前邮件", en: "Forward Message", ja: "メッセージを転送")),
+            ("C", L("撰写新邮件", en: "Compose New Message", ja: "新規メールを作成")),
+            ("/", L("聚焦搜索框", en: "Focus Search Box", ja: "検索ボックスにフォーカス")),
+            ("?", L("打开快捷键速查指南", en: "Open Shortcut Guide", ja: "ショートカット一覧を表示")),
+            ("↩ / ⌫", L("独立窗口打开 / 删除", en: "Open Window / Delete", ja: "別ウィンドウ / 削除"))
+        ]
+    }
+
+    private var modifierShortcuts: [(keys: String, title: String)] {
+        [
+            ("⌘ 1 ~ 6", L("收件箱 / 未读 / 星标 / 已发送 / 草稿 / 待办", en: "Inbox / Unread / Starred / Sent / Drafts / Todo", ja: "受信 / 未読 / スター / 送信済 / 下書 / ToDo")),
+            ("⌘ K", L("唤出快捷命令与邮件跳转", en: "Command Palette", ja: "コマンドパレット")),
+            ("⌘ N", L("打开独立多账号写信窗口", en: "Compose New Window", ja: "新規作成ウィンドウ")),
+            ("⌘ R", L("同步全部已接入邮箱", en: "Sync All Accounts", ja: "すべてのアカウントを同期")),
+            ("⌘ F", L("搜索邮件列表", en: "Search Mail List", ja: "メールを検索")),
+            ("⌘ ⌥ F", L("在当前邮件正文中查找", en: "Find in Message Body", ja: "メール本文を検索")),
+            ("⌘ \\", L("进入 / 退出沉浸专注阅读", en: "Toggle Focus Reading Mode", ja: "集中閲覧モード切替")),
+            ("⌘ ⇧ E", L("聚焦底部行内快速回复", en: "Focus Quick Reply", ja: "クイック返信にフォーカス")),
+            ("⌘ ↩", L("发送邮件（支持撤销发送）", en: "Send (with Undo Send)", ja: "送信（取り消し対応）")),
+            ("⌘ Z", L("撤销删除或归档", en: "Undo Delete / Archive", ja: "削除・アーカイブを取り消す")),
+            ("⌘ O", L("打开本地 .eml 邮件预览", en: "Open Local .eml File", ja: "ローカル .eml を開く")),
+            ("⌘ ⌃ L", L("立即隐私锁定 UniMail", en: "Privacy Lock Now", ja: "今すぐプライバシーロック")),
+            ("⌘ + / - / 0", L("放大 / 缩小 / 重置字号", en: "Zoom In / Out / Reset Font", ja: "文字サイズ 拡大/縮小/戻す")),
+            ("⌘ ⇧ O", L("在独立窗口打开当前邮件", en: "Open in Standalone Window", ja: "別ウィンドウで開く"))
+        ]
+    }
 
     var body: some View {
+        let _ = L10n.shared.resolved
         ZStack {
             Color.black.opacity(0.28)
                 .ignoresSafeArea()
@@ -560,7 +576,7 @@ struct ShortcutGuideOverlay: View {
 
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
-                    Label("UniMail 键盘流快捷键", systemImage: "keyboard")
+                    Label(L("UniMail 键盘流快捷键"), systemImage: "keyboard")
                         .font(.system(size: 15, weight: .bold))
                     Spacer()
                     Button(action: onClose) {
@@ -573,25 +589,34 @@ struct ShortcutGuideOverlay: View {
 
                 Divider()
 
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)], spacing: 9) {
-                    ForEach(shortcuts, id: \.keys) { item in
-                        HStack {
-                            Text(item.title)
-                                .font(.system(size: 12.5))
-                                .foregroundStyle(.primary.opacity(0.88))
-                            Spacer()
-                            Text(item.keys)
-                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
-                                .background(UniTheme.subtleFill, in: RoundedRectangle(cornerRadius: 5))
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(L("单键快捷操作（非输入状态）"))
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)], spacing: 7) {
+                        ForEach(singleKeyShortcuts, id: \.keys) { item in
+                            shortcutRow(item.title, keys: item.keys, accent: true)
+                        }
+                    }
+                }
+
+                Divider()
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(L("全局与组合键"))
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)], spacing: 7) {
+                        ForEach(modifierShortcuts, id: \.keys) { item in
+                            shortcutRow(item.title, keys: item.keys, accent: false)
                         }
                     }
                 }
             }
             .padding(20)
-            .frame(width: 540)
+            .frame(width: 600)
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 15, style: .continuous)
@@ -600,5 +625,24 @@ struct ShortcutGuideOverlay: View {
             .shadow(color: .black.opacity(0.24), radius: 28, y: 12)
         }
         .onExitCommand(perform: onClose)
+    }
+
+    private func shortcutRow(_ title: String, keys: String, accent: Bool) -> some View {
+        HStack(spacing: 8) {
+            Text(title)
+                .font(.system(size: 12))
+                .foregroundStyle(.primary.opacity(0.88))
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            Text(keys)
+                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                .foregroundStyle(accent ? Color.accentColor : .secondary)
+                .padding(.horizontal, 6.5)
+                .padding(.vertical, 2.5)
+                .background(
+                    accent ? Color.accentColor.opacity(0.11) : UniTheme.subtleFill,
+                    in: RoundedRectangle(cornerRadius: 5)
+                )
+        }
     }
 }

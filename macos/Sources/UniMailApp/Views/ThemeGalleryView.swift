@@ -79,20 +79,20 @@ struct ThemeGalleryView: View {
     var body: some View {
         VStack(spacing: 0) {
             WorkspacePageHeader(
-                title: "主题与外观",
-                subtitle: "挑选 8 套全界面氛围主题，实时预览三栏配色、卡片圆角与字体风格",
+                title: L("主题与外观"),
+                subtitle: L("挑选 8 套全界面氛围主题，实时预览三栏配色、卡片圆角与字体风格", en: "Choose from 8 curated full-window themes with live 3-pane palette, corner, and typography previews", ja: "8 種類のこだわりテーマから選択し、配色・角丸・フォントをリアルタイムに切り替え"),
                 icon: "paintpalette.fill",
                 iconTint: viewModel.visualVibe.accentTint(for: colorScheme),
                 vibe: viewModel.visualVibe
             ) {
                 HStack(spacing: 8) {
-                    Picker("外观模式", selection: $viewModel.appearance) {
+                    Picker(L("外观模式", en: "Appearance", ja: "外観モード"), selection: $viewModel.appearance) {
                         ForEach(AppAppearance.allCases) { mode in
-                            Text(mode.rawValue).tag(mode)
+                            Text(mode.localizedTitle).tag(mode)
                         }
                     }
                     .pickerStyle(.segmented)
-                    .frame(width: 196)
+                    .frame(width: 210)
                 }
             }
 
@@ -100,55 +100,68 @@ struct ThemeGalleryView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
-                    // Quick Display Preferences Strip
-                    HStack(spacing: 14) {
-                        displayControlCard(title: "列表密度", icon: "list.bullet.rectangle") {
-                            Picker("", selection: $viewModel.listDensity) {
-                                ForEach(ListDensity.allCases) { d in
-                                    Text(d.rawValue).tag(d)
+                    // Quick Display & Language Preferences Strip
+                    VStack(spacing: 12) {
+                        displayControlCard(title: L10n.shared.languageMenuTitle, icon: "globe") {
+                            Picker("", selection: Bindable(L10n.shared).preference) {
+                                ForEach(AppLanguage.allCases) { lang in
+                                    Text(lang.displayName).tag(lang)
                                 }
                             }
                             .labelsHidden()
                             .pickerStyle(.segmented)
-                            .frame(width: 124)
+                            .frame(maxWidth: 360)
                         }
 
-                        displayControlCard(title: "阅读字号", icon: "textformat.size") {
-                            HStack(spacing: 6) {
-                                Button {
-                                    viewModel.adjustReaderFontScale(delta: -0.1)
-                                } label: {
-                                    Image(systemName: "minus")
-                                        .frame(width: 22, height: 20)
+                        HStack(spacing: 14) {
+                            displayControlCard(title: L("列表密度"), icon: "list.bullet.rectangle") {
+                                Picker("", selection: $viewModel.listDensity) {
+                                    ForEach(ListDensity.allCases) { d in
+                                        Text(d.localizedTitle).tag(d)
+                                    }
                                 }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-
-                                Text("\(Int((viewModel.readerFontScale * 100).rounded()))%")
-                                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                                    .frame(width: 42)
-
-                                Button {
-                                    viewModel.adjustReaderFontScale(delta: 0.1)
-                                } label: {
-                                    Image(systemName: "plus")
-                                        .frame(width: 22, height: 20)
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
+                                .labelsHidden()
+                                .pickerStyle(.segmented)
+                                .frame(width: 150)
                             }
-                        }
 
-                        displayControlCard(title: "预览卡片明暗", icon: "circle.lefthalf.filled") {
-                            HStack(spacing: 4) {
-                                previewTogglePill("当前", isSelected: previewDarkModeOverride == nil) {
-                                    previewDarkModeOverride = nil
+                            displayControlCard(title: L("阅读字号", en: "Reader Font Size", ja: "本文フォントサイズ"), icon: "textformat.size") {
+                                HStack(spacing: 6) {
+                                    Button {
+                                        viewModel.adjustReaderFontScale(delta: -0.1)
+                                    } label: {
+                                        Image(systemName: "minus")
+                                            .frame(width: 22, height: 20)
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+
+                                    Text("\(Int((viewModel.readerFontScale * 100).rounded()))%")
+                                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                                        .frame(width: 42)
+
+                                    Button {
+                                        viewModel.adjustReaderFontScale(delta: 0.1)
+                                    } label: {
+                                        Image(systemName: "plus")
+                                            .frame(width: 22, height: 20)
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
                                 }
-                                previewTogglePill("浅色", isSelected: previewDarkModeOverride == false) {
-                                    previewDarkModeOverride = false
-                                }
-                                previewTogglePill("深色", isSelected: previewDarkModeOverride == true) {
-                                    previewDarkModeOverride = true
+                            }
+
+                            displayControlCard(title: L("预览卡片明暗", en: "Preview Mode", ja: "プレビュー配色"), icon: "circle.lefthalf.filled") {
+                                HStack(spacing: 4) {
+                                    previewTogglePill(L("当前"), isSelected: previewDarkModeOverride == nil) {
+                                        previewDarkModeOverride = nil
+                                    }
+                                    previewTogglePill(L("浅色"), isSelected: previewDarkModeOverride == false) {
+                                        previewDarkModeOverride = false
+                                    }
+                                    previewTogglePill(L("深色"), isSelected: previewDarkModeOverride == true) {
+                                        previewDarkModeOverride = true
+                                    }
                                 }
                             }
                         }
@@ -157,10 +170,10 @@ struct ThemeGalleryView: View {
                     // 8-Theme Visual Gallery Grid with Live Miniature 3-Column Previews
                     VStack(alignment: .leading, spacing: 12) {
                         HStack {
-                            Text("精选主题风格（\(VisualVibe.allCases.count) 套）")
+                            Text(L("精选主题风格（\(VisualVibe.allCases.count) 套）", en: "Curated Themes (\(VisualVibe.allCases.count))", ja: "厳選テーマ（\(VisualVibe.allCases.count) 種）"))
                                 .font(.system(size: 13.5, weight: .bold))
                             Spacer()
-                            Text("点击任意卡片立即切换全窗口主题")
+                            Text(L("点击任意卡片立即切换全窗口主题", en: "Click any card to switch instantly", ja: "カードをクリックして即座に適用"))
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(.tertiary)
                         }
@@ -184,9 +197,8 @@ struct ThemeGalleryView: View {
                                         withAnimation(.easeInOut(duration: 0.28)) {
                                             viewModel.visualVibe = vibe
                                         }
-                                        viewModel.showBanner("已切换主题：\(vibe.rawValue)", isError: false)
+                                        viewModel.showBanner(L("已切换主题：\(vibe.localizedTitle)", en: "Theme switched to \(vibe.localizedTitle)", ja: "テーマを「\(vibe.localizedTitle)」に切り替えました"), isError: false)
                                     } else {
-                                        viewModel.showBanner("「\(vibe.rawValue)」为 UniMail Pro 专属主题，升级买断即可解锁全部 8 套主题", isError: false)
                                         viewModel.openTool(.license)
                                     }
                                 }
@@ -369,12 +381,12 @@ private struct ThemePreviewCard: View {
 
                             VStack(alignment: .leading, spacing: 7) {
                                 HStack(spacing: 5) {
-                                    Text("季度产品路线图")
+                                    Text(L("季度产品路线图", en: "Q4 Product Roadmap", ja: "製品ロードマップ"))
                                         .font(.system(size: 10.5, weight: .bold, design: vibe.headlineFontDesign))
                                         .foregroundStyle(inkPrimary)
                                         .lineLimit(1)
                                     Spacer()
-                                    Text("重要")
+                                    Text(L("重要", en: "VIP", ja: "重要"))
                                         .font(.system(size: 7.5, weight: .semibold))
                                         .foregroundStyle(accent)
                                         .padding(.horizontal, 5)
@@ -423,11 +435,11 @@ private struct ThemePreviewCard: View {
 
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
-                            Text(vibe.rawValue)
+                            Text(vibe.localizedTitle)
                                 .font(.system(size: 14, weight: .bold, design: vibe.headlineFontDesign))
                                 .foregroundStyle(.primary)
                             if isSelected {
-                                Label("当前使用", systemImage: "checkmark.circle.fill")
+                                Label(L("当前使用", en: "Active", ja: "使用中"), systemImage: "checkmark.circle.fill")
                                     .font(.system(size: 10.5, weight: .semibold))
                                     .foregroundStyle(accent)
                             } else if isLockedPro {
@@ -439,7 +451,7 @@ private struct ThemePreviewCard: View {
                                     .background(Color.orange.opacity(0.14), in: Capsule())
                             }
                         }
-                        Text(vibe.subtitle)
+                        Text(vibe.localizedSubtitle)
                             .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
                     }

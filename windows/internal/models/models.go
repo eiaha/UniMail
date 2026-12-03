@@ -9,8 +9,8 @@ import (
 )
 
 const (
-	AppVersion = "3.5.0"
-	AppBuild   = 28
+	AppVersion = "3.6.0"
+	AppBuild   = 29
 )
 
 type SecurityMode string
@@ -350,18 +350,19 @@ type ContactSummary struct {
 }
 
 type AppPreferences struct {
-	Appearance          string `json:"appearance"`          // system | light | dark
-	VisualVibe          string `json:"visualVibe"`          // swiss | aurora | warmPaper | cyberMono | inkBamboo | sakuraCream | amberSunset | oceanMidnight
-	ListDensity         string `json:"listDensity"`         // compact | comfortable | spacious
-	ListPreviewLines    int    `json:"listPreviewLines"`    // 0..3
-	ListTitleFirst      string `json:"listTitleFirst"`      // sender | subject
-	ListDateGrouping    bool   `json:"listDateGrouping"`
-	ListConversationFold bool  `json:"listConversationFold"`
-	ShowListAvatars     bool   `json:"showListAvatars"`
-	ShowListHighlights  bool   `json:"showListHighlights"`
-	ShowAccountBadges   bool   `json:"showAccountBadges"`
-	AutoMarkReadDelay   int    `json:"autoMarkReadDelay"`   // 0, 2, 5, -1(manual)
-	AutoSyncInterval    int    `json:"autoSyncInterval"`    // 0, 1, 3, 5, 15 (minutes)
+	Language             string `json:"language"`            // system | zh-Hans | en | ja
+	Appearance           string `json:"appearance"`          // system | light | dark
+	VisualVibe           string `json:"visualVibe"`          // swiss | aurora | warmPaper | cyberMono | inkBamboo | sakuraCream | amberSunset | oceanMidnight
+	ListDensity          string `json:"listDensity"`         // compact | comfortable | spacious
+	ListPreviewLines     int    `json:"listPreviewLines"`    // 0..3
+	ListTitleFirst       string `json:"listTitleFirst"`      // sender | subject
+	ListDateGrouping     bool   `json:"listDateGrouping"`
+	ListConversationFold bool   `json:"listConversationFold"`
+	ShowListAvatars      bool   `json:"showListAvatars"`
+	ShowListHighlights   bool   `json:"showListHighlights"`
+	ShowAccountBadges    bool   `json:"showAccountBadges"`
+	AutoMarkReadDelay    int    `json:"autoMarkReadDelay"`   // 0, 2, 5, -1(manual)
+	AutoSyncInterval     int    `json:"autoSyncInterval"`    // 0, 1, 3, 5, 15 (minutes)
 	BlockTrackers        bool   `json:"blockTrackers"`
 	BlockRemoteImages    bool   `json:"blockRemoteImages"`
 	CloseToTray          bool   `json:"closeToTray"`
@@ -371,6 +372,7 @@ type AppPreferences struct {
 
 func DefaultPreferences() AppPreferences {
 	return AppPreferences{
+		Language:             "system",
 		Appearance:           "system",
 		VisualVibe:           "swiss",
 		ListDensity:          "comfortable",

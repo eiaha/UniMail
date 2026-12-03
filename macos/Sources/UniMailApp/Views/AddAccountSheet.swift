@@ -87,10 +87,10 @@ struct AddAccountSheet: View {
 
     private var providerGroups: [(title: String, ids: [String])] {
         [
-            ("国内邮箱", ["qq", "netease-163", "netease-126", "sina", "sohu"]),
-            ("企业邮", ["aliyun-enterprise", "tencent-exmail", "feishu"]),
-            ("海外邮箱", ["outlook", "gmail", "icloud", "fastmail", "zoho"]),
-            ("其他", ["custom"])
+            (L("国内邮箱"), ["qq", "netease-163", "netease-126", "sina", "sohu"]),
+            (L("企业邮"), ["aliyun-enterprise", "tencent-exmail", "feishu"]),
+            (L("海外邮箱"), ["outlook", "gmail", "icloud", "fastmail", "zoho"]),
+            (L("其他"), ["custom"])
         ]
     }
 
@@ -115,10 +115,11 @@ struct AddAccountSheet: View {
     }
 
     var body: some View {
+        let _ = L10n.shared.resolved
         HStack(spacing: 0) {
             // Left Pane: Calm Provider Navigation Rail
             VStack(alignment: .leading, spacing: 0) {
-                Text(editingAccount == nil ? "添加邮箱账号" : "编辑邮箱")
+                Text(editingAccount == nil ? L("添加邮箱账号") : L("编辑邮箱"))
                     .font(.system(size: 14, weight: .bold))
                     .padding(.horizontal, 16)
                     .padding(.top, 18)
@@ -206,7 +207,7 @@ struct AddAccountSheet: View {
                                     .padding(.vertical, 2)
                                     .background(Color.blue.opacity(0.12), in: Capsule())
                             } else if requiresIMAPID {
-                                Label("IMAP ID 兼容", systemImage: "checkmark.shield.fill")
+                                Label(L("IMAP ID 兼容"), systemImage: "checkmark.shield.fill")
                                     .font(.system(size: 10.5, weight: .semibold))
                                     .foregroundStyle(.green)
                                     .padding(.horizontal, 7)
@@ -215,7 +216,7 @@ struct AddAccountSheet: View {
                             }
                         }
 
-                        Text(imapHost.isEmpty ? "支持任意 IMAP / SMTP 或 OAuth 2.0 邮局" : "\(imapHost):\(imapPort)  ·  \(smtpHost):\(smtpPort)")
+                        Text(imapHost.isEmpty ? L("支持任意 IMAP / SMTP 或 OAuth 2.0 邮局") : "\(imapHost):\(imapPort)  ·  \(smtpHost):\(smtpPort)")
                             .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
                     }
@@ -255,7 +256,7 @@ struct AddAccountSheet: View {
                                         HStack(spacing: 6) {
                                             Image(systemName: method == .oauth2 ? "safari.fill" : "key.fill")
                                                 .font(.system(size: 11))
-                                            Text(method.displayName)
+                                            Text(method.localizedName)
                                                 .font(.system(size: 12, weight: active ? .semibold : .regular))
                                         }
                                         .foregroundStyle(active ? .primary : .secondary)
@@ -276,14 +277,14 @@ struct AddAccountSheet: View {
 
                         // Email Address
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("邮箱地址")
+                            Text(L("邮箱地址"))
                                 .font(.system(size: 12, weight: .medium))
                                 .foregroundStyle(.secondary)
                             ModernInputField(
                                 icon: "envelope",
                                 placeholder: authMethod == .oauth2
-                                    ? "例如：name@outlook.com、name@gmail.com"
-                                    : "例如：name@qq.com、name@163.com、work@company.com",
+                                    ? L("例如：name@outlook.com、name@gmail.com")
+                                    : L("例如：name@qq.com、name@163.com、work@company.com"),
                                 text: $emailAddress
                             )
                             .onChange(of: emailAddress) { oldValue, newValue in
@@ -301,18 +302,18 @@ struct AddAccountSheet: View {
                         // Display Name & Color Swatch
                         VStack(alignment: .leading, spacing: 12) {
                             VStack(alignment: .leading, spacing: 6) {
-                                Text("账号名称（可选）")
+                                Text(L("账号名称（可选）"))
                                     .font(.system(size: 12, weight: .medium))
                                     .foregroundStyle(.secondary)
                                 ModernInputField(
                                     icon: "tag",
-                                    placeholder: "例如：主力 QQ、Outlook 个人、公司企业邮",
+                                    placeholder: L("例如：主力 QQ、Outlook 个人、公司企业邮"),
                                     text: $displayName
                                 )
                             }
 
                             HStack {
-                                Text("账号识别色")
+                                Text(L("账号识别色"))
                                     .font(.system(size: 12, weight: .medium))
                                     .foregroundStyle(.secondary)
                                 Spacer()
@@ -336,7 +337,7 @@ struct AddAccountSheet: View {
                                             .scaleEffect(color == c ? 1.12 : 1.0)
                                         }
                                         .buttonStyle(.plain)
-                                        .help(c.displayName)
+                                        .help(c.localizedName)
                                     }
                                 }
                             }
@@ -346,7 +347,7 @@ struct AddAccountSheet: View {
                         if !(authMethod == .oauth2 && usingBuiltInOAuthClient) {
                             CleanAccordionCard(
                                 title: authMethod == .oauth2 ? activeOAuthSpec.setupGuideTitle : activePreset.authGuideTitle,
-                                subtitle: showAuthGuide ? nil : "点击展开分步获取指引",
+                                subtitle: showAuthGuide ? nil : L("点击展开分步获取指引"),
                                 icon: "info.circle",
                                 iconTint: .accentColor,
                                 isExpanded: $showAuthGuide
@@ -367,7 +368,7 @@ struct AddAccountSheet: View {
                                         }
                                     }
                                     if authMethod == .password, let notes = activePreset.notes {
-                                        Text("提示：\(notes)")
+                                        Text(L("提示：\(notes)", en: "Tip: \(notes)", ja: "ヒント：\(notes)"))
                                             .font(.caption)
                                             .foregroundStyle(.orange)
                                             .padding(.top, 4)
@@ -377,9 +378,10 @@ struct AddAccountSheet: View {
                         }
 
                         // Advanced Server Settings Accordion
+                        let unsetHost = L("未填", en: "Not set", ja: "未設定")
                         CleanAccordionCard(
-                            title: "高级服务器与加密设置",
-                            subtitle: showAdvancedServer ? nil : "IMAP \(imapHost.isEmpty ? "未填" : imapHost):\(imapPort) · SMTP \(smtpHost.isEmpty ? "未填" : smtpHost):\(smtpPort)",
+                            title: L("高级服务器与加密设置"),
+                            subtitle: showAdvancedServer ? nil : "IMAP \(imapHost.isEmpty ? unsetHost : imapHost):\(imapPort) · SMTP \(smtpHost.isEmpty ? unsetHost : smtpHost):\(smtpPort)",
                             icon: "server.rack",
                             iconTint: .secondary,
                             isExpanded: $showAdvancedServer
@@ -387,8 +389,8 @@ struct AddAccountSheet: View {
                             VStack(alignment: .leading, spacing: 11) {
                                 Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 9) {
                                     GridRow {
-                                        Text("登录名").font(.caption).foregroundStyle(.secondary)
-                                        TextField("默认同邮箱地址", text: $username)
+                                        Text(L("登录名")).font(.caption).foregroundStyle(.secondary)
+                                        TextField(L("默认同邮箱地址"), text: $username)
                                             .textFieldStyle(.roundedBorder)
                                             .gridCellColumns(3)
                                     }
@@ -396,12 +398,12 @@ struct AddAccountSheet: View {
                                         Text("IMAP").font(.caption).foregroundStyle(.secondary)
                                         TextField("imap.example.com", text: $imapHost)
                                             .textFieldStyle(.roundedBorder)
-                                        TextField("端口", value: $imapPort, format: .number)
+                                        TextField(L("端口"), value: $imapPort, format: .number)
                                             .textFieldStyle(.roundedBorder)
                                             .frame(width: 62)
                                         Picker("", selection: $imapSecurity) {
                                             ForEach(SecurityMode.allCases) { m in
-                                                Text(m.displayName).tag(m)
+                                                Text(m.localizedName).tag(m)
                                             }
                                         }
                                         .labelsHidden()
@@ -411,12 +413,12 @@ struct AddAccountSheet: View {
                                         Text("SMTP").font(.caption).foregroundStyle(.secondary)
                                         TextField("smtp.example.com", text: $smtpHost)
                                             .textFieldStyle(.roundedBorder)
-                                        TextField("端口", value: $smtpPort, format: .number)
+                                        TextField(L("端口"), value: $smtpPort, format: .number)
                                             .textFieldStyle(.roundedBorder)
                                             .frame(width: 62)
                                         Picker("", selection: $smtpSecurity) {
                                             ForEach(SecurityMode.allCases) { m in
-                                                Text(m.displayName).tag(m)
+                                                Text(m.localizedName).tag(m)
                                             }
                                         }
                                         .labelsHidden()
@@ -426,9 +428,9 @@ struct AddAccountSheet: View {
 
                                 Toggle(isOn: $requiresIMAPID) {
                                     VStack(alignment: .leading, spacing: 1) {
-                                        Text("发送 RFC 2971 IMAP ID 身份声明")
+                                        Text(L("发送 RFC 2971 IMAP ID 身份声明"))
                                             .font(.system(size: 12, weight: .medium))
-                                        Text("解决网易 163 / 126 / Yeah 等邮局报 Unsafe Login 拦截")
+                                        Text(L("解决网易 163 / 126 / Yeah 等邮局报 Unsafe Login 拦截"))
                                             .font(.caption2)
                                             .foregroundStyle(.tertiary)
                                     }
@@ -440,18 +442,18 @@ struct AddAccountSheet: View {
                                 Divider().padding(.vertical, 4)
 
                                 VStack(alignment: .leading, spacing: 6) {
-                                    Text("自定义回复地址 (Reply-To，可选)")
+                                    Text(L("自定义回复地址 (Reply-To，可选)"))
                                         .font(.system(size: 11.5, weight: .medium))
                                         .foregroundStyle(.secondary)
-                                    TextField("例如：support@company.com（对方点回复时自动发往此地址）", text: $replyToAddress)
+                                    TextField(L("例如：support@company.com（对方点回复时自动发往此地址）"), text: $replyToAddress)
                                         .textFieldStyle(.roundedBorder)
                                 }
 
                                 VStack(alignment: .leading, spacing: 6) {
-                                    Text("发件别名列表（可选，逗号分隔）")
+                                    Text(L("发件别名列表（可选，逗号分隔）"))
                                         .font(.system(size: 11.5, weight: .medium))
                                         .foregroundStyle(.secondary)
-                                    TextField("例如：sales@company.com, billing@company.com", text: $senderAliasesText)
+                                    TextField(L("例如：sales@company.com, billing@company.com"), text: $senderAliasesText)
                                         .textFieldStyle(.roundedBorder)
                                 }
                             }
@@ -460,9 +462,9 @@ struct AddAccountSheet: View {
                         // Live Dual-Protocol Connection Diagnostics
                         if let result = testResult {
                             VStack(alignment: .leading, spacing: 8) {
-                                diagnosticRow(label: "IMAP 收信", ok: result.imapSuccess, detail: result.imapDetail)
+                                diagnosticRow(label: L("IMAP 收信"), ok: result.imapSuccess, detail: result.imapDetail)
                                 Divider()
-                                diagnosticRow(label: "SMTP 发信", ok: result.smtpSuccess, detail: result.smtpDetail)
+                                diagnosticRow(label: L("SMTP 发信"), ok: result.smtpSuccess, detail: result.smtpDetail)
                             }
                             .padding(13)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -489,10 +491,10 @@ struct AddAccountSheet: View {
                         if isTesting {
                             HStack(spacing: 6) {
                                 ProgressView().controlSize(.small)
-                                Text("检测中…")
+                                Text(L("检测中…"))
                             }
                         } else {
-                            Label("测试连通性", systemImage: "antenna.radiowaves.left.and.right")
+                            Label(L("测试连通性"), systemImage: "antenna.radiowaves.left.and.right")
                         }
                     }
                     .buttonStyle(.bordered)
@@ -500,7 +502,7 @@ struct AddAccountSheet: View {
 
                     Spacer()
 
-                    Button("取消") { dismiss() }
+                    Button(L("取消")) { dismiss() }
                         .buttonStyle(.bordered)
 
                     Button {
@@ -509,7 +511,7 @@ struct AddAccountSheet: View {
                         if isSaving {
                             ProgressView().controlSize(.small)
                         } else {
-                            Text("保存并同步")
+                            Text(L("保存并同步"))
                                 .fontWeight(.semibold)
                         }
                     }
@@ -533,7 +535,7 @@ struct AddAccountSheet: View {
     private var passwordCredentialsBlock: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text(activePreset.requiresAppPassword ? "授权码 / 专用密码" : "邮箱密码")
+                Text(activePreset.requiresAppPassword ? L("授权码 / 专用密码") : L("邮箱密码"))
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -543,7 +545,7 @@ struct AddAccountSheet: View {
                             showAuthGuide.toggle()
                         }
                     } label: {
-                        Text(showAuthGuide ? "收起指引" : "如何获取授权码？")
+                        Text(showAuthGuide ? L("收起指引") : L("如何获取授权码？"))
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(Color.accentColor)
                     }
@@ -553,8 +555,8 @@ struct AddAccountSheet: View {
             ModernInputField(
                 icon: "key",
                 placeholder: editingAccount != nil
-                    ? "留空则继续沿用当前加密凭据库中的密码"
-                    : (activePreset.requiresAppPassword ? "粘贴邮箱网页端生成的客户端授权码" : "请输入邮箱登录密码"),
+                    ? L("留空则继续沿用当前加密凭据库中的密码")
+                    : (activePreset.requiresAppPassword ? L("粘贴邮箱网页端生成的客户端授权码") : L("请输入邮箱登录密码")),
                 text: $password,
                 isSecure: true
             )
@@ -568,7 +570,7 @@ struct AddAccountSheet: View {
             if !usingBuiltInOAuthClient {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        Text("OAuth Client ID（自动记住以便下次复用）")
+                        Text(L("OAuth Client ID（自动记住以便下次复用）"))
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(.secondary)
                         Spacer()
@@ -578,7 +580,7 @@ struct AddAccountSheet: View {
                                     useCustomOAuthClient = false
                                 }
                             } label: {
-                                Text("使用内置应用")
+                                Text(L("使用内置应用"))
                                     .font(.system(size: 11.5, weight: .medium))
                                     .foregroundStyle(Color.accentColor)
                             }
@@ -589,7 +591,7 @@ struct AddAccountSheet: View {
                                     showAuthGuide.toggle()
                                 }
                             } label: {
-                                Text(showAuthGuide ? "收起申请步骤" : "免费获取 Client ID")
+                                Text(showAuthGuide ? L("收起申请步骤") : L("免费获取 Client ID"))
                                     .font(.system(size: 11.5, weight: .medium))
                                     .foregroundStyle(Color.accentColor)
                             }
@@ -599,20 +601,20 @@ struct AddAccountSheet: View {
                     ModernInputField(
                         icon: "person.badge.key",
                         placeholder: selectedPresetId == "outlook"
-                            ? "粘贴微软 Entra ID 应用的 Client ID（如 3a4b5c...）"
-                            : "粘贴 OAuth 桌面应用的 Client ID",
+                            ? L("粘贴微软 Entra ID 应用的 Client ID（如 3a4b5c...）")
+                            : L("粘贴 OAuth 桌面应用的 Client ID"),
                         text: $oauthClientId
                     )
                 }
 
                 if activeOAuthSpec.supportsClientSecret {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("Client Secret（Google 桌面端必填 / 其他可选）")
+                        Text(L("Client Secret（Google 桌面端必填 / 其他可选）"))
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(.secondary)
                         ModernInputField(
                             icon: "lock",
-                            placeholder: "粘贴 OAuth Client Secret（如 GOCSPX-...）",
+                            placeholder: L("粘贴 OAuth Client Secret（如 GOCSPX-...）"),
                             text: $oauthClientSecret,
                             isSecure: true
                         )
@@ -623,7 +625,11 @@ struct AddAccountSheet: View {
                     VStack(alignment: .leading, spacing: 8) {
                         ModernInputField(icon: "link", placeholder: "Authorization Endpoint (https://.../authorize)", text: $customAuthEndpoint)
                         ModernInputField(icon: "arrow.triangle.2.circlepath", placeholder: "Token Endpoint (https://.../token)", text: $customTokenEndpoint)
-                        ModernInputField(icon: "list.bullet", placeholder: "Scopes（空格分隔，如 offline_access mail）", text: $customScopes)
+                        ModernInputField(
+                            icon: "list.bullet",
+                            placeholder: L("Scopes（空格分隔，如 offline_access mail）", en: "Scopes (space-separated, e.g. offline_access mail)", ja: "Scopes（スペース区切り、例：offline_access mail）"),
+                            text: $customScopes
+                        )
                     }
                 }
             }
@@ -637,15 +643,15 @@ struct AddAccountSheet: View {
                                 .foregroundStyle(.green)
                                 .font(.system(size: 15))
                             VStack(alignment: .leading, spacing: 1) {
-                                Text("已通过浏览器完成 OAuth 2.0 授权")
+                                Text(L("已通过浏览器完成 OAuth 2.0 授权"))
                                     .font(.system(size: 12.5, weight: .semibold))
-                                Text(bundle.refreshToken != nil ? "已获得长期 Refresh Token，过期自动静默刷新" : "已获取 Access Token")
+                                Text(bundle.refreshToken != nil ? L("已获得长期 Refresh Token，过期自动静默刷新") : L("已获取 Access Token"))
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                             }
                         }
                         Spacer()
-                        Button("重新授权") {
+                        Button(L("重新授权")) {
                             Task { await startOAuthBrowserSignIn() }
                         }
                         .buttonStyle(.bordered)
@@ -658,14 +664,14 @@ struct AddAccountSheet: View {
                             HStack(spacing: 8) {
                                 if isAuthorizingOAuth {
                                     ProgressView().controlSize(.small)
-                                    Text("等待浏览器授权回调中…")
+                                    Text(L("等待浏览器授权回调中…"))
                                 } else {
                                     Image(systemName: "safari.fill")
                                     Text(selectedPresetId == "outlook"
-                                         ? "前往微软浏览器一键授权登录"
+                                         ? L("前往微软浏览器一键授权登录")
                                          : (selectedPresetId == "gmail"
-                                            ? "前往 Google 浏览器一键授权登录"
-                                            : "打开浏览器完成 OAuth 2.0 登录"))
+                                            ? L("前往 Google 浏览器一键授权登录")
+                                            : L("打开浏览器完成 OAuth 2.0 登录")))
                                         .fontWeight(.semibold)
                                 }
                             }
@@ -679,11 +685,11 @@ struct AddAccountSheet: View {
 
                 if usingBuiltInOAuthClient {
                     HStack {
-                        Label("已内置官方 OAuth 2.0 授权配置，登录后自动填入邮箱并静默续期", systemImage: "checkmark.shield")
+                        Label(L("已内置官方 OAuth 2.0 授权配置，登录后自动填入邮箱并静默续期"), systemImage: "checkmark.shield")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                         Spacer(minLength: 6)
-                        Button("自定义 Client ID") {
+                        Button(L("自定义 Client ID")) {
                             withAnimation(.easeInOut(duration: 0.16)) {
                                 useCustomOAuthClient = true
                             }

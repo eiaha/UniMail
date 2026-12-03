@@ -154,16 +154,22 @@ func TestVaultSQLiteRulesAndMCP14Tools(t *testing.T) {
 }
 
 func TestUpdaterVersionComparison(t *testing.T) {
-	if !services.IsNewerVersion("3.5.1", 28, "3.5.0", 28) {
-		t.Fatal("expected 3.5.1 > 3.5.0")
+	if models.AppVersion != "3.6.0" || models.AppBuild != 29 {
+		t.Fatalf("expected version 3.6.0 build 29, got %s build %d", models.AppVersion, models.AppBuild)
 	}
-	if !services.IsNewerVersion("3.5.0", 29, "3.5.0", 28) {
-		t.Fatal("expected build 29 > build 28")
+	if models.DefaultPreferences().Language != "system" {
+		t.Fatalf("expected default language to be system, got %q", models.DefaultPreferences().Language)
 	}
-	if services.IsNewerVersion("3.5.0", 28, "3.5.0", 28) {
+	if !services.IsNewerVersion("3.6.1", 29, "3.6.0", 29) {
+		t.Fatal("expected 3.6.1 > 3.6.0")
+	}
+	if !services.IsNewerVersion("3.6.0", 30, "3.6.0", 29) {
+		t.Fatal("expected build 30 > build 29")
+	}
+	if services.IsNewerVersion("3.6.0", 29, "3.6.0", 29) {
 		t.Fatal("expected same version & build not newer")
 	}
-	if services.IsNewerVersion("3.4.9", 99, "3.5.0", 28) {
+	if services.IsNewerVersion("3.5.9", 99, "3.6.0", 29) {
 		t.Fatal("expected older version not newer")
 	}
 }

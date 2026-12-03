@@ -7,13 +7,13 @@
   "frontend:dev:watcher": "pnpm run dev",
   "frontend:dev:serverUrl": "auto",
   "author": {
-    "name": "UniMail Contributors",
-    "email": "opensource@unimail.app"
+    "name": "UniMail",
+    "email": "noreply@unimail.51clb.com"
   },
   "info": {
     "companyName": "UniMail",
     "productName": "UniMail",
-    "productVersion": "3.5.0",
+    "productVersion": "3.6.0",
     "copyright": "Copyright © 2026 UniMail",
     "comments": "原生轻量化多账号邮箱客户端与本地 MCP AI 助手"
   }

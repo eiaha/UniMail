@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { ChevronUp, ChevronDown, X, Reply, ReplyAll, Forward, Archive, Trash2 } from 'lucide-react';
 import { MailAccount, MailMessage, MessageDetailResult } from '../types/mail';
 import { api } from '../services/bridge';
+import { useI18n } from '../i18n';
 
 interface StandaloneReaderModalProps {
   messageId: string;
@@ -26,6 +27,7 @@ export const StandaloneReaderModal: React.FC<StandaloneReaderModalProps> = ({
   onArchive,
   onDelete,
 }) => {
+  const { t, tr, locale } = useI18n();
   const [detail, setDetail] = useState<MessageDetailResult | null>(null);
 
   useEffect(() => {
@@ -60,6 +62,7 @@ export const StandaloneReaderModal: React.FC<StandaloneReaderModalProps> = ({
 
   const msg = detail?.message;
   const acc = accounts.find((a) => a.id === msg?.accountId);
+  const sep = tr('、', ', ', '、');
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -70,7 +73,7 @@ export const StandaloneReaderModal: React.FC<StandaloneReaderModalProps> = ({
               type="button"
               className="btn-icon"
               disabled={!canPrev}
-              title="上一封 (Ctrl+↑)"
+              title={t('上一封 (Ctrl+↑)')}
               onClick={() => canPrev && onNavigateId(allMessages[idx - 1].id)}
             >
               <ChevronUp size={16} />
@@ -79,34 +82,34 @@ export const StandaloneReaderModal: React.FC<StandaloneReaderModalProps> = ({
               type="button"
               className="btn-icon"
               disabled={!canNext}
-              title="下一封 (Ctrl+↓)"
+              title={t('下一封 (Ctrl+↓)')}
               onClick={() => canNext && onNavigateId(allMessages[idx + 1].id)}
             >
               <ChevronDown size={16} />
             </button>
             <span style={{ fontSize: 12, color: 'var(--ink-3)', marginLeft: 4 }}>
-              独立阅读窗口 {idx >= 0 ? `(${idx + 1} / ${allMessages.length})` : ''}
+              {t('独立阅读窗口')} {idx >= 0 ? `(${idx + 1} / ${allMessages.length})` : ''}
             </span>
           </div>
 
           {msg && (
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               <button type="button" className="btn" onClick={() => onReply(msg, false)}>
-                <Reply size={13} /> 回复
+                <Reply size={13} /> {t('回复')}
               </button>
               <button type="button" className="btn" onClick={() => onReply(msg, true)}>
-                <ReplyAll size={13} /> 全部回复
+                <ReplyAll size={13} /> {t('全部回复')}
               </button>
               <button type="button" className="btn" onClick={() => onForward(msg)}>
-                <Forward size={13} /> 转发
+                <Forward size={13} /> {t('转发')}
               </button>
-              <button type="button" className="btn-icon" onClick={() => { onArchive(msg); onClose(); }} title="归档">
+              <button type="button" className="btn-icon" onClick={() => { onArchive(msg); onClose(); }} title={t('归档')}>
                 <Archive size={15} />
               </button>
-              <button type="button" className="btn-icon btn-danger" onClick={() => { onDelete(msg); onClose(); }} title="删除">
+              <button type="button" className="btn-icon btn-danger" onClick={() => { onDelete(msg); onClose(); }} title={t('删除')}>
                 <Trash2 size={15} />
               </button>
-              <button type="button" className="btn-icon" onClick={onClose} title="关闭 (Esc)">
+              <button type="button" className="btn-icon" onClick={onClose} title={t('关闭 (Esc)')}>
                 <X size={16} />
               </button>
             </div>
@@ -115,22 +118,22 @@ export const StandaloneReaderModal: React.FC<StandaloneReaderModalProps> = ({
 
         <div className="reader-scroll" style={{ background: 'var(--bg-paper)' }}>
           {!msg ? (
-            <div style={{ padding: 40, textAlign: 'center', color: 'var(--ink-3)' }}>正在加载邮件内容…</div>
+            <div style={{ padding: 40, textAlign: 'center', color: 'var(--ink-3)' }}>{t('正在加载邮件内容…')}</div>
           ) : (
             <>
               <div style={{ fontSize: 12, color: 'var(--ink-3)', marginBottom: 6 }}>
-                {acc?.displayName} ({acc?.emailAddress}) · {new Date(msg.date).toLocaleString('zh-CN')}
+                {acc?.displayName} ({acc?.emailAddress}) · {new Date(msg.date).toLocaleString(locale)}
               </div>
               <h1 className="reader-subject">{msg.subject}</h1>
               <div style={{ fontSize: 13, color: 'var(--ink-2)', marginBottom: 16, paddingBottom: 12, borderBottom: '1px solid var(--hairline)' }}>
-                发件人：<strong>{msg.from.name || msg.from.address}</strong> &lt;{msg.from.address}&gt;
+                {tr('发件人：', 'From: ', '差出人：')}<strong>{msg.from.name || msg.from.address}</strong> &lt;{msg.from.address}&gt;
                 <br />
-                收件人：{msg.to.map((t) => t.name || t.address).join('、')}
+                {tr('收件人：', 'To: ', '宛先：')}{msg.to.map((r) => r.name || r.address).join(sep)}
               </div>
               {detail?.preparedHtml ? (
                 <div style={{ background: '#fff', borderRadius: 12, padding: 14, border: '1px solid var(--hairline)' }}>
                   <iframe
-                    title="独立窗口正文"
+                    title={t('独立窗口正文')}
                     className="reader-iframe"
                     style={{ minHeight: 460 }}
                     sandbox="allow-popups allow-popups-to-escape-sandbox"

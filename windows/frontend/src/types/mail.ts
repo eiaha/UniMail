@@ -210,7 +210,10 @@ export interface ContactSummary {
   isVip: boolean;
 }
 
+export type AppLanguagePref = 'system' | 'zh-Hans' | 'en' | 'ja';
+
 export interface AppPreferences {
+  language: AppLanguagePref;
   appearance: 'system' | 'light' | 'dark';
   visualVibe: VisualVibeId;
   listDensity: 'compact' | 'comfortable' | 'spacious';

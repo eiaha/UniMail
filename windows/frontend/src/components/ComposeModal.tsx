@@ -4,6 +4,7 @@ import {
   ComposeDraftInit, EmailAddress, MailAccount, MailTemplate, OutgoingAttachment,
 } from '../types/mail';
 import { api } from '../services/bridge';
+import { useI18n } from '../i18n';
 
 interface ComposeModalProps {
   init: ComposeDraftInit;
@@ -42,7 +43,7 @@ const TokenInput: React.FC<{
 
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 14px', borderBottom: '1px solid var(--hairline)' }}>
-      <span style={{ width: 48, fontSize: 12.5, color: 'var(--ink-3)', flexShrink: 0 }}>{label}</span>
+      <span style={{ width: 54, fontSize: 12.5, color: 'var(--ink-3)', flexShrink: 0 }}>{label}</span>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, flex: 1, alignItems: 'center' }}>
         {tokens.map((t) => {
           const valid = emailRe.test(t.address);
@@ -102,6 +103,7 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
   onClose,
   onSent,
 }) => {
+  const { t, tr, locale } = useI18n();
   const [accountId, setAccountId] = useState(init.accountId || accounts[0]?.id || '');
   const [to, setTo] = useState<EmailAddress[]>(init.to);
   const [cc, setCc] = useState<EmailAddress[]>(init.cc);
@@ -142,14 +144,14 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
   };
 
   const applyTemplate = (tpl: MailTemplate) => {
-    const today = new Date().toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric' });
-    const sender = activeAccount?.displayName || '我';
-    const recipient = to[0]?.name || to[0]?.address?.split('@')[0] || '您好';
+    const today = new Date().toLocaleDateString(locale, { year: 'numeric', month: 'long', day: 'numeric' });
+    const sender = activeAccount?.displayName || t('我');
+    const recipient = to[0]?.name || to[0]?.address?.split('@')[0] || tr('您好', 'there', 'ご担当者様');
     const replaceVars = (s: string) =>
       s
-        .replace(/\{\{日期\}\}/g, today)
-        .replace(/\{\{发件人\}\}/g, sender)
-        .replace(/\{\{收件人\}\}/g, recipient);
+        .replace(/\{\{(日期|date)\}\}/gi, today)
+        .replace(/\{\{(发件人|sender)\}\}/gi, sender)
+        .replace(/\{\{(收件人|recipient)\}\}/gi, recipient);
     if (!subject.trim()) setSubject(replaceVars(tpl.subject));
     setBodyText((prev) => (prev.trim() ? `${prev}\n\n${replaceVars(tpl.body)}` : replaceVars(tpl.body)));
     setShowTemplates(false);
@@ -175,7 +177,7 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
         to,
         cc,
         bcc,
-        subject: subject || '(无主题草稿)',
+        subject: subject || t('(无主题草稿)'),
         textBody: plain,
         htmlBody,
         inReplyTo: init.inReplyTo,
@@ -183,7 +185,7 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
         draftMessageId: draftId,
       });
       setDraftId(id);
-      onSent('已保存到草稿箱');
+      onSent(t('已保存到草稿箱'));
     } catch (e) {
       setErrMsg(String(e));
     }
@@ -191,11 +193,11 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
 
   const handleSend = async () => {
     if (to.length === 0) {
-      setErrMsg('请至少填写一位有效收件人');
+      setErrMsg(t('请至少填写一位有效收件人'));
       return;
     }
-    if (to.some((t) => !emailRe.test(t.address))) {
-      setErrMsg('收件人中包含格式不正确的邮箱地址');
+    if (to.some((r) => !emailRe.test(r.address))) {
+      setErrMsg(t('收件人中包含格式不正确的邮箱地址'));
       return;
     }
     setErrMsg('');
@@ -208,7 +210,7 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
         to,
         cc,
         bcc,
-        subject: subject || '(无主题)',
+        subject: subject || t('(无主题)'),
         textBody: plain,
         htmlBody,
         inReplyTo: init.inReplyTo,
@@ -216,7 +218,7 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
         attachments: allAtts,
         draftMessageId: draftId,
       });
-      onSent('邮件已发送');
+      onSent(t('邮件已发送'));
       onClose();
     } catch (e) {
       setErrMsg(String(e));
@@ -243,7 +245,13 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
         <div className="reader-toolbar" style={{ background: 'var(--bg-chrome)' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <strong>
-              {init.mode === 'reply' ? '回复邮件' : init.mode === 'replyAll' ? '全部回复' : init.mode === 'forward' ? '转发邮件' : '撰写新邮件'}
+              {init.mode === 'reply'
+                ? t('回复邮件')
+                : init.mode === 'replyAll'
+                  ? t('全部回复')
+                  : init.mode === 'forward'
+                    ? t('转发邮件')
+                    : t('撰写新邮件')}
             </strong>
             <select
               className="input-field"
@@ -253,19 +261,19 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
             >
               {accounts.map((a) => (
                 <option key={a.id} value={a.id}>
-                  发件人：{a.displayName} &lt;{a.emailAddress}&gt;
+                  {tr('发件人：', 'From: ', '差出人：')}{a.displayName} &lt;{a.emailAddress}&gt;
                 </option>
               ))}
             </select>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <button type="button" className="btn" onClick={handleSaveDraft}>
-              <Save size={13} /> 存草稿
+              <Save size={13} /> {t('存草稿')}
             </button>
             <button type="button" className="btn btn-primary" disabled={sending} onClick={() => void handleSend()}>
-              <Send size={13} /> {sending ? '发送中…' : '发送 (Ctrl+Enter)'}
+              <Send size={13} /> {sending ? t('发送中…') : t('发送 (Ctrl+Enter)')}
             </button>
-            <button type="button" className="btn-icon" onClick={onClose} title="关闭">
+            <button type="button" className="btn-icon" onClick={onClose} title={t('关闭')}>
               <X size={16} />
             </button>
           </div>
@@ -280,29 +288,29 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
         {/* Recipients & Subject */}
         <div>
           <div style={{ position: 'relative' }}>
-            <TokenInput label="收件人" tokens={to} onChange={setTo} placeholder="输入邮箱地址后按回车或逗号确认" />
+            <TokenInput label={t('收件人')} tokens={to} onChange={setTo} placeholder={t('输入邮箱地址后按回车或逗号确认')} />
             {!showCcBcc && (
               <button
                 type="button"
                 style={{ position: 'absolute', right: 12, top: 8, border: 'none', background: 'transparent', fontSize: 11.5, color: 'var(--accent)' }}
                 onClick={() => setShowCcBcc(true)}
               >
-                抄送 / 密送
+                {t('抄送 / 密送')}
               </button>
             )}
           </div>
           {showCcBcc && (
             <>
-              <TokenInput label="抄送" tokens={cc} onChange={setCc} placeholder="抄送邮箱..." />
-              <TokenInput label="密送" tokens={bcc} onChange={setBcc} placeholder="密送邮箱..." />
+              <TokenInput label={t('抄送')} tokens={cc} onChange={setCc} placeholder={t('抄送邮箱...')} />
+              <TokenInput label={t('密送')} tokens={bcc} onChange={setBcc} placeholder={t('密送邮箱...')} />
             </>
           )}
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '7px 14px', borderBottom: '1px solid var(--hairline)' }}>
-            <span style={{ width: 48, fontSize: 12.5, color: 'var(--ink-3)', flexShrink: 0 }}>主题</span>
+            <span style={{ width: 54, fontSize: 12.5, color: 'var(--ink-3)', flexShrink: 0 }}>{t('主题')}</span>
             <input
               type="text"
               value={subject}
-              placeholder="输入邮件主题..."
+              placeholder={t('输入邮件主题...')}
               onChange={(e) => setSubject(e.target.value)}
               style={{ border: 'none', outline: 'none', background: 'transparent', color: 'var(--ink)', fontSize: 14, fontWeight: 600, flex: 1 }}
             />
@@ -311,38 +319,38 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
 
         {/* Formatting & Tools Strip */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '6px 14px', borderBottom: '1px solid var(--hairline)', background: 'var(--bg-list)', position: 'relative' }}>
-          <button type="button" className="btn-icon" title="加粗提示" onClick={() => insertSnippet('**重点内容**')}>
+          <button type="button" className="btn-icon" title={t('加粗提示')} onClick={() => insertSnippet(tr('**重点内容**', '**important**', '**重要**'))}>
             <Bold size={14} />
           </button>
-          <button type="button" className="btn-icon" title="斜体提示" onClick={() => insertSnippet('_备注_')}>
+          <button type="button" className="btn-icon" title={t('斜体提示')} onClick={() => insertSnippet(tr('_备注_', '_note_', '_メモ_'))}>
             <Italic size={14} />
           </button>
-          <button type="button" className="btn-icon" title="列表项" onClick={() => insertSnippet('\n- ')}>
+          <button type="button" className="btn-icon" title={t('列表项')} onClick={() => insertSnippet('\n- ')}>
             <List size={14} />
           </button>
           <div style={{ width: 1, height: 16, background: 'var(--hairline)', margin: '0 4px' }} />
           <input ref={fileInputRef} type="file" multiple hidden onChange={(e) => void handleAttachFiles(e.target.files)} />
           <button type="button" className="btn" style={{ padding: '3px 9px', fontSize: 12 }} onClick={() => fileInputRef.current?.click()}>
-            <Paperclip size={13} /> 添加附件
+            <Paperclip size={13} /> {t('添加附件')}
           </button>
           <button type="button" className="btn" style={{ padding: '3px 9px', fontSize: 12 }} onClick={() => setShowTemplates((v) => !v)}>
-            <FileCode2 size={13} /> 套用模板
+            <FileCode2 size={13} /> {t('套用模板')}
           </button>
 
           {showTemplates && (
             <div className="popover-panel" style={{ left: 160, right: 'auto', top: 36, width: 300 }}>
-              <strong style={{ fontSize: 12.5 }}>选择发信模板</strong>
-              {templates.map((t) => (
+              <strong style={{ fontSize: 12.5 }}>{t('选择发信模板')}</strong>
+              {templates.map((tpl) => (
                 <button
-                  key={t.id}
+                  key={tpl.id}
                   type="button"
                   className="sidebar-item"
                   style={{ padding: '6px 8px' }}
-                  onClick={() => applyTemplate(t)}
+                  onClick={() => applyTemplate(tpl)}
                 >
                   <div>
-                    <div style={{ fontSize: 12.5, fontWeight: 600 }}>{t.name}</div>
-                    <div style={{ fontSize: 11, color: 'var(--ink-3)' }}>{t.category}</div>
+                    <div style={{ fontSize: 12.5, fontWeight: 600 }}>{tpl.name}</div>
+                    <div style={{ fontSize: 11, color: 'var(--ink-3)' }}>{tpl.category}</div>
                   </div>
                 </button>
               ))}
@@ -377,7 +385,7 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
           <textarea
             value={bodyText}
             onChange={(e) => setBodyText(e.target.value)}
-            placeholder="在此输入正文内容..."
+            placeholder={t('在此输入正文内容...')}
             style={{
               flex: init.quotedHtml ? '0 0 44%' : '1 1 auto',
               border: 'none',
@@ -394,10 +402,10 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
           {init.quotedHtml && (
             <div style={{ flex: '1 1 56%', borderTop: '1px solid var(--hairline)', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
               <div style={{ padding: '5px 14px', fontSize: 11.5, color: 'var(--ink-3)', background: 'var(--bg-list)', borderBottom: '1px solid var(--hairline)' }}>
-                原始 HTML 引用实时预览（发送时将 100% 保留表格、样式与内嵌图片）
+                {t('原始 HTML 引用实时预览（发送时将 100% 保留表格、样式与内嵌图片）')}
               </div>
               <iframe
-                title="引用预览"
+                title={t('引用预览')}
                 style={{ flex: 1, width: '100%', border: 'none', background: '#fff' }}
                 sandbox="allow-popups"
                 srcDoc={`<!DOCTYPE html><html><head><meta charset="utf-8"><style>body{margin:12px;font-family:"Segoe UI","Microsoft YaHei UI",sans-serif;font-size:13.5px;line-height:1.6;color:#1d1d1f;}img{max-width:100%;height:auto;}</style></head><body>${init.quotedHtml}</body></html>`}

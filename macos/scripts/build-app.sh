@@ -56,7 +56,13 @@ cat > "$APP_BUNDLE/Contents/Info.plist" << 'EOF'
 <plist version="1.0">
 <dict>
     <key>CFBundleDevelopmentRegion</key>
-    <string>zh-Hans</string>
+    <string>en</string>
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>en</string>
+        <string>zh-Hans</string>
+        <string>ja</string>
+    </array>
     <key>CFBundleDisplayName</key>
     <string>UniMail</string>
     <key>CFBundleExecutable</key>
@@ -72,9 +78,9 @@ cat > "$APP_BUNDLE/Contents/Info.plist" << 'EOF'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>3.5.0</string>
+    <string>3.6.0</string>
     <key>CFBundleVersion</key>
-    <string>27</string>
+    <string>29</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>

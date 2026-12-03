@@ -1,4 +1,5 @@
 import { AccountColor, VisualVibeId } from '../types/mail';
+import type { ResolvedLang } from '../i18n';
 
 export interface ThemePalette {
   chrome: string;
@@ -19,10 +20,19 @@ export interface CuratedTheme {
   id: VisualVibeId;
   name: string;
   subtitle: string;
+  localizedName: Record<ResolvedLang, string>;
+  localizedSubtitle: Record<ResolvedLang, string>;
   headingFont?: string;
   swatch: [string, string, string];
   light: ThemePalette;
   dark: ThemePalette;
+}
+
+export function getThemeText(theme: CuratedTheme, lang: ResolvedLang): { name: string; subtitle: string } {
+  return {
+    name: theme.localizedName[lang] ?? theme.name,
+    subtitle: theme.localizedSubtitle[lang] ?? theme.subtitle,
+  };
 }
 
 export const ACCOUNT_COLOR_HEX: Record<AccountColor, string> = {
@@ -41,6 +51,8 @@ export const CURATED_THEMES: CuratedTheme[] = [
     id: 'swiss',
     name: '极简瑞士',
     subtitle: '清爽克制 · 原生高效',
+    localizedName: { 'zh-Hans': '极简瑞士', en: 'Minimal Swiss', ja: 'ミニマルスイス' },
+    localizedSubtitle: { 'zh-Hans': '清爽克制 · 原生高效', en: 'Crisp restraint · Native clarity', ja: '端正で明快 · ネイティブ効率' },
     swatch: ['#f5f6f8', '#ffffff', '#0071e3'],
     light: {
       chrome: '#f4f5f7',
@@ -75,6 +87,8 @@ export const CURATED_THEMES: CuratedTheme[] = [
     id: 'aurora',
     name: '流光暗夜',
     subtitle: '流动光晕 · 紫蓝星云',
+    localizedName: { 'zh-Hans': '流光暗夜', en: 'Aurora Night', ja: 'オーロラナイト' },
+    localizedSubtitle: { 'zh-Hans': '流动光晕 · 紫蓝星云', en: 'Fluid aura · Violet nebula', ja: '揺らぐ光彩 · 紫青の星雲' },
     swatch: ['#15172f', '#5e5ce6', '#2eb8f5'],
     light: {
       chrome: '#e9e7fb',
@@ -109,6 +123,8 @@ export const CURATED_THEMES: CuratedTheme[] = [
     id: 'warmPaper',
     name: '暖纸手账',
     subtitle: '温暖书纸 · 衬线阅读',
+    localizedName: { 'zh-Hans': '暖纸手账', en: 'Warm Paper', ja: 'ウォームペーパー' },
+    localizedSubtitle: { 'zh-Hans': '温暖书纸 · 衬线阅读', en: 'Tactile paper · Serif editorial', ja: '温かな紙面 · 明朝体リーディング' },
     headingFont: '"Georgia", "Songti SC", "STSong", "SimSun", serif',
     swatch: ['#e7dec9', '#fbf5e8', '#b86b27'],
     light: {
@@ -144,6 +160,8 @@ export const CURATED_THEMES: CuratedTheme[] = [
     id: 'cyberMono',
     name: '终端极客',
     subtitle: '等宽锐利 · 霓虹青绿',
+    localizedName: { 'zh-Hans': '终端极客', en: 'Cyber Mono', ja: 'サイバーモノ' },
+    localizedSubtitle: { 'zh-Hans': '等宽锐利 · 霓虹青绿', en: 'Sharp monospace · Neon cyan', ja: '等幅シャープ · ネオンシアン' },
     headingFont: 'ui-monospace, "Cascadia Code", "Consolas", monospace',
     swatch: ['#0b131b', '#0dd1c2', '#148ceb'],
     light: {
@@ -179,6 +197,8 @@ export const CURATED_THEMES: CuratedTheme[] = [
     id: 'inkBamboo',
     name: '松烟墨韵',
     subtitle: '东方竹青 · 宣纸护眼',
+    localizedName: { 'zh-Hans': '松烟墨韵', en: 'Ink Bamboo', ja: '松煙墨韻' },
+    localizedSubtitle: { 'zh-Hans': '东方竹青 · 宣纸护眼', en: 'Calm jade green · Gentle on eyes', ja: '静謐な竹青 · 目に優しい和紙調' },
     swatch: ['#dfece5', '#f3f8f5', '#228b69'],
     light: {
       chrome: '#dfece5',
@@ -213,6 +233,8 @@ export const CURATED_THEMES: CuratedTheme[] = [
     id: 'sakuraCream',
     name: '樱花奶霜',
     subtitle: '柔雾樱粉 · 轻盈奶霜',
+    localizedName: { 'zh-Hans': '樱花奶霜', en: 'Sakura Cream', ja: '桜クリーム' },
+    localizedSubtitle: { 'zh-Hans': '柔雾樱粉 · 轻盈奶霜', en: 'Soft blossom · Airy cream', ja: '柔らかな桜色 · 軽やかなクリーム' },
     swatch: ['#f9eaef', '#fff8fa', '#db547e'],
     light: {
       chrome: '#f9eaef',
@@ -247,6 +269,8 @@ export const CURATED_THEMES: CuratedTheme[] = [
     id: 'amberSunset',
     name: '琥珀日落',
     subtitle: '暖杏金沙 · 落日琥珀',
+    localizedName: { 'zh-Hans': '琥珀日落', en: 'Amber Sunset', ja: 'アンバーサンセット' },
+    localizedSubtitle: { 'zh-Hans': '暖杏金沙 · 落日琥珀', en: 'Warm apricot · Golden dusk', ja: '温かな杏色 · 夕暮れの琥珀' },
     swatch: ['#f9e9da', '#fff8f1', '#d96b1f'],
     light: {
       chrome: '#f9e9da',
@@ -281,6 +305,8 @@ export const CURATED_THEMES: CuratedTheme[] = [
     id: 'oceanMidnight',
     name: '深海午夜',
     subtitle: '冰川雾蓝 · 静谧专注',
+    localizedName: { 'zh-Hans': '深海午夜', en: 'Ocean Midnight', ja: 'オーシャンミッドナイト' },
+    localizedSubtitle: { 'zh-Hans': '冰川雾蓝 · 静谧专注', en: 'Glacial blue · Deep focus', ja: '氷河の霧青 · 静かな集中' },
     swatch: ['#0f1829', '#3b82f6', '#dbeafe'],
     light: {
       chrome: '#e0ebf8',

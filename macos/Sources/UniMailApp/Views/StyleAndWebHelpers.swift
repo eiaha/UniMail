@@ -125,31 +125,60 @@ func highlightedSearchText(_ text: String, query: String, highlightColor: Color 
     return attr
 }
 
+@MainActor
 enum MailDateFormatter {
     private static let timeFmt: DateFormatter = {
         let f = DateFormatter()
-        f.locale = Locale(identifier: "zh_CN")
+        f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "HH:mm"
         return f
     }()
 
-    private static let monthDayFmt: DateFormatter = {
+    private static let monthDayZH: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "zh_CN")
         f.dateFormat = "M月d日"
         return f
     }()
 
+    private static let monthDayEN: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US")
+        f.dateFormat = "MMM d"
+        return f
+    }()
+
+    private static let monthDayJA: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "ja_JP")
+        f.dateFormat = "M月d日"
+        return f
+    }()
+
     private static let fullDateFmt: DateFormatter = {
         let f = DateFormatter()
-        f.locale = Locale(identifier: "zh_CN")
+        f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyy/M/d"
         return f
     }()
 
-    private static let fullDateTimeFmt: DateFormatter = {
+    private static let fullDateTimeZH: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "yyyy年M月d日 HH:mm"
+        return f
+    }()
+
+    private static let fullDateTimeEN: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US")
+        f.dateFormat = "MMM d, yyyy HH:mm"
+        return f
+    }()
+
+    private static let fullDateTimeJA: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "ja_JP")
         f.dateFormat = "yyyy年M月d日 HH:mm"
         return f
     }()
@@ -159,24 +188,37 @@ enum MailDateFormatter {
         if cal.isDateInToday(date) {
             return timeFmt.string(from: date)
         } else if cal.isDateInYesterday(date) {
-            return "昨天 " + timeFmt.string(from: date)
+            let t = timeFmt.string(from: date)
+            return L("昨天 \(t)", en: "Yesterday \(t)", ja: "昨日 \(t)")
         } else if cal.component(.year, from: date) == cal.component(.year, from: Date()) {
-            return monthDayFmt.string(from: date)
+            switch L10n.shared.resolved {
+            case .zhHans: return monthDayZH.string(from: date)
+            case .en: return monthDayEN.string(from: date)
+            case .ja: return monthDayJA.string(from: date)
+            }
         } else {
             return fullDateFmt.string(from: date)
         }
     }
 
     static func fullDateTime(_ date: Date) -> String {
-        fullDateTimeFmt.string(from: date)
+        switch L10n.shared.resolved {
+        case .zhHans: return fullDateTimeZH.string(from: date)
+        case .en: return fullDateTimeEN.string(from: date)
+        case .ja: return fullDateTimeJA.string(from: date)
+        }
     }
 
     static func relativeSyncTime(_ date: Date?) -> String {
-        guard let date else { return "尚未同步" }
+        guard let date else { return L("尚未同步", en: "Not synced", ja: "未同期") }
         let diff = Date().timeIntervalSince(date)
-        if diff < 60 { return "刚刚同步" }
-        if diff < 3600 { return "\(Int(diff / 60)) 分钟前同步" }
-        return "\(timeFmt.string(from: date)) 同步"
+        if diff < 60 { return L("刚刚同步", en: "Synced just now", ja: "たった今同期") }
+        if diff < 3600 {
+            let mins = Int(diff / 60)
+            return L("\(mins) 分钟前同步", en: "Synced \(mins)m ago", ja: "\(mins)分前に同期")
+        }
+        let t = timeFmt.string(from: date)
+        return L("\(t) 同步", en: "Synced \(t)", ja: "\(t) に同期")
     }
 }
 

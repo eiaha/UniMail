@@ -949,6 +949,9 @@ func (s *MailStore) LoadPreferences() models.AppPreferences {
 	if err := s.db.QueryRow(`SELECT value FROM kv_settings WHERE key = 'preferences'`).Scan(&val); err == nil && val != "" {
 		_ = json.Unmarshal([]byte(val), &prefs)
 	}
+	if prefs.Language == "" {
+		prefs.Language = "system"
+	}
 	return prefs
 }
 

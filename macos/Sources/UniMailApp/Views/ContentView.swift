@@ -12,6 +12,7 @@ struct ContentView: View {
     }
 
     var body: some View {
+        let _ = L10n.shared.resolved
         ZStack(alignment: .bottom) {
             VStack(spacing: 0) {
                 // Single razor-slim 34pt native top bar (traffic lights left, compact small icons far right)
@@ -27,7 +28,7 @@ struct ContentView: View {
                     HStack(spacing: 10) {
                         Image(systemName: "arrow.down.circle.fill")
                             .foregroundStyle(Color.accentColor)
-                        Text("发现新版本 UniMail v\(release.version)")
+                        Text(L("发现新版本 UniMail v\(release.version)", en: "New version available: UniMail v\(release.version)", ja: "新バージョン UniMail v\(release.version) が利用可能"))
                             .font(.system(size: 12.5, weight: .semibold))
                         if let notes = release.notes, !notes.isEmpty {
                             Text(notes)
@@ -39,7 +40,7 @@ struct ContentView: View {
                         Button {
                             Task { await AppUpdateService.shared.downloadAndInstallUpdate() }
                         } label: {
-                            Text(AppUpdateService.shared.isDownloading ? "正在下载…" : "下载并安装")
+                            Text(AppUpdateService.shared.isDownloading ? L("正在下载…") : L("下载并安装"))
                                 .font(.system(size: 11.5, weight: .semibold))
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 4)
@@ -113,7 +114,13 @@ struct ContentView: View {
                         .font(.system(size: 12.5))
                         .foregroundStyle(Color.accentColor)
 
-                    Text("正在通过「\(pending.accountName)」发送给 \(pending.recipientSummary)（\(pending.remainingSeconds)s）…")
+                    Text(
+                        L(
+                            "正在通过「\(pending.accountName)」发送给 \(pending.recipientSummary)（\(pending.remainingSeconds)s）…",
+                            en: "Sending to \(pending.recipientSummary) via \(pending.accountName) (\(pending.remainingSeconds)s)…",
+                            ja: "「\(pending.accountName)」から \(pending.recipientSummary) へ送信中（\(pending.remainingSeconds)秒）…"
+                        )
+                    )
                         .font(.system(size: 12.5, weight: .medium))
                         .monospacedDigit()
                         .lineLimit(1)
@@ -121,7 +128,7 @@ struct ContentView: View {
                     Button {
                         viewModel.sendPendingImmediately()
                     } label: {
-                        Text("立即发送")
+                        Text(L("立即发送"))
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(.secondary)
                     }
@@ -130,7 +137,7 @@ struct ContentView: View {
                     Button {
                         viewModel.cancelPendingSendAndReopen()
                     } label: {
-                        Text("撤销发送")
+                        Text(L("撤销发送"))
                             .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 10)
@@ -163,7 +170,7 @@ struct ContentView: View {
                         Button {
                             Task { await viewModel.undoLastDelete() }
                         } label: {
-                            Text("撤销 ⌘Z")
+                            Text(L("撤销 ⌘Z"))
                                 .font(.system(size: 11.5, weight: .semibold))
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 9)
@@ -286,7 +293,7 @@ private struct TopChromeBar: View {
                 if !viewModel.accounts.isEmpty {
                     CompactTopIconButton(
                         systemName: "sidebar.left",
-                        helpText: showSidebar ? "收起侧边栏" : "展开侧边栏"
+                        helpText: showSidebar ? L("收起侧边栏") : L("展开侧边栏")
                     ) {
                         withAnimation(.easeInOut(duration: 0.18)) {
                             if viewModel.isZenFocusMode {
@@ -321,77 +328,99 @@ private struct TopChromeBar: View {
                             .frame(width: 24, height: 24)
                         }
                         .buttonStyle(CompactTopHoverStyle())
-                        .help("同步全部邮箱 (⌘R)")
+                        .help(L("同步全部邮箱 (⌘R)"))
 
                         CompactTopIconButton(
                             systemName: "square.and.pencil",
-                            helpText: "新建邮件 (⌘N)"
+                            helpText: L("新建邮件 (⌘N)")
                         ) {
                             viewModel.openCompose()
                         }
 
                         CompactTopIconButton(
                             systemName: "command",
-                            helpText: "快捷命令面板 (⌘K)"
+                            helpText: L("快捷命令面板 (⌘K)")
                         ) {
                             viewModel.showingCommandPalette = true
                         }
 
                         CompactTopIconButton(
                             systemName: "plus",
-                            helpText: "添加邮箱账号 (⌘⇧A)"
+                            helpText: L("添加邮箱账号 (⌘⇧A)")
                         ) {
                             viewModel.requestAddAccountFlow()
                         }
 
                         // Compact Display & Preferences Menu
                         Menu {
-                            Section("主题与外观") {
+                            Section(L("主题与外观")) {
                                 Button {
                                     viewModel.openTool(.themes)
                                 } label: {
-                                    Label("打开主题与外观画廊（8 套预览）…", systemImage: "paintpalette.fill")
+                                    Label(L("打开主题与外观画廊（8 套预览）…"), systemImage: "paintpalette.fill")
                                 }
-                                Menu("快速切换：\(viewModel.visualVibe.rawValue)") {
+                                Menu(L("快速切换：\(viewModel.visualVibe.localizedTitle)", en: "Theme: \(viewModel.visualVibe.localizedTitle)", ja: "テーマ：\(viewModel.visualVibe.localizedTitle)")) {
                                     ForEach(VisualVibe.allCases) { vibe in
                                         Button {
                                             withAnimation(.easeInOut(duration: 0.26)) {
                                                 viewModel.visualVibe = vibe
                                             }
-                                            viewModel.showBanner("已切换主题风格：\(vibe.rawValue)（\(vibe.subtitle)）", isError: false)
+                                            viewModel.showBanner(
+                                                L("已切换主题风格：\(vibe.localizedTitle)（\(vibe.localizedSubtitle)）", en: "Theme switched to \(vibe.localizedTitle)", ja: "テーマを変更しました：\(vibe.localizedTitle)"),
+                                                isError: false
+                                            )
                                         } label: {
                                             if viewModel.visualVibe == vibe {
-                                                Label("\(vibe.rawValue) · \(vibe.subtitle)", systemImage: "checkmark")
+                                                Label("\(vibe.localizedTitle) · \(vibe.localizedSubtitle)", systemImage: "checkmark")
                                             } else {
-                                                Label("\(vibe.rawValue) · \(vibe.subtitle)", systemImage: vibe.symbol)
+                                                Label("\(vibe.localizedTitle) · \(vibe.localizedSubtitle)", systemImage: vibe.symbol)
                                             }
                                         }
                                     }
                                 }
+                                Menu {
+                                    ForEach(AppLanguage.allCases) { lang in
+                                        Button {
+                                            L10n.shared.preference = lang
+                                            viewModel.showBanner(
+                                                L("已切换界面语言：\(lang.displayName)", en: "Language set to \(lang.displayName)", ja: "表示言語を変更しました：\(lang.displayName)"),
+                                                isError: false
+                                            )
+                                        } label: {
+                                            if L10n.shared.preference == lang {
+                                                Label(lang.displayName, systemImage: "checkmark")
+                                            } else {
+                                                Text(lang.displayName)
+                                            }
+                                        }
+                                    }
+                                } label: {
+                                    Label(L("语言 / Language / 言語", en: "Language / 语言 / 言語", ja: "言語 / Language / 语言"), systemImage: "globe")
+                                }
                             }
-                            Section("明暗外观与密度") {
-                                Menu("外观：\(viewModel.appearance.rawValue)") {
+                            Section(L("明暗外观与密度")) {
+                                Menu(L("外观：\(viewModel.appearance.localizedTitle)", en: "Appearance: \(viewModel.appearance.localizedTitle)", ja: "外観：\(viewModel.appearance.localizedTitle)")) {
                                     ForEach(AppAppearance.allCases) { mode in
                                         Button {
                                             viewModel.appearance = mode
                                         } label: {
                                             if viewModel.appearance == mode {
-                                                Label(mode.rawValue, systemImage: "checkmark")
+                                                Label(mode.localizedTitle, systemImage: "checkmark")
                                             } else {
-                                                Text(mode.rawValue)
+                                                Text(mode.localizedTitle)
                                             }
                                         }
                                     }
                                 }
-                                Menu("列表密度：\(viewModel.listDensity.rawValue)") {
+                                Menu(L("列表密度：\(viewModel.listDensity.localizedTitle)", en: "Density: \(viewModel.listDensity.localizedTitle)", ja: "密度：\(viewModel.listDensity.localizedTitle)")) {
                                     ForEach(ListDensity.allCases) { d in
                                         Button {
                                             viewModel.listDensity = d
                                         } label: {
                                             if viewModel.listDensity == d {
-                                                Label(d.rawValue, systemImage: "checkmark")
+                                                Label(d.localizedTitle, systemImage: "checkmark")
                                             } else {
-                                                Text(d.rawValue)
+                                                Text(d.localizedTitle)
                                             }
                                         }
                                     }
@@ -400,21 +429,21 @@ private struct TopChromeBar: View {
                                     viewModel.groupByConversation.toggle()
                                 } label: {
                                     Label(
-                                        viewModel.groupByConversation ? "按同主题会话折叠（开）" : "按同主题会话折叠（关）",
+                                        viewModel.groupByConversation ? L("按同主题会话折叠（开）") : L("按同主题会话折叠（关）"),
                                         systemImage: viewModel.groupByConversation ? "checkmark" : "bubble.left.and.bubble.right"
                                     )
                                 }
                             }
-                            Section("自动收信与提醒") {
-                                Menu("收信频率：\(viewModel.autoSyncInterval.shortLabel)") {
+                            Section(L("自动收信与提醒")) {
+                                Menu(L("收信频率：\(viewModel.autoSyncInterval.localizedShortLabel)", en: "Sync: \(viewModel.autoSyncInterval.localizedShortLabel)", ja: "同期：\(viewModel.autoSyncInterval.localizedShortLabel)")) {
                                     ForEach(AutoSyncInterval.allCases) { interval in
                                         Button {
                                             viewModel.autoSyncInterval = interval
                                         } label: {
                                             if viewModel.autoSyncInterval == interval {
-                                                Label(interval.displayName, systemImage: "checkmark")
+                                                Label(interval.localizedDisplayName, systemImage: "checkmark")
                                             } else {
-                                                Text(interval.displayName)
+                                                Text(interval.localizedDisplayName)
                                             }
                                         }
                                     }
@@ -423,7 +452,7 @@ private struct TopChromeBar: View {
                                     viewModel.enableIMAPIdlePush.toggle()
                                 } label: {
                                     Label(
-                                        viewModel.enableIMAPIdlePush ? "IMAP IDLE 实时推送（开）" : "IMAP IDLE 实时推送（关）",
+                                        viewModel.enableIMAPIdlePush ? L("IMAP IDLE 实时推送（开）") : L("IMAP IDLE 实时推送（关）"),
                                         systemImage: viewModel.enableIMAPIdlePush ? "checkmark" : "bolt.slash"
                                     )
                                 }
@@ -431,7 +460,7 @@ private struct TopChromeBar: View {
                                     viewModel.enableNewMailNotifications.toggle()
                                 } label: {
                                     Label(
-                                        viewModel.enableNewMailNotifications ? "新邮件系统通知（开）" : "新邮件系统通知（关）",
+                                        viewModel.enableNewMailNotifications ? L("新邮件系统通知（开）") : L("新邮件系统通知（关）"),
                                         systemImage: viewModel.enableNewMailNotifications ? "checkmark" : "bell.slash"
                                     )
                                 }
@@ -439,7 +468,7 @@ private struct TopChromeBar: View {
                                     viewModel.showDockUnreadBadge.toggle()
                                 } label: {
                                     Label(
-                                        viewModel.showDockUnreadBadge ? "Dock 未读角标（开）" : "Dock 未读角标（关）",
+                                        viewModel.showDockUnreadBadge ? L("Dock 未读角标（开）") : L("Dock 未读角标（关）"),
                                         systemImage: viewModel.showDockUnreadBadge ? "checkmark" : "app.badge"
                                     )
                                 }
@@ -447,7 +476,7 @@ private struct TopChromeBar: View {
                                     viewModel.autoLoadRemoteImages.toggle()
                                 } label: {
                                     Label(
-                                        viewModel.autoLoadRemoteImages ? "自动加载邮件图片（开）" : "自动加载邮件图片（关）",
+                                        viewModel.autoLoadRemoteImages ? L("自动加载邮件图片（开）") : L("自动加载邮件图片（关）"),
                                         systemImage: viewModel.autoLoadRemoteImages ? "checkmark" : "eye.slash"
                                     )
                                 }
@@ -455,32 +484,32 @@ private struct TopChromeBar: View {
                                     viewModel.stripTrackingPixels.toggle()
                                 } label: {
                                     Label(
-                                        viewModel.stripTrackingPixels ? "屏蔽隐藏追踪像素（开）" : "屏蔽隐藏追踪像素（关）",
+                                        viewModel.stripTrackingPixels ? L("屏蔽隐藏追踪像素（开）") : L("屏蔽隐藏追踪像素（关）"),
                                         systemImage: viewModel.stripTrackingPixels ? "checkmark" : "shield.slash"
                                     )
                                 }
-                                Menu("撤销发送延迟：\(viewModel.undoSendDelay.shortLabel)") {
+                                Menu(L("撤销发送延迟：\(viewModel.undoSendDelay.localizedShortLabel)", en: "Undo Send: \(viewModel.undoSendDelay.localizedShortLabel)", ja: "送信取消：\(viewModel.undoSendDelay.localizedShortLabel)")) {
                                     ForEach(UndoSendDelay.allCases) { delay in
                                         Button {
                                             viewModel.undoSendDelay = delay
                                         } label: {
                                             if viewModel.undoSendDelay == delay {
-                                                Label(delay.displayName, systemImage: "checkmark")
+                                                Label(delay.localizedDisplayName, systemImage: "checkmark")
                                             } else {
-                                                Text(delay.displayName)
+                                                Text(delay.localizedDisplayName)
                                             }
                                         }
                                     }
                                 }
-                                Menu("自动标为已读：\(viewModel.autoMarkReadDelay.shortLabel)") {
+                                Menu(L("自动标为已读：\(viewModel.autoMarkReadDelay.localizedShortLabel)", en: "Auto Mark Read: \(viewModel.autoMarkReadDelay.localizedShortLabel)", ja: "自動既読：\(viewModel.autoMarkReadDelay.localizedShortLabel)")) {
                                     ForEach(AutoMarkReadDelay.allCases) { mode in
                                         Button {
                                             viewModel.autoMarkReadDelay = mode
                                         } label: {
                                             if viewModel.autoMarkReadDelay == mode {
-                                                Label(mode.displayName, systemImage: "checkmark")
+                                                Label(mode.localizedDisplayName, systemImage: "checkmark")
                                             } else {
-                                                Text(mode.displayName)
+                                                Text(mode.localizedDisplayName)
                                             }
                                         }
                                     }
@@ -490,7 +519,7 @@ private struct TopChromeBar: View {
                             Button {
                                 viewModel.lockAppNow()
                             } label: {
-                                Label("立即锁定 UniMail (⌘⌃L)", systemImage: "lock.fill")
+                                Label(L("立即锁定 UniMail (⌘⌃L)"), systemImage: "lock.fill")
                             }
                             Button {
                                 if !viewModel.isAppLockEnabled {
@@ -506,8 +535,8 @@ private struct TopChromeBar: View {
                             } label: {
                                 Label(
                                     (viewModel.isAppLockEnabled && viewModel.lockOnLaunch)
-                                        ? "启动时自动锁定（开）"
-                                        : "启动时自动锁定（关）",
+                                        ? L("启动时自动锁定（开）")
+                                        : L("启动时自动锁定（关）"),
                                     systemImage: (viewModel.isAppLockEnabled && viewModel.lockOnLaunch) ? "lock.shield.fill" : "lock.open"
                                 )
                             }
@@ -517,7 +546,7 @@ private struct TopChromeBar: View {
                                     viewModel.openTool(.license)
                                 } label: {
                                     Label(
-                                        viewModel.isProUnlocked ? "UniMail Pro 已激活" : "升级 / 激活 UniMail Pro…",
+                                        viewModel.isProUnlocked ? L("UniMail Pro 已激活") : L("升级 / 激活 UniMail Pro…"),
                                         systemImage: viewModel.isProUnlocked ? "checkmark.seal.fill" : "crown.fill"
                                     )
                                 }
@@ -525,17 +554,17 @@ private struct TopChromeBar: View {
                             Button {
                                 viewModel.openLocalEMLFile()
                             } label: {
-                                Label("打开本地 .eml 邮件文件… (⌘O)", systemImage: "doc.richtext")
+                                Label(L("打开本地 .eml 邮件文件… (⌘O)"), systemImage: "doc.richtext")
                             }
                             Button {
                                 viewModel.openTool(.help)
                             } label: {
-                                Label("UniMail 使用帮助与指南 (⌘?)", systemImage: "questionmark.circle")
+                                Label(L("UniMail 使用帮助与指南 (⌘?)"), systemImage: "questionmark.circle")
                             }
                             Button {
                                 viewModel.showingShortcutGuide = true
                             } label: {
-                                Label("键盘快捷键速查 (⌘⇧/)", systemImage: "keyboard")
+                                Label(L("键盘快捷键速查 (⌘⇧/)"), systemImage: "keyboard")
                             }
                         } label: {
                             Image(systemName: "slider.horizontal.3")
@@ -546,7 +575,7 @@ private struct TopChromeBar: View {
                         .menuStyle(.borderlessButton)
                         .menuIndicator(.hidden)
                         .frame(width: 24, height: 24)
-                        .help("外观氛围、自动收信与偏好设置")
+                        .help(L("外观氛围、自动收信与偏好设置"))
                     }
                     .padding(.trailing, 10)
                 }
@@ -577,9 +606,15 @@ private struct PrivacyLockOverlay: View {
                 }
 
                 VStack(spacing: 5) {
-                    Text("UniMail 已隐私锁定")
+                    Text(L("UniMail 已隐私锁定"))
                         .font(.system(size: 19, weight: .bold))
-                    Text("请通过 \(PrivacyLockService.biometryLabel) 或系统密码解锁以查看邮件")
+                    Text(
+                        L(
+                            "请通过 \(PrivacyLockService.biometryLabel) 或系统密码解锁以查看邮件",
+                            en: "Unlock with \(PrivacyLockService.biometryLabel) or password to view your emails",
+                            ja: "\(PrivacyLockService.biometryLabel) またはパスワードでロック解除してください"
+                        )
+                    )
                         .font(.system(size: 12.5))
                         .foregroundStyle(.secondary)
                 }
@@ -593,7 +628,10 @@ private struct PrivacyLockOverlay: View {
                 Button {
                     Task { await viewModel.unlockAppWithBiometrics() }
                 } label: {
-                    Label("使用 \(PrivacyLockService.biometryLabel) 解锁", systemImage: "touchid")
+                    Label(
+                        L("使用 \(PrivacyLockService.biometryLabel) 解锁", en: "Unlock with \(PrivacyLockService.biometryLabel)", ja: "\(PrivacyLockService.biometryLabel) でロック解除"),
+                        systemImage: "touchid"
+                    )
                         .font(.system(size: 13.5, weight: .semibold))
                         .padding(.horizontal, 16)
                         .padding(.vertical, 6)
@@ -810,13 +848,14 @@ private struct KeyboardListMonitor: NSViewRepresentable {
         }
 
         private func handleKeyDown(_ event: NSEvent) -> NSEvent? {
-            // Only act on bare keys (ignore Command/Option/Control/Shift combos)
-            let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
-            guard flags.isEmpty else { return event }
+            // Never act when Command/Option/Control is held
+            let nonShiftFlags = event.modifierFlags.intersection([.command, .option, .control])
+            guard nonShiftFlags.isEmpty else { return event }
 
-            // Only act when the main UniMail window is active and showing the mail 3-column workspace
+            // Only act when the main UniMail window is active, has no sheet, and is showing the mail 3-column workspace
             guard let keyWindow = NSApp.keyWindow,
                   keyWindow === NSApp.mainWindow,
+                  keyWindow.attachedSheet == nil,
                   !viewModel.isLocked,
                   !viewModel.showingCommandPalette,
                   !viewModel.showingShortcutGuide,
@@ -828,13 +867,29 @@ private struct KeyboardListMonitor: NSViewRepresentable {
                 return event
             }
 
-            // Never hijack typing inside TextField / TextEditor / NSTextView / WKWebView
+            // Never hijack typing inside TextField / TextEditor / NSTextView / NSSearchField / WKWebView
             if let responder = keyWindow.firstResponder {
                 let className = NSStringFromClass(type(of: responder))
-                if responder is NSText || className.contains("WK") || className.contains("TextField") || className.contains("TextView") {
+                if responder is NSText
+                    || responder is NSTextField
+                    || responder is NSTextView
+                    || responder is NSSearchField
+                    || className.contains("WK")
+                    || className.contains("TextField")
+                    || className.contains("TextView")
+                    || className.contains("Editor") {
                     return event
                 }
             }
+
+            // `?` (which naturally carries Shift on most keyboard layouts) opens Keyboard Shortcut Guide
+            if event.characters == "?" {
+                viewModel.showingShortcutGuide = true
+                return nil
+            }
+
+            // All other single-key shortcuts require no Shift modifier
+            guard !event.modifierFlags.contains(.shift) else { return event }
 
             switch event.keyCode {
             case 125: // Down arrow
@@ -861,6 +916,74 @@ private struct KeyboardListMonitor: NSViewRepresentable {
                     return nil
                 }
                 return event
+            default:
+                break
+            }
+
+            // Power-user single-key navigation & triage shortcuts (Gmail / Superhuman style)
+            guard let chars = event.charactersIgnoringModifiers?.lowercased(), chars.count == 1 else {
+                return event
+            }
+
+            switch chars {
+            case "j":
+                Task { @MainActor in
+                    await self.viewModel.selectAdjacentMessage(offset: 1)
+                }
+                return nil
+            case "k":
+                Task { @MainActor in
+                    await self.viewModel.selectAdjacentMessage(offset: -1)
+                }
+                return nil
+            case "e":
+                if let msg = viewModel.selectedMessageDetail {
+                    Task { @MainActor in
+                        await self.viewModel.archiveMessage(msg)
+                    }
+                    return nil
+                }
+                return event
+            case "s":
+                if let msg = viewModel.selectedMessageDetail {
+                    Task { @MainActor in
+                        await self.viewModel.toggleStarred(msg)
+                    }
+                    return nil
+                }
+                return event
+            case "u":
+                if let msg = viewModel.selectedMessageDetail {
+                    Task { @MainActor in
+                        await self.viewModel.toggleRead(msg)
+                    }
+                    return nil
+                }
+                return event
+            case "r":
+                if let msg = viewModel.selectedMessageDetail {
+                    viewModel.openReply(to: msg, replyAll: false)
+                    return nil
+                }
+                return event
+            case "a":
+                if let msg = viewModel.selectedMessageDetail {
+                    viewModel.openReply(to: msg, replyAll: true)
+                    return nil
+                }
+                return event
+            case "f":
+                if let msg = viewModel.selectedMessageDetail {
+                    viewModel.openForward(of: msg)
+                    return nil
+                }
+                return event
+            case "c":
+                viewModel.openCompose()
+                return nil
+            case "/":
+                viewModel.triggerSearchFocus()
+                return nil
             default:
                 return event
             }

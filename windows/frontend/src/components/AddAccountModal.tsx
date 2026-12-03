@@ -5,6 +5,7 @@ import {
 } from '../types/mail';
 import { ACCOUNT_COLOR_HEX } from '../themes/themes';
 import { api } from '../services/bridge';
+import { useI18n } from '../i18n';
 
 interface AddAccountModalProps {
   providers: ProviderPreset[];
@@ -13,6 +14,7 @@ interface AddAccountModalProps {
 }
 
 export const AddAccountModal: React.FC<AddAccountModalProps> = ({ providers, onClose, onSaved }) => {
+  const { t, tr, lang } = useI18n();
   const [selectedPreset, setSelectedPreset] = useState<ProviderPreset>(providers[0]);
   const [email, setEmail] = useState('');
   const [displayName, setDisplayName] = useState('');
@@ -71,12 +73,13 @@ export const AddAccountModal: React.FC<AddAccountModalProps> = ({ providers, onC
   const handleOAuthLogin = async () => {
     setBusy(true);
     setErrMsg('');
-    setStatusMsg('正在打开浏览器进行 OAuth 2.0 安全授权…');
+    setStatusMsg(t('正在打开浏览器进行 OAuth 2.0 安全授权…'));
     try {
       const bundle = await api.startOAuthLogin(selectedPreset.id, '', '');
       setOauthBundle(bundle);
       if (bundle.email && !email) setEmail(bundle.email);
-      setStatusMsg(`授权成功：${bundle.email || email || selectedPreset.name}`);
+      const who = bundle.email || email || selectedPreset.name;
+      setStatusMsg(tr(`授权成功：${who}`, `Authorized: ${who}`, `認証成功：${who}`));
     } catch (e) {
       setErrMsg(String(e));
       setStatusMsg('');
@@ -108,10 +111,10 @@ export const AddAccountModal: React.FC<AddAccountModalProps> = ({ providers, onC
   const handleTest = async () => {
     setBusy(true);
     setErrMsg('');
-    setStatusMsg('正在测试 IMAP 加密连接…');
+    setStatusMsg(t('正在测试 IMAP 加密连接…'));
     try {
       await api.testAccountConnection(buildAccount(), password, oauthBundle?.accessToken ?? '');
-      setStatusMsg('连接测试通过 ✓');
+      setStatusMsg(t('连接测试通过 ✓'));
     } catch (e) {
       setErrMsg(String(e));
       setStatusMsg('');
@@ -122,15 +125,15 @@ export const AddAccountModal: React.FC<AddAccountModalProps> = ({ providers, onC
 
   const handleSave = async () => {
     if (!email.trim().includes('@')) {
-      setErrMsg('请输入有效的邮箱地址');
+      setErrMsg(t('请输入有效的邮箱地址'));
       return;
     }
     if (authMethod === 'password' && !password.trim()) {
-      setErrMsg('请输入客户端授权码或密码');
+      setErrMsg(t('请输入客户端授权码或密码'));
       return;
     }
     if (authMethod === 'oauth2' && !oauthBundle) {
-      setErrMsg('请先点击按钮完成浏览器 OAuth 2.0 授权');
+      setErrMsg(t('请先点击按钮完成浏览器 OAuth 2.0 授权'));
       return;
     }
     setBusy(true);
@@ -150,14 +153,16 @@ export const AddAccountModal: React.FC<AddAccountModalProps> = ({ providers, onC
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-window" style={{ width: 'min(760px, 94vw)' }} onClick={(e) => e.stopPropagation()}>
         <div className="reader-toolbar" style={{ background: 'var(--bg-chrome)' }}>
-          <strong>添加邮箱账号</strong>
+          <strong>{t('添加邮箱账号')}</strong>
           <button type="button" className="btn-icon" onClick={onClose}><X size={16} /></button>
         </div>
 
         <div style={{ padding: 20, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 16 }}>
           {/* Provider Quick Presets */}
           <div>
-            <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--ink-3)', marginBottom: 8 }}>选择邮箱服务商（或直接输入邮箱自动识别）</div>
+            <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--ink-3)', marginBottom: 8 }}>
+              {t('选择邮箱服务商（或直接输入邮箱自动识别）')}
+            </div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(112px, 1fr))', gap: 7 }}>
               {providers.map((p) => {
                 const active = selectedPreset.id === p.id;
@@ -193,14 +198,14 @@ export const AddAccountModal: React.FC<AddAccountModalProps> = ({ providers, onC
                 className={`btn ${authMethod === 'oauth2' ? 'btn-primary' : ''}`}
                 onClick={() => setAuthMethod('oauth2')}
               >
-                <Globe size={14} /> OAuth 2.0 浏览器授权（推荐）
+                <Globe size={14} /> {t('OAuth 2.0 浏览器授权（推荐）')}
               </button>
               <button
                 type="button"
                 className={`btn ${authMethod === 'password' ? 'btn-primary' : ''}`}
                 onClick={() => setAuthMethod('password')}
               >
-                应用专用密码 / IMAP
+                {t('应用专用密码 / IMAP')}
               </button>
             </div>
           )}
@@ -208,7 +213,7 @@ export const AddAccountModal: React.FC<AddAccountModalProps> = ({ providers, onC
           {/* Main Credentials Form */}
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
             <div>
-              <label style={{ fontSize: 12, color: 'var(--ink-2)', display: 'block', marginBottom: 4 }}>邮箱地址</label>
+              <label style={{ fontSize: 12, color: 'var(--ink-2)', display: 'block', marginBottom: 4 }}>{t('邮箱地址')}</label>
               <input
                 className="input-field"
                 placeholder="name@example.com"
@@ -217,7 +222,7 @@ export const AddAccountModal: React.FC<AddAccountModalProps> = ({ providers, onC
               />
             </div>
             <div>
-              <label style={{ fontSize: 12, color: 'var(--ink-2)', display: 'block', marginBottom: 4 }}>账号显示名称</label>
+              <label style={{ fontSize: 12, color: 'var(--ink-2)', display: 'block', marginBottom: 4 }}>{t('账号显示名称')}</label>
               <input
                 className="input-field"
                 placeholder={selectedPreset.name}
@@ -231,52 +236,100 @@ export const AddAccountModal: React.FC<AddAccountModalProps> = ({ providers, onC
             <div className="card" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
               <div>
                 <div style={{ fontWeight: 600, fontSize: 13.5 }}>
-                  {oauthBundle ? '已完成 OAuth 2.0 安全授权' : `通过浏览器授权登录 ${selectedPreset.name}`}
+                  {oauthBundle
+                    ? t('已完成 OAuth 2.0 安全授权')
+                    : tr(
+                        `通过浏览器授权登录 ${selectedPreset.name}`,
+                        `Sign in to ${selectedPreset.name} via Browser`,
+                        `ブラウザで ${selectedPreset.name} にログイン`,
+                      )}
                 </div>
                 <div style={{ fontSize: 12, color: 'var(--ink-2)', marginTop: 2 }}>
-                  采用 RFC 7636 PKCE 协议，令牌使用本机 AES-256-GCM 加密存储并自动刷新。
+                  {t('采用 RFC 7636 PKCE 协议，令牌使用本机 AES-256-GCM 加密存储并自动刷新。')}
                 </div>
               </div>
               <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void handleOAuthLogin()}>
                 {busy ? <Loader2 size={14} className="spin" /> : oauthBundle ? <CheckCircle2 size={14} /> : <Globe size={14} />}
-                <span>{oauthBundle ? '重新授权' : '打开浏览器授权'}</span>
+                <span>{oauthBundle ? t('重新授权') : t('打开浏览器授权')}</span>
               </button>
             </div>
           ) : (
             <div>
               <label style={{ fontSize: 12, color: 'var(--ink-2)', display: 'block', marginBottom: 4 }}>
-                {selectedPreset.requiresAppPassword ? '客户端授权码 / 应用专用密码' : '邮箱密码'}
+                {selectedPreset.requiresAppPassword ? t('客户端授权码 / 应用专用密码') : t('邮箱密码')}
               </label>
               <input
                 type="password"
                 className="input-field"
-                placeholder="粘贴 16 位授权码或客户端专用密码"
+                placeholder={t('粘贴 16 位授权码或客户端专用密码')}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
               />
             </div>
           )}
 
-          {/* Chinese Step-by-Step Auth Guide */}
+          {/* Provider Step-by-Step Auth Guide */}
           <div className="card" style={{ background: 'var(--bg-list)' }}>
             <div style={{ fontSize: 12.5, fontWeight: 700, marginBottom: 6, display: 'flex', alignItems: 'center', gap: 6 }}>
               <ShieldCheck size={14} style={{ color: 'var(--accent)' }} />
-              <span>{selectedPreset.authGuideTitle}</span>
+              <span>
+                {lang === 'zh-Hans'
+                  ? selectedPreset.authGuideTitle
+                  : tr(
+                      selectedPreset.authGuideTitle,
+                      `${selectedPreset.name} — Setup Guide`,
+                      `${selectedPreset.name} — 接続ガイド`,
+                    )}
+              </span>
             </div>
-            <ol style={{ paddingLeft: 18, fontSize: 12, color: 'var(--ink-2)', lineHeight: 1.7 }}>
-              {selectedPreset.authGuideSteps.map((s, i) => (
-                <li key={i}>{s}</li>
-              ))}
-            </ol>
-            {selectedPreset.notes && (
-              <div style={{ fontSize: 11.5, color: 'var(--ink-3)', marginTop: 6 }}>提示：{selectedPreset.notes}</div>
+            {lang === 'zh-Hans' ? (
+              <>
+                <ol style={{ paddingLeft: 18, fontSize: 12, color: 'var(--ink-2)', lineHeight: 1.7 }}>
+                  {selectedPreset.authGuideSteps.map((s, i) => (
+                    <li key={i}>{s}</li>
+                  ))}
+                </ol>
+                {selectedPreset.notes && (
+                  <div style={{ fontSize: 11.5, color: 'var(--ink-3)', marginTop: 6 }}>提示：{selectedPreset.notes}</div>
+                )}
+              </>
+            ) : (
+              <ol style={{ paddingLeft: 18, fontSize: 12, color: 'var(--ink-2)', lineHeight: 1.7 }}>
+                <li>
+                  {tr(
+                    '',
+                    `Enable IMAP/SMTP access in your ${selectedPreset.name} web settings.`,
+                    `${selectedPreset.name} のウェブ設定で IMAP/SMTP アクセスを有効にしてください。`,
+                  )}
+                </li>
+                <li>
+                  {selectedPreset.supportsOAuth
+                    ? tr(
+                        '',
+                        'Use Browser OAuth 2.0 above (recommended), or generate an App Password in your account security page.',
+                        '上のブラウザ OAuth 2.0 認証（推奨）を使うか、セキュリティ設定でアプリパスワードを生成してください。',
+                      )
+                    : tr(
+                        '',
+                        'Generate an App-Specific Password / Authorization Code in security settings and paste it above.',
+                        'セキュリティ設定でアプリ専用パスワード / 認証コードを発行し、上に貼り付けてください。',
+                      )}
+                </li>
+                <li>
+                  {tr(
+                    '',
+                    `Server auto-configured: IMAP ${imapHost}:${imapPort}, SMTP ${smtpHost}:${smtpPort}.`,
+                    `サーバー自動設定済み：IMAP ${imapHost}:${imapPort}、SMTP ${smtpHost}:${smtpPort}。`,
+                  )}
+                </li>
+              </ol>
             )}
           </div>
 
           {/* Account Color + Advanced Server Settings */}
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <span style={{ fontSize: 12, color: 'var(--ink-2)' }}>账号色标：</span>
+              <span style={{ fontSize: 12, color: 'var(--ink-2)' }}>{t('账号色标：')}</span>
               {(Object.keys(ACCOUNT_COLOR_HEX) as AccountColor[]).map((c) => (
                 <button
                   key={c}
@@ -297,31 +350,31 @@ export const AddAccountModal: React.FC<AddAccountModalProps> = ({ providers, onC
               style={{ border: 'none', background: 'transparent', fontSize: 12, color: 'var(--accent)' }}
               onClick={() => setShowAdvanced((v) => !v)}
             >
-              {showAdvanced ? '收起服务器配置' : '展开 IMAP / SMTP 服务器配置'}
+              {showAdvanced ? t('收起服务器配置') : t('展开 IMAP / SMTP 服务器配置')}
             </button>
           </div>
 
           {showAdvanced && (
             <div className="card" style={{ display: 'grid', gridTemplateColumns: '1fr 90px 1fr 90px', gap: 10 }}>
               <div>
-                <label style={{ fontSize: 11.5, color: 'var(--ink-3)' }}>IMAP 服务器</label>
+                <label style={{ fontSize: 11.5, color: 'var(--ink-3)' }}>{t('IMAP 服务器')}</label>
                 <input className="input-field" value={imapHost} onChange={(e) => setImapHost(e.target.value)} />
               </div>
               <div>
-                <label style={{ fontSize: 11.5, color: 'var(--ink-3)' }}>端口</label>
+                <label style={{ fontSize: 11.5, color: 'var(--ink-3)' }}>{t('端口')}</label>
                 <input type="number" className="input-field" value={imapPort} onChange={(e) => setImapPort(Number(e.target.value))} />
               </div>
               <div>
-                <label style={{ fontSize: 11.5, color: 'var(--ink-3)' }}>SMTP 服务器</label>
+                <label style={{ fontSize: 11.5, color: 'var(--ink-3)' }}>{t('SMTP 服务器')}</label>
                 <input className="input-field" value={smtpHost} onChange={(e) => setSmtpHost(e.target.value)} />
               </div>
               <div>
-                <label style={{ fontSize: 11.5, color: 'var(--ink-3)' }}>端口</label>
+                <label style={{ fontSize: 11.5, color: 'var(--ink-3)' }}>{t('端口')}</label>
                 <input type="number" className="input-field" value={smtpPort} onChange={(e) => setSmtpPort(Number(e.target.value))} />
               </div>
               <label style={{ gridColumn: 'span 4', fontSize: 12, display: 'flex', alignItems: 'center', gap: 6 }}>
                 <input type="checkbox" checked={requiresIMAPID} onChange={(e) => setRequiresIMAPID(e.target.checked)} />
-                <span>发送 RFC 2971 IMAP ID 客户端声明（网易 163/126 必备）</span>
+                <span>{t('发送 RFC 2971 IMAP ID 客户端声明（网易 163/126 必备）')}</span>
               </label>
             </div>
           )}
@@ -330,9 +383,9 @@ export const AddAccountModal: React.FC<AddAccountModalProps> = ({ providers, onC
           {errMsg && <div style={{ fontSize: 12.5, color: '#e5484d' }}>{errMsg}</div>}
 
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-            <button type="button" className="btn" disabled={busy} onClick={() => void handleTest()}>测试连接</button>
+            <button type="button" className="btn" disabled={busy} onClick={() => void handleTest()}>{t('测试连接')}</button>
             <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void handleSave()}>
-              保存并开始同步
+              {t('保存并开始同步')}
             </button>
           </div>
         </div>

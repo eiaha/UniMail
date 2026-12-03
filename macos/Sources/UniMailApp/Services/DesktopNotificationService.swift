@@ -40,11 +40,11 @@ enum DesktopNotificationService {
         if messages.count == 1, let msg = messages.first {
             content.title = "\(msg.from.displayLabel) · \(accountName)"
             content.subtitle = msg.subject
-            content.body = msg.snippet.isEmpty ? "收到一封新邮件" : msg.snippet
+            content.body = msg.snippet.isEmpty ? L("收到一封新邮件", en: "New message received", ja: "新着メールが届きました") : msg.snippet
             content.userInfo = ["messageId": msg.id]
         } else {
             content.title = "UniMail · \(accountName)"
-            content.subtitle = "收到 \(messages.count) 封新邮件"
+            content.subtitle = L("收到 \(messages.count) 封新邮件", en: "\(messages.count) new messages", ja: "\(messages.count) 件の新着メール")
             let subjects = messages.prefix(3).map(\.subject).joined(separator: " / ")
             content.body = subjects
             if let first = messages.first {
@@ -64,9 +64,9 @@ enum DesktopNotificationService {
     static func notifySnoozeReminder(message: MailMessage) {
         guard isRunningAsAppBundle else { return }
         let content = UNMutableNotificationContent()
-        content.title = "UniMail · 待办提醒"
-        content.subtitle = message.subject.isEmpty ? "（无主题）" : message.subject
-        content.body = "来自 \(message.from.displayLabel)：\(message.snippet)"
+        content.title = L("UniMail · 待办提醒", en: "UniMail · Reminder", ja: "UniMail · リマインダー")
+        content.subtitle = message.subject.isEmpty ? L("（无主题）") : message.subject
+        content.body = L("来自 \(message.from.displayLabel)：\(message.snippet)", en: "From \(message.from.displayLabel): \(message.snippet)", ja: "\(message.from.displayLabel) より：\(message.snippet)")
         content.userInfo = ["messageId": message.id]
         content.sound = .default
 

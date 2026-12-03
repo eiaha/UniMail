@@ -37,7 +37,28 @@ input, textarea, pre, code, [contenteditable] {
 button { font-family: inherit; color: inherit; cursor: pointer; }
 
 @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+@keyframes modalBackdropIn { from { opacity: 0; } to { opacity: 1; } }
+@keyframes modalWindowIn {
+  from { opacity: 0; transform: translateY(8px) scale(0.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes popoverIn {
+  from { opacity: 0; transform: translateY(-4px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes toastSlideUp {
+  from { opacity: 0; transform: translate(-50%, 14px); }
+  to { opacity: 1; transform: translate(-50%, 0); }
+}
 .spin { animation: spin 0.9s linear infinite; }
+
+.is-resizing, .is-resizing * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+.is-resizing iframe {
+  pointer-events: none !important;
+}
 
 ::-webkit-scrollbar { width: 6px; height: 6px; }
 ::-webkit-scrollbar-thumb { background: rgba(128, 128, 138, 0.25); border-radius: 99px; }
@@ -77,15 +98,43 @@ button { font-family: inherit; color: inherit; cursor: pointer; }
   overflow: hidden;
 }
 
-/* Sidebar — Exact macOS proportions */
+/* Sidebar — Resizable macOS proportions */
 .sidebar {
   width: 228px;
   flex-shrink: 0;
   background: var(--bg-sidebar);
-  border-right: 1px solid var(--hairline);
   display: flex;
   flex-direction: column;
   min-height: 0;
+}
+
+/* Crisp 4px Split-Pane Drag Handle */
+.pane-resizer {
+  width: 4px;
+  flex-shrink: 0;
+  cursor: col-resize;
+  position: relative;
+  z-index: 10;
+  background: transparent;
+  margin-left: -2px;
+  margin-right: -2px;
+  transition: background 0.15s ease;
+}
+.pane-resizer::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+  transform: translateX(-50%);
+  background: var(--hairline);
+  transition: width 0.15s ease, background 0.15s ease;
+}
+.pane-resizer:hover::after,
+.pane-resizer.dragging::after {
+  width: 2px;
+  background: var(--accent);
 }
 
 .sidebar-scroll {
@@ -172,7 +221,6 @@ button { font-family: inherit; color: inherit; cursor: pointer; }
   width: 336px;
   flex-shrink: 0;
   background: var(--bg-list);
-  border-right: 1px solid var(--hairline);
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -201,6 +249,11 @@ button { font-family: inherit; color: inherit; cursor: pointer; }
   border-radius: 7px;
   background: color-mix(in srgb, var(--bg-surface) 80%, transparent);
   border: 1px solid var(--hairline);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.search-box:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
 }
 
 .search-box input {
@@ -210,6 +263,50 @@ button { font-family: inherit; color: inherit; cursor: pointer; }
   color: var(--ink);
   font-size: 12.2px;
   width: 100%;
+  min-width: 0;
+}
+
+.search-clear-btn {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: none;
+  background: rgba(128, 128, 138, 0.22);
+  color: var(--ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  padding: 0;
+  transition: background 0.12s ease;
+}
+.search-clear-btn:hover {
+  background: rgba(128, 128, 138, 0.38);
+}
+
+.filter-status-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  background: var(--accent-soft);
+  font-size: 11.5px;
+  color: var(--accent);
+}
+.filter-status-clear {
+  border: none;
+  background: rgba(128, 128, 138, 0.14);
+  color: var(--ink);
+  border-radius: 99px;
+  padding: 1px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  transition: background 0.12s ease;
+}
+.filter-status-clear:hover {
+  background: rgba(128, 128, 138, 0.26);
 }
 
 /* Flat macOS Underline Filter Tabs */
@@ -312,6 +409,53 @@ button { font-family: inherit; color: inherit; cursor: pointer; }
 .msg-row.density-spacious { padding: 11px 11px 11px 6px; }
 
 .msg-row:hover { background: rgba(128, 128, 138, 0.075); }
+
+/* Floating Hover Quick-Actions on Message Rows */
+.msg-row-quick-actions {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--bg-surface) 92%, transparent);
+  border: 1px solid var(--hairline);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.12);
+  backdrop-filter: blur(8px);
+  opacity: 0;
+  pointer-events: none;
+  transform: translateX(4px);
+  transition: opacity 0.14s ease, transform 0.14s ease;
+  z-index: 5;
+}
+.msg-row:hover .msg-row-quick-actions {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateX(0);
+}
+.msg-row-quick-btn {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  border: none;
+  background: transparent;
+  color: var(--ink-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.msg-row-quick-btn:hover {
+  background: rgba(128, 128, 138, 0.16);
+  color: var(--ink);
+}
+.msg-row-quick-btn.danger:hover {
+  background: rgba(229, 72, 77, 0.14);
+  color: #e5484d;
+}
 
 .msg-gutter {
   width: 20px;
@@ -638,6 +782,7 @@ button { font-family: inherit; color: inherit; cursor: pointer; }
   align-items: center;
   justify-content: center;
   padding: 24px;
+  animation: modalBackdropIn 0.16s ease-out;
 }
 
 .modal-window {
@@ -651,6 +796,7 @@ button { font-family: inherit; color: inherit; cursor: pointer; }
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  animation: modalWindowIn 0.18s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .popover-panel {
@@ -667,6 +813,40 @@ button { font-family: inherit; color: inherit; cursor: pointer; }
   display: flex;
   flex-direction: column;
   gap: 9px;
+  animation: popoverIn 0.14s ease-out;
+}
+
+.lang-dropdown-menu {
+  position: absolute;
+  top: 34px;
+  right: 0;
+  z-index: 60;
+  width: 204px;
+  background: var(--bg-surface);
+  border: 1px solid var(--hairline);
+  border-radius: 11px;
+  box-shadow: 0 16px 38px rgba(0, 0, 0, 0.24);
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  animation: popoverIn 0.14s ease-out;
+}
+
+.kbd-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--hairline);
+  background: var(--bg-list);
+  color: var(--accent);
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: 11.5px;
+  font-weight: 700;
+  box-shadow: 0 1px 0 var(--hairline);
 }
 
 .toast-banner {
@@ -685,6 +865,7 @@ button { font-family: inherit; color: inherit; cursor: pointer; }
   display: flex;
   align-items: center;
   gap: 12px;
+  animation: toastSlideUp 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .input-field {
@@ -696,5 +877,9 @@ button { font-family: inherit; color: inherit; cursor: pointer; }
   color: var(--ink);
   font-size: 12.8px;
   outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
-.input-field:focus { border-color: var(--accent); }
+.input-field:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}

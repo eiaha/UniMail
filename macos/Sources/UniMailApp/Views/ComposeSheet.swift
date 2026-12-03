@@ -101,6 +101,7 @@ struct ComposeSheet: View {
     }
 
     var body: some View {
+        let _ = L10n.shared.resolved
         VStack(spacing: 0) {
             // Top Window Header
             HStack(spacing: 10) {
@@ -112,7 +113,7 @@ struct ComposeSheet: View {
                     )
                 }
 
-                Text(context.title)
+                Text(L(context.title))
                     .font(.system(size: 16, weight: .bold))
 
                 Spacer()
@@ -123,26 +124,26 @@ struct ComposeSheet: View {
                     let builtInTemplates = viewModel.templates.filter(\.isBuiltIn)
 
                     if !customTemplates.isEmpty {
-                        Section("自定义模板") {
+                        Section(L("自定义模板")) {
                             ForEach(customTemplates) { tpl in
                                 Button(tpl.name) { applyTemplate(tpl) }
                             }
                         }
                     }
 
-                    Section("内置常用模板") {
+                    Section(L("内置常用模板")) {
                         ForEach(builtInTemplates) { tpl in
-                            Button("\(tpl.name) · \(tpl.category)") { applyTemplate(tpl) }
+                            Button("\(tpl.name) · \(L(tpl.category))") { applyTemplate(tpl) }
                         }
                     }
 
                     Divider()
 
-                    Button("管理全部模板…") {
+                    Button(L("管理全部模板…")) {
                         viewModel.openTool(.templates)
                     }
                 } label: {
-                    Label("套用模板", systemImage: "doc.text.fill")
+                    Label(L("套用模板"), systemImage: "doc.text.fill")
                         .font(.system(size: 12, weight: .medium))
                 }
                 .menuStyle(.borderedButton)
@@ -153,7 +154,7 @@ struct ComposeSheet: View {
                     newTemplateName = subject.isEmpty ? "" : subject
                     showingSaveTemplatePopover = true
                 } label: {
-                    Label("存为模板", systemImage: "bookmark.fill")
+                    Label(L("存为模板"), systemImage: "bookmark.fill")
                         .font(.system(size: 12, weight: .medium))
                 }
                 .buttonStyle(.bordered)
@@ -161,21 +162,21 @@ struct ComposeSheet: View {
                 .disabled(subject.isEmpty && bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 .popover(isPresented: $showingSaveTemplatePopover, arrowEdge: .bottom) {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("保存当前内容为自定义模板")
+                        Text(L("保存当前内容为自定义模板"))
                             .font(.system(size: 12.5, weight: .semibold))
-                        TextField("输入模板名称（如：月度汇报）", text: $newTemplateName)
+                        TextField(L("输入模板名称（如：月度汇报）"), text: $newTemplateName)
                             .textFieldStyle(.roundedBorder)
                             .frame(width: 240)
                         HStack {
                             Spacer()
-                            Button("取消") { showingSaveTemplatePopover = false }
+                            Button(L("取消")) { showingSaveTemplatePopover = false }
                                 .controlSize(.small)
-                            Button("保存") {
+                            Button(L("保存")) {
                                 let name = newTemplateName.trimmingCharacters(in: .whitespacesAndNewlines)
                                 guard !name.isEmpty else { return }
                                 let tpl = MailTemplate(
                                     name: name,
-                                    category: "自定义",
+                                    category: L("自定义"),
                                     subject: subject,
                                     body: bodyText,
                                     isBuiltIn: false
@@ -211,12 +212,12 @@ struct ComposeSheet: View {
             VStack(spacing: 0) {
                 // From Account Selector + Optional Alias + Quick Multi-Signature Switcher
                 HStack(spacing: 10) {
-                    Text("发件人")
+                    Text(L("发件人"))
                         .font(.system(size: 12.5))
                         .foregroundStyle(.secondary)
                         .frame(width: 54, alignment: .trailing)
 
-                    Picker("发件账号", selection: $selectedAccountId) {
+                    Picker(L("发件账号"), selection: $selectedAccountId) {
                         ForEach(viewModel.accounts) { acc in
                             Text("\(acc.displayName)  <\(acc.emailAddress)>")
                                 .tag(acc.id)
@@ -226,20 +227,20 @@ struct ComposeSheet: View {
                     .pickerStyle(.menu)
 
                     if let acc = selectedAccount, !acc.senderAliases.isEmpty {
-                        Picker("别名", selection: $selectedFromAlias) {
-                            Text("主邮箱").tag("")
+                        Picker(L("别名", en: "Alias", ja: "エイリアス"), selection: $selectedFromAlias) {
+                            Text(L("主邮箱")).tag("")
                             ForEach(acc.senderAliases, id: \.self) { alias in
-                                Text("别名：\(alias)").tag(alias)
+                                Text(L("别名：\(alias)", en: "Alias: \(alias)", ja: "エイリアス：\(alias)")).tag(alias)
                             }
                         }
                         .labelsHidden()
                         .pickerStyle(.menu)
                         .frame(maxWidth: 185)
-                        .help("选择发件别名地址")
+                        .help(L("选择发件别名地址"))
                     }
 
                     if let acc = selectedAccount, let replyTo = acc.replyToAddress, !replyTo.isEmpty {
-                        Text("回复至：\(replyTo)")
+                        Text(L("回复至：\(replyTo)", en: "Reply-To: \(replyTo)", ja: "返信先：\(replyTo)"))
                             .font(.system(size: 10.5))
                             .foregroundStyle(.tertiary)
                             .lineLimit(1)
@@ -264,7 +265,7 @@ struct ComposeSheet: View {
 
                 // To field (Foxmail / Apple Mail Token Chips + live email validation)
                 HStack(alignment: .top, spacing: 10) {
-                    Text("收件人")
+                    Text(L("收件人"))
                         .font(.system(size: 12.5))
                         .foregroundStyle(.secondary)
                         .frame(width: 54, alignment: .trailing)
@@ -272,14 +273,14 @@ struct ComposeSheet: View {
 
                     RecipientTokenInputField(
                         rawText: $toText,
-                        placeholder: "输入收件人邮箱，回车或逗号确认",
+                        placeholder: L("输入收件人邮箱，回车或逗号确认"),
                         isFocused: focusedRecipientField == .to,
                         onFocusChange: { focused in
                             if focused { focusedRecipientField = .to }
                         }
                     )
 
-                    Button(showCcBcc ? "隐藏抄送" : "抄送 / 密送") {
+                    Button(showCcBcc ? L("隐藏抄送") : L("抄送 / 密送")) {
                         withAnimation(.easeInOut(duration: 0.15)) {
                             showCcBcc.toggle()
                         }
@@ -296,14 +297,14 @@ struct ComposeSheet: View {
                 if showCcBcc {
                     Divider().padding(.leading, 82)
                     HStack(alignment: .top, spacing: 10) {
-                        Text("抄送")
+                        Text(L("抄送"))
                             .font(.system(size: 12.5))
                             .foregroundStyle(.secondary)
                             .frame(width: 54, alignment: .trailing)
                             .padding(.top, 4)
                         RecipientTokenInputField(
                             rawText: $ccText,
-                            placeholder: "可选，输入抄送邮箱后回车或逗号确认",
+                            placeholder: L("可选，输入抄送邮箱后回车或逗号确认"),
                             isFocused: focusedRecipientField == .cc,
                             onFocusChange: { focused in
                                 if focused { focusedRecipientField = .cc }
@@ -317,14 +318,14 @@ struct ComposeSheet: View {
 
                     Divider().padding(.leading, 82)
                     HStack(alignment: .top, spacing: 10) {
-                        Text("密送")
+                        Text(L("密送"))
                             .font(.system(size: 12.5))
                             .foregroundStyle(.secondary)
                             .frame(width: 54, alignment: .trailing)
                             .padding(.top, 4)
                         RecipientTokenInputField(
                             rawText: $bccText,
-                            placeholder: "可选，输入密送邮箱后回车或逗号确认",
+                            placeholder: L("可选，输入密送邮箱后回车或逗号确认"),
                             isFocused: focusedRecipientField == .bcc,
                             onFocusChange: { focused in
                                 if focused { focusedRecipientField = .bcc }
@@ -341,11 +342,11 @@ struct ComposeSheet: View {
 
                 // Subject field
                 HStack(spacing: 10) {
-                    Text("主题")
+                    Text(L("主题"))
                         .font(.system(size: 12.5))
                         .foregroundStyle(.secondary)
                         .frame(width: 54, alignment: .trailing)
-                    TextField("输入邮件主题", text: $subject)
+                    TextField(L("输入邮件主题"), text: $subject)
                         .textFieldStyle(.plain)
                         .font(.system(size: 14, weight: .semibold))
                 }
@@ -416,10 +417,10 @@ struct ComposeSheet: View {
                 if useRichTextEditor {
                     // Font Size Menu
                     Menu {
-                        Button("小号 (12pt)") { richController.setFontSize(12) }
-                        Button("标准 (14pt)") { richController.setFontSize(14) }
-                        Button("较大 (17pt)") { richController.setFontSize(17) }
-                        Button("大标题 (21pt)") { richController.setFontSize(21) }
+                        Button(L("小号 (12pt)")) { richController.setFontSize(12) }
+                        Button(L("标准 (14pt)")) { richController.setFontSize(14) }
+                        Button(L("较大 (17pt)")) { richController.setFontSize(17) }
+                        Button(L("大标题 (21pt)")) { richController.setFontSize(21) }
                     } label: {
                         Image(systemName: "textformat.size")
                             .font(.system(size: 11.5, weight: .medium))
@@ -429,18 +430,18 @@ struct ComposeSheet: View {
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)
                     .frame(width: 24, height: 22)
-                    .help("正文字号")
+                    .help(L("正文字号"))
 
-                    ComposeFormatButton(icon: "bold", helpText: "粗体 (⌘B)") {
+                    ComposeFormatButton(icon: "bold", helpText: L("粗体 (⌘B)")) {
                         richController.toggleBold()
                     }
-                    ComposeFormatButton(icon: "italic", helpText: "斜体 (⌘I)") {
+                    ComposeFormatButton(icon: "italic", helpText: L("斜体 (⌘I)")) {
                         richController.toggleItalic()
                     }
-                    ComposeFormatButton(icon: "underline", helpText: "下划线 (⌘U)") {
+                    ComposeFormatButton(icon: "underline", helpText: L("下划线 (⌘U)")) {
                         richController.toggleUnderline()
                     }
-                    ComposeFormatButton(icon: "strikethrough", helpText: "删除线") {
+                    ComposeFormatButton(icon: "strikethrough", helpText: L("删除线")) {
                         richController.toggleStrikethrough()
                     }
 
@@ -448,13 +449,13 @@ struct ComposeSheet: View {
 
                     // Text Color Menu
                     Menu {
-                        Button("默认文字色") { richController.setTextColor(.textColor) }
-                        Button("强调红") { richController.setTextColor(.systemRed) }
-                        Button("商务蓝") { richController.setTextColor(.systemBlue) }
-                        Button("森林绿") { richController.setTextColor(.systemGreen) }
-                        Button("琥珀橙") { richController.setTextColor(.systemOrange) }
-                        Button("典雅紫") { richController.setTextColor(.systemPurple) }
-                        Button("柔和灰") { richController.setTextColor(.secondaryLabelColor) }
+                        Button(L("默认文字色")) { richController.setTextColor(.textColor) }
+                        Button(L("强调红")) { richController.setTextColor(.systemRed) }
+                        Button(L("商务蓝")) { richController.setTextColor(.systemBlue) }
+                        Button(L("森林绿")) { richController.setTextColor(.systemGreen) }
+                        Button(L("琥珀橙")) { richController.setTextColor(.systemOrange) }
+                        Button(L("典雅紫")) { richController.setTextColor(.systemPurple) }
+                        Button(L("柔和灰")) { richController.setTextColor(.secondaryLabelColor) }
                     } label: {
                         Image(systemName: "paintpalette")
                             .font(.system(size: 11.5, weight: .medium))
@@ -464,15 +465,15 @@ struct ComposeSheet: View {
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)
                     .frame(width: 24, height: 22)
-                    .help("文字颜色")
+                    .help(L("文字颜色"))
 
                     // Background Highlight Menu
                     Menu {
-                        Button("清除高亮") { richController.setHighlightColor(nil) }
-                        Button("荧光黄高亮") { richController.setHighlightColor(NSColor.systemYellow.withAlphaComponent(0.35)) }
-                        Button("浅绿高亮") { richController.setHighlightColor(NSColor.systemGreen.withAlphaComponent(0.25)) }
-                        Button("浅蓝高亮") { richController.setHighlightColor(NSColor.systemBlue.withAlphaComponent(0.20)) }
-                        Button("浅粉高亮") { richController.setHighlightColor(NSColor.systemPink.withAlphaComponent(0.22)) }
+                        Button(L("清除高亮")) { richController.setHighlightColor(nil) }
+                        Button(L("荧光黄高亮")) { richController.setHighlightColor(NSColor.systemYellow.withAlphaComponent(0.35)) }
+                        Button(L("浅绿高亮")) { richController.setHighlightColor(NSColor.systemGreen.withAlphaComponent(0.25)) }
+                        Button(L("浅蓝高亮")) { richController.setHighlightColor(NSColor.systemBlue.withAlphaComponent(0.20)) }
+                        Button(L("浅粉高亮")) { richController.setHighlightColor(NSColor.systemPink.withAlphaComponent(0.22)) }
                     } label: {
                         Image(systemName: "highlighter")
                             .font(.system(size: 11.5, weight: .medium))
@@ -482,20 +483,20 @@ struct ComposeSheet: View {
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)
                     .frame(width: 24, height: 22)
-                    .help("文字背景高亮")
+                    .help(L("文字背景高亮"))
 
                     Divider().frame(height: 14).padding(.horizontal, 2)
 
-                    ComposeFormatButton(icon: "text.alignleft", helpText: "左对齐") {
+                    ComposeFormatButton(icon: "text.alignleft", helpText: L("左对齐")) {
                         richController.setAlignment(.left)
                     }
-                    ComposeFormatButton(icon: "text.aligncenter", helpText: "居中对齐") {
+                    ComposeFormatButton(icon: "text.aligncenter", helpText: L("居中对齐")) {
                         richController.setAlignment(.center)
                     }
-                    ComposeFormatButton(icon: "text.alignright", helpText: "右对齐") {
+                    ComposeFormatButton(icon: "text.alignright", helpText: L("右对齐")) {
                         richController.setAlignment(.right)
                     }
-                    ComposeFormatButton(icon: "list.bullet", helpText: "项目符号列表") {
+                    ComposeFormatButton(icon: "list.bullet", helpText: L("项目符号列表")) {
                         richController.insertBulletList()
                     }
 
@@ -503,9 +504,9 @@ struct ComposeSheet: View {
 
                     // Table Insert Menu
                     Menu {
-                        Button("插入 2 × 3 表格") { richController.insertTable(rows: 2, columns: 3) }
-                        Button("插入 3 × 3 表格") { richController.insertTable(rows: 3, columns: 3) }
-                        Button("插入 4 × 4 表格") { richController.insertTable(rows: 4, columns: 4) }
+                        Button(L("插入 2 × 3 表格")) { richController.insertTable(rows: 2, columns: 3) }
+                        Button(L("插入 3 × 3 表格")) { richController.insertTable(rows: 3, columns: 3) }
+                        Button(L("插入 4 × 4 表格")) { richController.insertTable(rows: 4, columns: 4) }
                     } label: {
                         Image(systemName: "tablecells")
                             .font(.system(size: 11.5, weight: .medium))
@@ -515,28 +516,28 @@ struct ComposeSheet: View {
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)
                     .frame(width: 24, height: 22)
-                    .help("在正文中插入表格")
+                    .help(L("在正文中插入表格"))
 
-                    ComposeFormatButton(icon: "link", helpText: "插入超链接") {
+                    ComposeFormatButton(icon: "link", helpText: L("插入超链接")) {
                         linkTitleInput = ""
                         linkURLInput = "https://"
                         showingInsertLinkPopover = true
                     }
                     .popover(isPresented: $showingInsertLinkPopover, arrowEdge: .bottom) {
                         VStack(alignment: .leading, spacing: 9) {
-                            Text("插入超链接")
+                            Text(L("插入超链接"))
                                 .font(.system(size: 12.5, weight: .semibold))
-                            TextField("显示文字（如：项目文档）", text: $linkTitleInput)
+                            TextField(L("显示文字（如：项目文档）"), text: $linkTitleInput)
                                 .textFieldStyle(.roundedBorder)
                                 .frame(width: 240)
-                            TextField("链接地址（https://...）", text: $linkURLInput)
+                            TextField(L("链接地址（https://...）"), text: $linkURLInput)
                                 .textFieldStyle(.roundedBorder)
                                 .frame(width: 240)
                             HStack {
                                 Spacer()
-                                Button("取消") { showingInsertLinkPopover = false }
+                                Button(L("取消")) { showingInsertLinkPopover = false }
                                     .controlSize(.small)
-                                Button("插入") {
+                                Button(L("插入")) {
                                     richController.insertLink(title: linkTitleInput, urlString: linkURLInput)
                                     showingInsertLinkPopover = false
                                 }
@@ -548,27 +549,27 @@ struct ComposeSheet: View {
                         .padding(14)
                     }
 
-                    ComposeFormatButton(icon: "photo.badge.plus", helpText: "正文内嵌图片（图文混排）") {
+                    ComposeFormatButton(icon: "photo.badge.plus", helpText: L("正文内嵌图片（图文混排）")) {
                         pickInlineImageForRichEditor()
                     }
                 } else {
-                    ComposeFormatButton(icon: "bold", helpText: "插入粗体 (**文本**)") {
-                        bodyText += "**加粗内容**"
+                    ComposeFormatButton(icon: "bold", helpText: L("插入粗体 (**文本**)")) {
+                        bodyText += L("**加粗内容**", en: "**bold text**", ja: "**太字テキスト**")
                     }
-                    ComposeFormatButton(icon: "italic", helpText: "插入斜体 (*文本*)") {
-                        bodyText += "*斜体内容*"
+                    ComposeFormatButton(icon: "italic", helpText: L("插入斜体 (*文本*)")) {
+                        bodyText += L("*斜体内容*", en: "*italic text*", ja: "*斜体テキスト*")
                     }
-                    ComposeFormatButton(icon: "chevron.left.forwardslash.chevron.right", helpText: "插入行内代码 (`code`)") {
-                        bodyText += "`代码`"
+                    ComposeFormatButton(icon: "chevron.left.forwardslash.chevron.right", helpText: L("插入行内代码 (`code`)")) {
+                        bodyText += L("`代码`", en: "`code`", ja: "`コード`")
                     }
-                    ComposeFormatButton(icon: "list.bullet", helpText: "插入项目列表") {
-                        bodyText += (bodyText.isEmpty || bodyText.hasSuffix("\n") ? "" : "\n") + "- 列表项"
+                    ComposeFormatButton(icon: "list.bullet", helpText: L("插入项目列表")) {
+                        bodyText += (bodyText.isEmpty || bodyText.hasSuffix("\n") ? "" : "\n") + L("- 列表项", en: "- List item", ja: "- リスト項目")
                     }
-                    ComposeFormatButton(icon: "text.quote", helpText: "插入引用块") {
-                        bodyText += (bodyText.isEmpty || bodyText.hasSuffix("\n") ? "" : "\n") + "> 引用内容"
+                    ComposeFormatButton(icon: "text.quote", helpText: L("插入引用块")) {
+                        bodyText += (bodyText.isEmpty || bodyText.hasSuffix("\n") ? "" : "\n") + L("> 引用内容", en: "> Quote", ja: "> 引用")
                     }
-                    ComposeFormatButton(icon: "link", helpText: "插入超链接") {
-                        bodyText += "[链接文字](https://example.com)"
+                    ComposeFormatButton(icon: "link", helpText: L("插入超链接")) {
+                        bodyText += L("[链接文字](https://example.com)", en: "[Link text](https://example.com)", ja: "[リンクテキスト](https://example.com)")
                     }
                 }
 
@@ -580,7 +581,7 @@ struct ComposeSheet: View {
                             showingMarkdownPreview.toggle()
                         }
                     } label: {
-                        Label(showingMarkdownPreview ? "返回编辑" : "排版预览", systemImage: showingMarkdownPreview ? "pencil" : "eye")
+                        Label(showingMarkdownPreview ? L("返回编辑") : L("排版预览"), systemImage: showingMarkdownPreview ? "pencil" : "eye")
                             .font(.system(size: 11, weight: .medium))
                     }
                     .buttonStyle(.bordered)
@@ -594,12 +595,12 @@ struct ComposeSheet: View {
                         showingMarkdownPreview = false
                     }
                 } label: {
-                    Label(useRichTextEditor ? "富文本" : "Markdown", systemImage: useRichTextEditor ? "textformat" : "chevron.left.forwardslash.chevron.right")
+                    Label(useRichTextEditor ? L("富文本") : "Markdown", systemImage: useRichTextEditor ? "textformat" : "chevron.left.forwardslash.chevron.right")
                         .font(.system(size: 10.5, weight: .semibold))
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.mini)
-                .help(useRichTextEditor ? "当前为所见即所得富文本模式（点击切换 Markdown）" : "当前为 Markdown 模式（点击切换所见即所得富文本）")
+                .help(useRichTextEditor ? L("当前为所见即所得富文本模式（点击切换 Markdown）") : L("当前为 Markdown 模式（点击切换所见即所得富文本）"))
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 6)
@@ -627,11 +628,11 @@ struct ComposeSheet: View {
                                     Image(systemName: "quote.opening")
                                         .font(.system(size: 11))
                                         .foregroundStyle(Color.accentColor)
-                                    Text(context.quotedSummaryTitle ?? "原始邮件内容")
+                                    Text(context.quotedSummaryTitle ?? L("原始邮件内容"))
                                         .font(.system(size: 12, weight: .semibold))
                                         .foregroundStyle(.primary)
                                         .lineLimit(1)
-                                    Text("原格式保留")
+                                    Text(L("原格式保留"))
                                         .font(.system(size: 9.5, weight: .semibold))
                                         .foregroundStyle(.green)
                                         .padding(.horizontal, 6)
@@ -643,7 +644,7 @@ struct ComposeSheet: View {
 
                             Spacer()
 
-                            Toggle("发送时包含原邮件", isOn: $includeQuotedOriginal)
+                            Toggle(L("发送时包含原邮件"), isOn: $includeQuotedOriginal)
                                 .toggleStyle(.switch)
                                 .controlSize(.mini)
                                 .font(.system(size: 11))
@@ -681,9 +682,10 @@ struct ComposeSheet: View {
                 Button {
                     pickAttachments()
                 } label: {
+                    let sizeStr = ByteCountFormatter.string(fromByteCount: Int64(totalAttachmentBytes), countStyle: .file)
                     let sizeHint = attachments.isEmpty
-                        ? "添加附件"
-                        : "附件 \(attachments.count)（\(ByteCountFormatter.string(fromByteCount: Int64(totalAttachmentBytes), countStyle: .file))）"
+                        ? L("添加附件")
+                        : L("附件 \(attachments.count)（\(sizeStr)）", en: "Attachments \(attachments.count) (\(sizeStr))", ja: "添付 \(attachments.count)（\(sizeStr)）")
                     Label(sizeHint, systemImage: "paperclip")
                         .font(.system(size: 12))
                 }
@@ -693,21 +695,21 @@ struct ComposeSheet: View {
                 Button {
                     pasteScreenshotFromClipboard()
                 } label: {
-                    Label("粘贴截图", systemImage: "photo.on.rectangle.angled")
+                    Label(L("粘贴截图"), systemImage: "photo.on.rectangle.angled")
                         .font(.system(size: 12))
                 }
                 .buttonStyle(.bordered)
                 .keyboardShortcut("v", modifiers: [.command, .shift])
-                .help("将剪贴板中的截图直接附加为 PNG 图片 (⌘⇧V)")
+                .help(L("将剪贴板中的截图直接附加为 PNG 图片 (⌘⇧V)"))
                 .disabled(isSending)
 
                 Menu {
-                    Toggle("分别发送（群发单显）", isOn: $sendIndividually)
-                    Toggle("请求已读回执", isOn: $requestReadReceipt)
+                    Toggle(L("分别发送（群发单显）"), isOn: $sendIndividually)
+                    Toggle(L("请求已读回执"), isOn: $requestReadReceipt)
                     Divider()
-                    Picker("邮件优先级", selection: $mailPriority) {
+                    Picker(L("邮件优先级"), selection: $mailPriority) {
                         ForEach(MailPriority.allCases) { p in
-                            Text(p.displayName).tag(p)
+                            Text(p.localizedName).tag(p)
                         }
                     }
                 } label: {
@@ -715,25 +717,25 @@ struct ComposeSheet: View {
                         Image(systemName: (sendIndividually || requestReadReceipt || mailPriority != .normal) ? "slider.horizontal.3" : "ellipsis.circle")
                             .font(.system(size: 12))
                         if sendIndividually {
-                            Text("分别发送").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.accentColor)
+                            Text(L("分别发送")).font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.accentColor)
                         } else if mailPriority == .high {
-                            Text("重要").font(.system(size: 11, weight: .semibold)).foregroundStyle(.red)
+                            Text(L("重要")).font(.system(size: 11, weight: .semibold)).foregroundStyle(.red)
                         } else if requestReadReceipt {
-                            Text("已读回执").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.accentColor)
+                            Text(L("已读回执")).font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.accentColor)
                         }
                     }
                 }
                 .menuStyle(.borderedButton)
                 .fixedSize()
-                .help("分别发送（群发单显）、邮件优先级与已读回执")
+                .help(L("分别发送（群发单显）、邮件优先级与已读回执"))
                 .disabled(isSending)
 
                 if totalAttachmentBytes > 20 * 1024 * 1024 {
-                    Text("超过 20MB，部分邮局可能拒收")
+                    Text(L("超过 20MB，部分邮局可能拒收"))
                         .font(.caption2)
                         .foregroundStyle(.orange)
                 } else {
-                    Text("\(bodyText.count) 字")
+                    Text(L("\(bodyText.count) 字", en: "\(bodyText.count) chars", ja: "\(bodyText.count) 文字"))
                         .font(.caption)
                         .foregroundStyle(.tertiary)
                 }
@@ -742,7 +744,11 @@ struct ComposeSheet: View {
                     HStack(spacing: 4) {
                         Image(systemName: "checkmark.icloud")
                             .font(.system(size: 10.5))
-                        Text("草稿已自动保存 \(MailDateFormatter.shortRelative(savedAt))")
+                        Text(L(
+                            "草稿已自动保存 \(MailDateFormatter.shortRelative(savedAt))",
+                            en: "Draft auto-saved \(MailDateFormatter.shortRelative(savedAt))",
+                            ja: "下書き自動保存 \(MailDateFormatter.shortRelative(savedAt))"
+                        ))
                             .font(.system(size: 11).monospacedDigit())
                     }
                     .foregroundStyle(.tertiary)
@@ -753,7 +759,7 @@ struct ComposeSheet: View {
                 Button {
                     Task { await saveDraftAndClose() }
                 } label: {
-                    Label("存草稿", systemImage: "tray.and.arrow.down")
+                    Label(L("存草稿"), systemImage: "tray.and.arrow.down")
                         .font(.system(size: 12))
                 }
                 .buttonStyle(.bordered)
@@ -763,23 +769,23 @@ struct ComposeSheet: View {
                     scheduledDate = Date().addingTimeInterval(3600)
                     showingSchedulePopover = true
                 } label: {
-                    Label("定时", systemImage: "clock")
+                    Label(L("定时"), systemImage: "clock")
                         .font(.system(size: 12))
                 }
                 .buttonStyle(.bordered)
                 .disabled(!canSend)
-                .help("定时发送邮件")
+                .help(L("定时发送邮件"))
                 .popover(isPresented: $showingSchedulePopover, arrowEdge: .top) {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("定时发送")
+                        Text(L("定时发送"))
                             .font(.system(size: 13, weight: .bold))
                         HStack(spacing: 6) {
-                            Button("1 小时后") {
+                            Button(L("1 小时后")) {
                                 scheduledDate = Date().addingTimeInterval(3600)
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
-                            Button("今晚 20:00") {
+                            Button(L("今晚 20:00")) {
                                 let cal = Calendar.current
                                 if let tonight = cal.date(bySettingHour: 20, minute: 0, second: 0, of: Date()) {
                                     scheduledDate = tonight > Date() ? tonight : cal.date(byAdding: .day, value: 1, to: tonight) ?? tonight
@@ -787,7 +793,7 @@ struct ComposeSheet: View {
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
-                            Button("明早 09:00") {
+                            Button(L("明早 09:00")) {
                                 let cal = Calendar.current
                                 if let tomorrow = cal.date(byAdding: .day, value: 1, to: Date()),
                                    let nine = cal.date(bySettingHour: 9, minute: 0, second: 0, of: tomorrow) {
@@ -797,11 +803,11 @@ struct ComposeSheet: View {
                             .buttonStyle(.bordered)
                             .controlSize(.small)
                         }
-                        DatePicker("发送时间", selection: $scheduledDate, in: Date().addingTimeInterval(60)..., displayedComponents: [.date, .hourAndMinute])
+                        DatePicker(L("发送时间"), selection: $scheduledDate, in: Date().addingTimeInterval(60)..., displayedComponents: [.date, .hourAndMinute])
                             .labelsHidden()
                         HStack {
                             Spacer()
-                            Button("确认定时发送") {
+                            Button(L("确认定时发送")) {
                                 showingSchedulePopover = false
                                 Task { await scheduleSendAt(scheduledDate) }
                             }
@@ -830,11 +836,11 @@ struct ComposeSheet: View {
                     if isSending {
                         HStack(spacing: 6) {
                             ProgressView().controlSize(.small)
-                            Text("发送中…")
+                            Text(L("发送中…"))
                         }
                         .padding(.horizontal, 6)
                     } else {
-                        Label("发送邮件 (⌘↩)", systemImage: "paperplane.fill")
+                        Label(L("发送邮件 (⌘↩)"), systemImage: "paperplane.fill")
                             .fontWeight(.semibold)
                             .padding(.horizontal, 6)
                     }
@@ -858,7 +864,7 @@ struct ComposeSheet: View {
                             Image(systemName: "arrow.down.doc.fill")
                                 .font(.system(size: 32))
                                 .foregroundStyle(Color.accentColor)
-                            Text("松开鼠标添加文件为邮件附件")
+                            Text(L("松开鼠标添加文件为邮件附件"))
                                 .font(.system(size: 14, weight: .semibold))
                         }
                     }
@@ -917,19 +923,19 @@ struct ComposeSheet: View {
             selectedFromAlias = ""
             applyAccountSignature(for: newAccId)
         }
-        .alert("是否将当前内容保存为草稿？", isPresented: $showingCloseGuard) {
-            Button("保存至草稿箱") {
+        .alert(L("是否将当前内容保存为草稿？"), isPresented: $showingCloseGuard) {
+            Button(L("保存至草稿箱")) {
                 Task { await saveDraftAndClose() }
             }
-            Button("放弃修改", role: .destructive) {
+            Button(L("放弃修改"), role: .destructive) {
                 closeComposer()
             }
-            Button("继续编辑", role: .cancel) {}
+            Button(L("继续编辑"), role: .cancel) {}
         } message: {
-            Text("保存后可随时在侧边栏「草稿箱」中重新打开继续编写。")
+            Text(L("保存后可随时在侧边栏「草稿箱」中重新打开继续编写。"))
         }
-        .alert("邮件主题为空，确定直接发送吗？", isPresented: $showingEmptySubjectAlert) {
-            Button("仍然发送") {
+        .alert(L("邮件主题为空，确定直接发送吗？"), isPresented: $showingEmptySubjectAlert) {
+            Button(L("仍然发送")) {
                 if let cue = MissingAttachmentDetector.detectMissingCue(
                     subject: subject,
                     body: bodyText,
@@ -941,18 +947,22 @@ struct ComposeSheet: View {
                     Task { await sendNow() }
                 }
             }
-            Button("返回补充主题", role: .cancel) {}
+            Button(L("返回补充主题"), role: .cancel) {}
         }
-        .alert("忘记添加附件？", isPresented: $showingMissingAttachmentAlert) {
-            Button("添加附件") {
+        .alert(L("忘记添加附件？"), isPresented: $showingMissingAttachmentAlert) {
+            Button(L("添加附件")) {
                 pickAttachments()
             }
-            Button("仍然发送", role: .destructive) {
+            Button(L("仍然发送"), role: .destructive) {
                 Task { await sendNow() }
             }
-            Button("取消", role: .cancel) {}
+            Button(L("取消"), role: .cancel) {}
         } message: {
-            Text("邮件中提到了「\(missingAttachmentCue)」，但当前尚未添加任何附件。确定要直接发送吗？")
+            Text(L(
+                "邮件中提到了「\(missingAttachmentCue)」，但当前尚未添加任何附件。确定要直接发送吗？",
+                en: "Your message mentions \"\(missingAttachmentCue)\" but has no attachments. Send anyway?",
+                ja: "本文に「\(missingAttachmentCue)」とありますが、添付ファイルがありません。このまま送信しますか？"
+            ))
         }
     }
 
@@ -1036,7 +1046,7 @@ struct ComposeSheet: View {
 
     private func pickInlineImageForRichEditor() {
         let panel = NSOpenPanel()
-        panel.title = "选择要内嵌到正文的本地图片"
+        panel.title = L("选择要内嵌到正文的本地图片")
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
@@ -1084,7 +1094,7 @@ struct ComposeSheet: View {
     }
 
     private func applyTemplate(_ template: MailTemplate) {
-        let senderName = selectedAccount?.displayName ?? "我"
+        let senderName = selectedAccount?.displayName ?? L("我", en: "Me", ja: "自分")
         let recipientName = parseRecipients(toText).first?.displayLabel
         let rendered = template.rendered(senderName: senderName, recipientName: recipientName)
         if subject.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -1113,13 +1123,14 @@ struct ComposeSheet: View {
             pngData = rep.representation(using: .png, properties: [:])
         }
         guard let data = pngData, !data.isEmpty else {
-            errorMessage = "剪贴板中没有图片（可先用 ⌃⌘⇧4 截屏到剪贴板，再点「粘贴截图」）"
+            errorMessage = L("剪贴板中没有图片（可先用 ⌃⌘⇧4 截屏到剪贴板，再点「粘贴截图」）")
             return
         }
         errorMessage = nil
         let fmt = DateFormatter()
         fmt.dateFormat = "HHmmss"
-        let filename = "截图-\(fmt.string(from: Date())).png"
+        let timestamp = fmt.string(from: Date())
+        let filename = L("截图-\(timestamp).png", en: "Screenshot-\(timestamp).png", ja: "スクリーンショット-\(timestamp).png")
         attachments.append(OutgoingAttachment(filename: filename, mimeType: "image/png", data: data))
     }
 
@@ -1244,12 +1255,16 @@ struct ComposeSheet: View {
         errorMessage = nil
         let invalidTokens = RecipientTokenHelper.findInvalidTokens(in: [toText, ccText, bccText])
         if let bad = invalidTokens.first {
-            errorMessage = "收件人地址格式不正确：「\(bad)」，请修正后再发送"
+            errorMessage = L(
+                "收件人地址格式不正确：「\(bad)」，请修正后再发送",
+                en: "Invalid recipient address: \"\(bad)\". Please fix it before sending.",
+                ja: "宛先メールアドレスの形式が正しくありません：「\(bad)」"
+            )
             return
         }
         let toList = parseRecipients(toText)
         guard !toList.isEmpty else {
-            errorMessage = "请输入有效的收件人邮箱地址"
+            errorMessage = L("请输入有效的收件人邮箱地址")
             return
         }
         let ccList = parseRecipients(ccText)
@@ -1270,7 +1285,7 @@ struct ComposeSheet: View {
         errorMessage = nil
         let toList = parseRecipients(toText)
         guard !toList.isEmpty else {
-            errorMessage = "请输入有效的收件人邮箱地址"
+            errorMessage = L("请输入有效的收件人邮箱地址")
             return
         }
         let ccList = parseRecipients(ccText)
@@ -1291,25 +1306,26 @@ struct AccountsSettingsView: View {
     @Bindable var viewModel: MailViewModel
 
     var body: some View {
+        let _ = L10n.shared.resolved
         TabView {
             accountsTab
                 .tabItem {
-                    Label("邮箱与同步", systemImage: "tray.2")
+                    Label(L("邮箱与同步"), systemImage: "tray.2")
                 }
 
             TemplateManagerView(viewModel: viewModel, showPageHeader: false)
                 .tabItem {
-                    Label("发送模板", systemImage: "doc.text")
+                    Label(L("发送模板"), systemImage: "doc.text")
                 }
 
             StorageAndICloudView(viewModel: viewModel, showPageHeader: false)
                 .tabItem {
-                    Label("存储与 iCloud", systemImage: "icloud")
+                    Label(L("存储与 iCloud"), systemImage: "icloud")
                 }
 
             MCPSetupView(viewModel: viewModel, showPageHeader: false)
                 .tabItem {
-                    Label("MCP · AI Agent", systemImage: "cpu")
+                    Label(L("MCP · AI Agent"), systemImage: "cpu")
                 }
         }
         .frame(minWidth: 720, minHeight: 520)
@@ -1319,9 +1335,9 @@ struct AccountsSettingsView: View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("已接入邮箱账号")
+                    Text(L("已接入邮箱账号"))
                         .font(.system(size: 18, weight: .bold))
-                    Text("集中管理全部 IMAP / SMTP 邮箱连接、颜色标识与协议兼容选项")
+                    Text(L("集中管理全部 IMAP / SMTP 邮箱连接、颜色标识与协议兼容选项"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -1329,7 +1345,7 @@ struct AccountsSettingsView: View {
                 Button {
                     viewModel.showingAddAccount = true
                 } label: {
-                    Label("添加邮箱", systemImage: "plus")
+                    Label(L("添加邮箱"), systemImage: "plus")
                 }
                 .buttonStyle(.borderedProminent)
             }
@@ -1338,12 +1354,12 @@ struct AccountsSettingsView: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 16) {
                     HStack {
-                        Label("自动收信频率", systemImage: "arrow.triangle.2.circlepath")
+                        Label(L("自动收信频率"), systemImage: "arrow.triangle.2.circlepath")
                             .font(.system(size: 12.5, weight: .semibold))
                         Spacer()
-                        Picker("自动收信频率", selection: $viewModel.autoSyncInterval) {
+                        Picker(L("自动收信频率"), selection: $viewModel.autoSyncInterval) {
                             ForEach(AutoSyncInterval.allCases) { interval in
-                                Text(interval.displayName).tag(interval)
+                                Text(interval.localizedDisplayName).tag(interval)
                             }
                         }
                         .labelsHidden()
@@ -1353,12 +1369,12 @@ struct AccountsSettingsView: View {
                     Divider().frame(height: 18)
 
                     HStack {
-                        Label("撤销发送延迟", systemImage: "arrow.uturn.backward.circle")
+                        Label(L("撤销发送延迟"), systemImage: "arrow.uturn.backward.circle")
                             .font(.system(size: 12.5, weight: .semibold))
                         Spacer()
-                        Picker("撤销发送延迟", selection: $viewModel.undoSendDelay) {
+                        Picker(L("撤销发送延迟"), selection: $viewModel.undoSendDelay) {
                             ForEach(UndoSendDelay.allCases) { delay in
-                                Text(delay.displayName).tag(delay)
+                                Text(delay.localizedDisplayName).tag(delay)
                             }
                         }
                         .labelsHidden()
@@ -1367,9 +1383,9 @@ struct AccountsSettingsView: View {
                 }
 
                 HStack(spacing: 20) {
-                    Toggle("收到新邮件时发送系统通知", isOn: $viewModel.enableNewMailNotifications)
+                    Toggle(L("收到新邮件时发送系统通知"), isOn: $viewModel.enableNewMailNotifications)
                         .font(.system(size: 12))
-                    Toggle("在程序坞图标显示未读红点角标", isOn: $viewModel.showDockUnreadBadge)
+                    Toggle(L("在程序坞图标显示未读红点角标"), isOn: $viewModel.showDockUnreadBadge)
                         .font(.system(size: 12))
                 }
             }
@@ -1380,7 +1396,7 @@ struct AccountsSettingsView: View {
                     Image(systemName: "tray")
                         .font(.system(size: 30))
                         .foregroundStyle(.tertiary)
-                    Text("尚未添加任何邮箱账号")
+                    Text(L("尚未添加任何邮箱账号"))
                         .foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1417,7 +1433,7 @@ struct AccountsSettingsView: View {
                                                 .background(Color.green.opacity(0.12), in: Capsule())
                                         }
                                         if acc.isDemo {
-                                            Text("演示账号")
+                                            Text(L("演示账号"))
                                                 .font(.system(size: 9.5, weight: .semibold))
                                                 .foregroundStyle(.orange)
                                                 .padding(.horizontal, 5)
@@ -1436,13 +1452,13 @@ struct AccountsSettingsView: View {
 
                                 AccountSignaturePopoverButton(account: acc, viewModel: viewModel)
 
-                                Button("编辑") {
+                                Button(L("编辑")) {
                                     viewModel.editingAccount = acc
                                 }
                                 .buttonStyle(.bordered)
                                 .controlSize(.small)
 
-                                Button("移除", role: .destructive) {
+                                Button(L("移除"), role: .destructive) {
                                     Task { await viewModel.deleteAccount(acc) }
                                 }
                                 .buttonStyle(.bordered)
@@ -1497,6 +1513,7 @@ private struct AccountSignaturePopoverButton: View {
     }
 
     var body: some View {
+        let _ = L10n.shared.resolved
         Button {
             if let first = accountSignatures.first {
                 loadIntoEditor(first)
@@ -1506,7 +1523,7 @@ private struct AccountSignaturePopoverButton: View {
             showingPopover = true
         } label: {
             Label(
-                accountSignatures.isEmpty ? "签名档" : "签名档 (\(accountSignatures.count))",
+                accountSignatures.isEmpty ? L("签名档") : "\(L("签名档")) (\(accountSignatures.count))",
                 systemImage: "signature"
             )
             .font(.system(size: 11.5))
@@ -1516,13 +1533,13 @@ private struct AccountSignaturePopoverButton: View {
         .popover(isPresented: $showingPopover, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Text("「\(account.displayName)」多签名档")
+                    Text(L("「\(account.displayName)」多签名档", en: "Signatures for \"\(account.displayName)\"", ja: "「\(account.displayName)」の署名"))
                         .font(.system(size: 12.5, weight: .bold))
                     Spacer()
                     Button {
                         startNewSignature()
                     } label: {
-                        Label("新建", systemImage: "plus")
+                        Label(L("新建"), systemImage: "plus")
                             .font(.system(size: 11))
                     }
                     .buttonStyle(.bordered)
@@ -1556,7 +1573,7 @@ private struct AccountSignaturePopoverButton: View {
                                 .buttonStyle(.plain)
                             }
                             if let onApplySignature {
-                                Button("不使用签名") {
+                                Button(L("不使用签名")) {
                                     onApplySignature("")
                                     showingPopover = false
                                 }
@@ -1569,7 +1586,7 @@ private struct AccountSignaturePopoverButton: View {
                     }
                 }
 
-                TextField("签名名称（如：正式商务 / 内部简短 / 英文）", text: $draftName)
+                TextField(L("签名名称（如：正式商务 / 内部简短 / 英文）"), text: $draftName)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 12))
 
@@ -1580,14 +1597,14 @@ private struct AccountSignaturePopoverButton: View {
                     .background(UniTheme.paperSurface, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(UniTheme.hairline, lineWidth: 1))
 
-                Toggle("设为该账号默认签名", isOn: $draftIsDefault)
+                Toggle(L("设为该账号默认签名"), isOn: $draftIsDefault)
                     .toggleStyle(.checkbox)
                     .font(.system(size: 11.5))
 
                 HStack(spacing: 6) {
                     if let editId = editingSignatureId,
                        let existing = accountSignatures.first(where: { $0.id == editId }) {
-                        Button("删除", role: .destructive) {
+                        Button(L("删除"), role: .destructive) {
                             Task {
                                 await viewModel.deleteSignature(existing)
                                 startNewSignature()
@@ -1595,8 +1612,8 @@ private struct AccountSignaturePopoverButton: View {
                         }
                         .controlSize(.small)
                     } else {
-                        Button("插入示例") {
-                            draftName = draftName.isEmpty ? "正式商务" : draftName
+                        Button(L("插入示例")) {
+                            draftName = draftName.isEmpty ? L("正式商务") : draftName
                             draftContent = """
                             \(account.displayName)
                             \(account.emailAddress)
@@ -1608,7 +1625,7 @@ private struct AccountSignaturePopoverButton: View {
                     Spacer()
 
                     if let onApplySignature, !draftContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        Button("套用到本封") {
+                        Button(L("套用到本封")) {
                             onApplySignature(draftContent)
                             showingPopover = false
                         }
@@ -1616,11 +1633,11 @@ private struct AccountSignaturePopoverButton: View {
                         .controlSize(.small)
                     }
 
-                    Button("保存") {
+                    Button(L("保存")) {
                         let sig = MailSignature(
                             id: editingSignatureId ?? UUID(),
                             accountId: account.id,
-                            name: draftName.isEmpty ? "默认签名" : draftName,
+                            name: draftName.isEmpty ? L("默认签名") : draftName,
                             content: draftContent,
                             isDefault: draftIsDefault || accountSignatures.isEmpty
                         )
@@ -1753,6 +1770,7 @@ private struct RecipientTokenInputField: View {
     }
 
     var body: some View {
+        let _ = L10n.shared.resolved
         RecipientFlowLayout(horizontalSpacing: 5, verticalSpacing: 5) {
             ForEach(Array(parsed.committed.enumerated()), id: \.offset) { index, token in
                 let valid = RecipientTokenHelper.isValidEmail(token)
@@ -1787,10 +1805,10 @@ private struct RecipientTokenInputField: View {
                     Capsule()
                         .strokeBorder(valid ? Color.accentColor.opacity(0.28) : Color.red.opacity(0.5), lineWidth: 0.8)
                 )
-                .help(valid ? token : "邮箱格式有误，请点击 × 删除后重新输入")
+                .help(valid ? token : L("邮箱格式有误，请点击 × 删除后重新输入"))
             }
 
-            TextField(parsed.committed.isEmpty ? placeholder : "继续添加…", text: draftBinding)
+            TextField(parsed.committed.isEmpty ? placeholder : L("继续添加…"), text: draftBinding)
                 .textFieldStyle(.plain)
                 .font(.system(size: 13))
                 .focused($textFieldFocused)

@@ -107,6 +107,7 @@ export const api = {
 
   getPreferences: () => invoke<AppPreferences>('GetPreferences'),
   savePreferences: (prefs: AppPreferences) => invoke<void>('SavePreferences', prefs),
+  setTrayLanguage: (lang: string) => invoke<void>('SetTrayLanguage', lang),
   setPrivacyPIN: (pin: string) => invoke<void>('SetPrivacyPIN', pin),
   verifyPrivacyPIN: (pin: string) => invoke<boolean>('VerifyPrivacyPIN', pin),
 

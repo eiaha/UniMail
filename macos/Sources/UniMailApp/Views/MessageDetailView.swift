@@ -57,6 +57,7 @@ struct MessageDetailView: View {
     @FocusState private var isInEmailFindFocused: Bool
 
     var body: some View {
+        let _ = L10n.shared.resolved
         if let message = activeMessage {
             let originAccount = viewModel.account(for: message.accountId)
             let originColor = (originAccount?.color ?? .blue).swiftUIColor
@@ -70,21 +71,21 @@ struct MessageDetailView: View {
             let unsubscribeTarget = UnsubscribeDetector.extractTarget(htmlBody: message.htmlBody, textBody: message.textBody)
 
             VStack(spacing: 0) {
-                // Restored Clean Reader Action Bar (Reply / Reply All / Forward | Archive / Star / Read / Delete / More / Focus)
+                // Clean Reader Action Bar (Reply / Reply All / Forward | Archive / Star / Read / Delete / More / Focus)
                 HStack(spacing: 8) {
                     HStack(spacing: 6) {
                         if message.folderRole == .drafts {
-                            ReaderActionPill(title: "继续编辑草稿", systemName: "square.and.pencil", isProminent: true) {
+                            ReaderActionPill(title: L("继续编辑草稿", en: "Resume Draft", ja: "下書きを編集"), systemName: "square.and.pencil", isProminent: true) {
                                 viewModel.openDraft(message)
                             }
                         } else {
-                            ReaderActionPill(title: "回复", systemName: "arrowshape.turn.up.left") {
+                            ReaderActionPill(title: L("回复"), systemName: "arrowshape.turn.up.left") {
                                 viewModel.openReply(to: message, replyAll: false)
                             }
-                            ReaderActionPill(title: "全部回复", systemName: "arrowshape.turn.up.left.2") {
+                            ReaderActionPill(title: L("全部回复"), systemName: "arrowshape.turn.up.left.2") {
                                 viewModel.openReply(to: message, replyAll: true)
                             }
-                            ReaderActionPill(title: "转发", systemName: "arrowshape.turn.up.right") {
+                            ReaderActionPill(title: L("转发"), systemName: "arrowshape.turn.up.right") {
                                 viewModel.openForward(of: message)
                             }
                         }
@@ -97,7 +98,7 @@ struct MessageDetailView: View {
                             SubtleIconButton(
                                 systemName: "archivebox",
                                 size: 26,
-                                helpText: "归档邮件 (⌘E)"
+                                helpText: L("归档邮件 (E)", en: "Archive (E)", ja: "アーカイブ (E)")
                             ) {
                                 Task { await viewModel.archiveMessage(message) }
                                 onCloseStandaloneWindow?()
@@ -111,7 +112,7 @@ struct MessageDetailView: View {
                         SubtleIconButton(
                             systemName: message.isRead ? "envelope.badge" : "envelope.open",
                             size: 26,
-                            helpText: message.isRead ? "标为未读 (⌘⇧U)" : "标为已读 (⌘⇧U)"
+                            helpText: message.isRead ? L("标为未读 (U)", en: "Mark Unread (U)", ja: "未読にする (U)") : L("标为已读 (U)", en: "Mark Read (U)", ja: "既読にする (U)")
                         ) {
                             Task { await viewModel.toggleRead(message) }
                         }
@@ -120,28 +121,28 @@ struct MessageDetailView: View {
                             systemName: "trash",
                             tint: .secondary,
                             size: 26,
-                            helpText: "删除邮件 (可 ⌘Z 撤销)"
+                            helpText: L("删除邮件 (可 ⌘Z 撤销)", en: "Delete (⌘Z to undo)", ja: "削除 (⌘Z で取消)")
                         ) {
                             Task { await viewModel.deleteMessage(message) }
                             onCloseStandaloneWindow?()
                         }
 
                         Menu {
-                            Section("正文字号（当前 \(Int((viewModel.readerFontScale * 100).rounded()))%）") {
+                            Section(L("正文字号（当前 \(Int((viewModel.readerFontScale * 100).rounded()))%）", en: "Font Size (\(Int((viewModel.readerFontScale * 100).rounded()))%)", ja: "文字サイズ（現在 \(Int((viewModel.readerFontScale * 100).rounded()))%）")) {
                                 Button {
                                     viewModel.adjustReaderFontScale(delta: 0.1)
                                 } label: {
-                                    Label("放大字号 (⌘+)", systemImage: "textformat.size.larger")
+                                    Label(L("放大字号 (⌘+)", en: "Zoom In (⌘+)", ja: "文字を大きく (⌘+)"), systemImage: "textformat.size.larger")
                                 }
                                 Button {
                                     viewModel.adjustReaderFontScale(delta: -0.1)
                                 } label: {
-                                    Label("缩小字号 (⌘-)", systemImage: "textformat.size.smaller")
+                                    Label(L("缩小字号 (⌘-)", en: "Zoom Out (⌘-)", ja: "文字を小さく (⌘-)"), systemImage: "textformat.size.smaller")
                                 }
                                 Button {
                                     viewModel.resetReaderFontScale()
                                 } label: {
-                                    Label("重置默认字号 (⌘0)", systemImage: "arrow.counterclockwise")
+                                    Label(L("重置默认字号 (⌘0)", en: "Reset Size (⌘0)", ja: "デフォルトに戻す (⌘0)"), systemImage: "arrow.counterclockwise")
                                 }
                             }
 
@@ -151,19 +152,19 @@ struct MessageDetailView: View {
                                         || html.localizedCaseInsensitiveContains("background-color")
                                         || html.localizedCaseInsensitiveContains("<style"))
                                 let effectiveLightPaper = perMessageForceLightPaper ?? autoRich
-                                Section("HTML 排版") {
+                                Section(L("HTML 排版", en: "HTML Rendering", ja: "HTML 表示")) {
                                     Button {
                                         perMessageForceLightPaper = !effectiveLightPaper
                                     } label: {
                                         Label(
-                                            effectiveLightPaper ? "切换为深色自适应" : "切换为原始白底纸张",
+                                            effectiveLightPaper ? L("切换为深色自适应", en: "Switch to Adaptive Dark", ja: "ダークモード適応に切替") : L("切换为原始白底纸张", en: "Switch to Original Light Paper", ja: "元の白背景で表示"),
                                             systemImage: effectiveLightPaper ? "moon.stars" : "sun.max"
                                         )
                                     }
                                     Button {
                                         openHTMLInDefaultBrowser(message)
                                     } label: {
-                                        Label("在浏览器中查看原 HTML", systemImage: "safari")
+                                        Label(L("在浏览器中查看原 HTML", en: "View Original HTML in Browser", ja: "ブラウザで元の HTML を開く"), systemImage: "safari")
                                     }
                                 }
                             }
@@ -178,35 +179,35 @@ struct MessageDetailView: View {
                                         }
                                     } label: {
                                         Label(
-                                            message.colorLabel == label ? "✓ \(label.displayName)" : label.displayName,
+                                            message.colorLabel == label ? "✓ \(label.localizedName)" : label.localizedName,
                                             systemImage: "tag.fill"
                                         )
                                     }
                                 }
                                 if message.colorLabel != nil {
                                     Divider()
-                                    Button("清除颜色标签") {
+                                    Button(L("清除颜色标签", en: "Clear Label", ja: "ラベルを解除")) {
                                         Task { await viewModel.setLabel(nil, for: message) }
                                     }
                                 }
                             } label: {
-                                Label("标记颜色标签", systemImage: "tag")
+                                Label(L("标记颜色标签", en: "Color Label", ja: "カラーラベル"), systemImage: "tag")
                             }
 
                             Menu {
                                 ForEach(SnoozePreset.allCases) { preset in
-                                    Button(preset.rawValue) {
+                                    Button(preset.localizedTitle) {
                                         Task { await viewModel.snoozeMessage(message, until: preset.targetDate()) }
                                     }
                                 }
                                 if message.snoozeUntil != nil {
                                     Divider()
-                                    Button("清除待办提醒") {
+                                    Button(L("清除待办提醒", en: "Clear Reminder", ja: "リマインダーを解除")) {
                                         Task { await viewModel.snoozeMessage(message, until: nil) }
                                     }
                                 }
                             } label: {
-                                Label("稍后提醒 (Snooze)", systemImage: "bell.badge")
+                                Label(L("稍后提醒 (Snooze)", en: "Snooze", ja: "スヌーズ"), systemImage: "bell.badge")
                             }
 
                             let moveTargets = (viewModel.foldersByAccount[message.accountId] ?? []).filter { $0.id != message.folderId }
@@ -220,7 +221,7 @@ struct MessageDetailView: View {
                                         }
                                     }
                                 } label: {
-                                    Label("移动到文件夹", systemImage: "folder")
+                                    Label(L("移动到文件夹", en: "Move to Folder", ja: "フォルダへ移動"), systemImage: "folder")
                                 }
                             }
 
@@ -228,7 +229,7 @@ struct MessageDetailView: View {
                                 showingInEmailFind = true
                                 isInEmailFindFocused = true
                             } label: {
-                                Label("在正文中查找 (⌘⌥F)", systemImage: "magnifyingglass")
+                                Label(L("在正文中查找 (⌘⌥F)", en: "Find in Message (⌘⌥F)", ja: "本文を検索 (⌘⌥F)"), systemImage: "magnifyingglass")
                             }
 
                             Button {
@@ -236,7 +237,7 @@ struct MessageDetailView: View {
                                 showingNoteEditor = true
                             } label: {
                                 Label(
-                                    (message.privateNote?.isEmpty == false) ? "编辑私人备注" : "添加私人备注",
+                                    (message.privateNote?.isEmpty == false) ? L("编辑私人备注", en: "Edit Private Note", ja: "メモを編集") : L("添加私人备注", en: "Add Private Note", ja: "メモを追加"),
                                     systemImage: "note.text"
                                 )
                             }
@@ -244,13 +245,13 @@ struct MessageDetailView: View {
                             Button {
                                 viewModel.openForwardAsAttachment(of: message)
                             } label: {
-                                Label("作为 .eml 附件转发", systemImage: "paperclip")
+                                Label(L("作为 .eml 附件转发", en: "Forward as .eml Attachment", ja: ".eml 添付で転送"), systemImage: "paperclip")
                             }
 
                             Button {
                                 viewModel.exportMessageToEML(message)
                             } label: {
-                                Label("导出为 .eml 邮件文件", systemImage: "square.and.arrow.down")
+                                Label(L("导出为 .eml 邮件文件", en: "Export as .eml File", ja: ".eml ファイルに書き出す"), systemImage: "square.and.arrow.down")
                             }
 
                             Button {
@@ -259,32 +260,32 @@ struct MessageDetailView: View {
                                     await viewModel.saveContact(contact)
                                 }
                             } label: {
-                                Label("将发件人存入通讯录", systemImage: "person.badge.plus")
+                                Label(L("将发件人存入通讯录", en: "Add Sender to Contacts", ja: "差出人を連絡先に追加"), systemImage: "person.badge.plus")
                             }
 
                             Button {
                                 let plain = message.textBody ?? MIMEParser.stripHTML(message.htmlBody ?? message.snippet)
-                                viewModel.copyToClipboard(plain, label: "邮件正文")
+                                viewModel.copyToClipboard(plain, label: L("邮件正文", en: "Email Body", ja: "メール本文"))
                             } label: {
-                                Label("复制邮件纯文本", systemImage: "doc.on.doc")
+                                Label(L("复制邮件纯文本", en: "Copy Plain Text", ja: "テキストをコピー"), systemImage: "doc.on.doc")
                             }
 
                             Button {
                                 printCurrentMessage(message)
                             } label: {
-                                Label("打印 / 导出 PDF (⌘P)", systemImage: "printer")
+                                Label(L("打印 / 导出 PDF (⌘P)", en: "Print / Save PDF (⌘P)", ja: "印刷 / PDF 書き出し (⌘P)"), systemImage: "printer")
                             }
 
                             Button {
                                 showingTechnicalInfo = true
                             } label: {
-                                Label("查看邮件技术信息", systemImage: "info.circle")
+                                Label(L("查看邮件技术信息", en: "Message Info & Headers", ja: "技術情報・ヘッダーを見る"), systemImage: "info.circle")
                             }
 
                             Button {
                                 showingRawSource = true
                             } label: {
-                                Label("查看邮件原始源码 (MIME)", systemImage: "chevron.left.forwardslash.chevron.right")
+                                Label(L("查看邮件原始源码 (MIME)", en: "View Raw Source (MIME)", ja: "元のソース (MIME) を表示"), systemImage: "chevron.left.forwardslash.chevron.right")
                             }
 
                             Divider()
@@ -292,24 +293,24 @@ struct MessageDetailView: View {
                             Button {
                                 viewModel.filterBySender(message.from.address)
                             } label: {
-                                Label("筛选此发件人的全部邮件", systemImage: "line.3.horizontal.decrease.circle")
+                                Label(L("筛选此发件人的全部邮件", en: "Filter All Mail from Sender", ja: "この差出人のメールを絞り込む"), systemImage: "line.3.horizontal.decrease.circle")
                             }
 
                             Menu {
                                 Button(role: .destructive) {
                                     Task { await viewModel.blockSender(message, entireDomain: false) }
                                 } label: {
-                                    Label("拒收此发件人 (\(message.from.address))", systemImage: "hand.raised")
+                                    Label(L("拒收此发件人 (\(message.from.address))", en: "Block Sender (\(message.from.address))", ja: "この差出人を拒否 (\(message.from.address))"), systemImage: "hand.raised")
                                 }
                                 if let domain = message.from.address.split(separator: "@").last {
                                     Button(role: .destructive) {
                                         Task { await viewModel.blockSender(message, entireDomain: true) }
                                     } label: {
-                                        Label("拒收整个域名 (@\(domain))", systemImage: "nosign")
+                                        Label(L("拒收整个域名 (@\(domain))", en: "Block Domain (@\(domain))", ja: "ドメイン全体を拒否 (@\(domain))"), systemImage: "nosign")
                                     }
                                 }
                             } label: {
-                                Label("拉黑 / 拒收发件人", systemImage: "hand.raised.slash")
+                                Label(L("拉黑 / 拒收发件人", en: "Block Sender", ja: "差出人を拒否"), systemImage: "hand.raised.slash")
                             }
                         } label: {
                             Image(systemName: "ellipsis.circle")
@@ -320,7 +321,7 @@ struct MessageDetailView: View {
                         .menuStyle(.borderlessButton)
                         .menuIndicator(.hidden)
                         .frame(width: 26, height: 26)
-                        .help("字号缩放、排版切换与更多操作")
+                        .help(L("字号缩放、排版切换与更多操作", en: "Font size, rendering & more actions", ja: "文字サイズ・表示切替・その他"))
 
                         if isStandaloneWindow {
                             Divider().frame(height: 14).padding(.horizontal, 3)
@@ -328,7 +329,7 @@ struct MessageDetailView: View {
                             SubtleIconButton(
                                 systemName: "chevron.up",
                                 size: 26,
-                                helpText: "上一封邮件 (⌘↑)"
+                                helpText: L("上一封邮件 (⌘↑)", en: "Previous Message (⌘↑)", ja: "前のメール (⌘↑)")
                             ) {
                                 onStandalonePrev?()
                             }
@@ -339,7 +340,7 @@ struct MessageDetailView: View {
                             SubtleIconButton(
                                 systemName: "chevron.down",
                                 size: 26,
-                                helpText: "下一封邮件 (⌘↓)"
+                                helpText: L("下一封邮件 (⌘↓)", en: "Next Message (⌘↓)", ja: "次のメール (⌘↓)")
                             ) {
                                 onStandaloneNext?()
                             }
@@ -352,7 +353,7 @@ struct MessageDetailView: View {
                             SubtleIconButton(
                                 systemName: "macwindow.badge.plus",
                                 size: 26,
-                                helpText: "在独立窗口打开此邮件 (⌘⇧O)"
+                                helpText: L("在独立窗口打开此邮件 (⌘⇧O)", en: "Open in New Window (⌘⇧O)", ja: "別ウィンドウで開く (⌘⇧O)")
                             ) {
                                 viewModel.openMessageInStandaloneWindow(message)
                             }
@@ -364,7 +365,7 @@ struct MessageDetailView: View {
                                 activeTint: originColor,
                                 isActive: viewModel.isZenFocusMode,
                                 size: 26,
-                                helpText: viewModel.isZenFocusMode ? "退出沉浸专注阅读 (⌘\\)" : "进入沉浸专注阅读 (⌘\\)"
+                                helpText: viewModel.isZenFocusMode ? L("退出沉浸专注阅读 (⌘\\)", en: "Exit Focus Mode (⌘\\)", ja: "集中モードを終了 (⌘\\)") : L("进入沉浸专注阅读 (⌘\\)", en: "Enter Focus Mode (⌘\\)", ja: "集中モードに入る (⌘\\)")
                             ) {
                                 withAnimation(.spring(response: 0.3, dampingFraction: 0.84)) {
                                     viewModel.isZenFocusMode.toggle()
@@ -379,13 +380,13 @@ struct MessageDetailView: View {
 
                 Divider()
 
-                // Sleek In-Email Find Bar (⌘⇧F)
+                // Sleek In-Email Find Bar (⌘⌥F)
                 if showingInEmailFind {
                     HStack(spacing: 8) {
                         Image(systemName: "magnifyingglass")
                             .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
-                        TextField("在当前邮件正文中查找关键词…", text: $inEmailFindText)
+                        TextField(L("在当前邮件正文中查找关键词…", en: "Find inside this message…", ja: "このメール本文内を検索…"), text: $inEmailFindText)
                             .textFieldStyle(.plain)
                             .font(.system(size: 12.5))
                             .focused($isInEmailFindFocused)
@@ -403,7 +404,7 @@ struct MessageDetailView: View {
                         .buttonStyle(.bordered)
                         .controlSize(.mini)
                         .disabled(inEmailFindText.trimmingCharacters(in: .whitespaces).isEmpty)
-                        .help("上一个匹配")
+                        .help(L("上一个匹配", en: "Previous match", ja: "前の一致"))
 
                         Button {
                             inEmailFindBackwards = false
@@ -415,7 +416,7 @@ struct MessageDetailView: View {
                         .buttonStyle(.bordered)
                         .controlSize(.mini)
                         .disabled(inEmailFindText.trimmingCharacters(in: .whitespaces).isEmpty)
-                        .help("下一个匹配 (Enter)")
+                        .help(L("下一个匹配 (Enter)", en: "Next match (Enter)", ja: "次の一致 (Enter)"))
 
                         Button {
                             showingInEmailFind = false
@@ -539,7 +540,7 @@ struct MessageDetailView: View {
                                                 Circle()
                                                     .fill(label.swiftUIColor)
                                                     .frame(width: 7, height: 7)
-                                                Text(label.displayName)
+                                                Text(label.localizedName)
                                                     .font(.system(size: 11.5, weight: .semibold))
                                                     .foregroundStyle(label.swiftUIColor)
                                                 Button {
@@ -550,7 +551,7 @@ struct MessageDetailView: View {
                                                         .foregroundStyle(label.swiftUIColor.opacity(0.7))
                                                 }
                                                 .buttonStyle(.plain)
-                                                .help("清除此颜色标签")
+                                                .help(L("清除颜色标签", en: "Clear Label", ja: "ラベルを解除"))
                                             }
                                             .padding(.horizontal, 9)
                                             .padding(.vertical, 3.5)
@@ -562,7 +563,7 @@ struct MessageDetailView: View {
                                                 Image(systemName: "bell.badge.fill")
                                                     .font(.system(size: 10.5))
                                                     .foregroundStyle(.orange)
-                                                Text("稍后提醒：\(MailDateFormatter.fullDateTime(snooze))")
+                                                Text(L("稍后提醒：\(MailDateFormatter.fullDateTime(snooze))", en: "Snoozed: \(MailDateFormatter.fullDateTime(snooze))", ja: "スヌーズ：\(MailDateFormatter.fullDateTime(snooze))"))
                                                     .font(.system(size: 11.5, weight: .medium).monospacedDigit())
                                                     .foregroundStyle(.orange)
                                                 Button {
@@ -573,7 +574,7 @@ struct MessageDetailView: View {
                                                         .foregroundStyle(Color.orange.opacity(0.75))
                                                 }
                                                 .buttonStyle(.plain)
-                                                .help("清除待办提醒")
+                                                .help(L("清除待办提醒", en: "Clear Reminder", ja: "リマインダーを解除"))
                                             }
                                             .padding(.horizontal, 9)
                                             .padding(.vertical, 3.5)
@@ -582,16 +583,16 @@ struct MessageDetailView: View {
                                     }
                                 }
 
-                                // Private Sticky Note Card (Local-Only Foxmail-style Email Note)
+                                // Private Sticky Note Card (Local-Only Email Note)
                                 if showingNoteEditor {
                                     VStack(alignment: .leading, spacing: 8) {
                                         HStack {
-                                            Label("私人邮件备注（仅本地可见）", systemImage: "note.text")
+                                            Label(L("私人邮件备注（仅本地可见）", en: "Private Note (Local Only)", ja: "プライベートメモ（ローカル専用）"), systemImage: "note.text")
                                                 .font(.system(size: 11.5, weight: .semibold))
                                                 .foregroundStyle(.orange)
                                             Spacer()
                                             if message.privateNote != nil {
-                                                Button("清空", role: .destructive) {
+                                                Button(L("清空"), role: .destructive) {
                                                     noteDraft = ""
                                                     showingNoteEditor = false
                                                     Task { await viewModel.saveNote(nil, for: message) }
@@ -600,13 +601,13 @@ struct MessageDetailView: View {
                                                 .font(.caption)
                                                 .foregroundStyle(.red)
                                             }
-                                            Button("取消") {
+                                            Button(L("取消")) {
                                                 showingNoteEditor = false
                                             }
                                             .buttonStyle(.plain)
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
-                                            Button("保存备注") {
+                                            Button(L("保存备注", en: "Save Note", ja: "メモを保存")) {
                                                 let textToSave = noteDraft
                                                 showingNoteEditor = false
                                                 Task { await viewModel.saveNote(textToSave, for: message) }
@@ -805,13 +806,13 @@ struct MessageDetailView: View {
 
                                         HStack(spacing: 6) {
                                             if !message.to.isEmpty {
-                                                Text("收件人：\(message.to.map(\.displayLabel).joined(separator: "、"))")
+                                                Text(L("收件人：\(message.to.map(\.displayLabel).joined(separator: "、"))", en: "To: \(message.to.map(\.displayLabel).joined(separator: ", "))", ja: "宛先：\(message.to.map(\.displayLabel).joined(separator: "、"))"))
                                                     .font(.system(size: 12))
                                                     .foregroundStyle(.secondary)
                                                     .lineLimit(1)
                                             }
                                             if !message.cc.isEmpty || message.to.count > 1 {
-                                                Button(showRecipientDetails ? "收起" : "更多") {
+                                                Button(showRecipientDetails ? L("收起") : L("更多")) {
                                                     withAnimation(.easeInOut(duration: 0.16)) {
                                                         showRecipientDetails.toggle()
                                                     }
@@ -828,12 +829,12 @@ struct MessageDetailView: View {
                                     HStack(spacing: 6) {
                                         if let report = privacyReport, report.blockedCount > 0 {
                                             let domainTip = report.blockedDomains.isEmpty
-                                                ? "已自动剥离 \(report.blockedCount) 个隐藏追踪像素，正文图片正常显示"
-                                                : "已拦截 \(report.blockedCount) 个追踪像素（\(report.blockedDomains.prefix(3).joined(separator: ", "))）"
+                                                ? L("已自动剥离 \(report.blockedCount) 个隐藏追踪像素，正文图片正常显示", en: "Stripped \(report.blockedCount) hidden tracking pixels while keeping content images intact", ja: "隠しトラッキングピクセル \(report.blockedCount) 件を除去しました")
+                                                : L("已拦截 \(report.blockedCount) 个追踪像素（\(report.blockedDomains.prefix(3).joined(separator: ", "))）", en: "Blocked \(report.blockedCount) trackers (\(report.blockedDomains.prefix(3).joined(separator: ", ")))", ja: "トラッカー \(report.blockedCount) 件を遮断（\(report.blockedDomains.prefix(3).joined(separator: ", "))）")
                                             HStack(spacing: 3.5) {
                                                 Image(systemName: viewModel.stripTrackingPixels ? "checkmark.shield.fill" : "shield.slash")
                                                     .font(.system(size: 10.5))
-                                                Text(viewModel.stripTrackingPixels ? "已防追踪 (\(report.blockedCount))" : "含追踪 (\(report.blockedCount))")
+                                                Text(viewModel.stripTrackingPixels ? L("已防追踪 (\(report.blockedCount))", en: "Protected (\(report.blockedCount))", ja: "遮断済 (\(report.blockedCount))") : L("含追踪 (\(report.blockedCount))", en: "Trackers (\(report.blockedCount))", ja: "追跡あり (\(report.blockedCount))"))
                                                     .font(.system(size: 10.5, weight: .medium))
                                             }
                                             .foregroundStyle(viewModel.stripTrackingPixels ? Color.green : Color.orange)
@@ -850,7 +851,7 @@ struct MessageDetailView: View {
                                             Button {
                                                 pendingUnsubscribe = unsub
                                             } label: {
-                                                Label("退订", systemImage: "envelope.badge.shield.half.filled")
+                                                Label(L("退订", en: "Unsubscribe", ja: "配信停止"), systemImage: "envelope.badge.shield.half.filled")
                                                     .font(.system(size: 11, weight: .medium))
                                                     .foregroundStyle(.secondary)
                                                     .padding(.horizontal, 8)
@@ -859,19 +860,19 @@ struct MessageDetailView: View {
                                                     .overlay(Capsule().strokeBorder(UniTheme.hairline, lineWidth: 1))
                                             }
                                             .buttonStyle(.plain)
-                                            .help("检测到订阅退订入口：\(unsub.hostDisplay)")
+                                            .help(L("检测到订阅退订入口：\(unsub.hostDisplay)", en: "Unsubscribe link detected: \(unsub.hostDisplay)", ja: "配信停止リンクを検出：\(unsub.hostDisplay)"))
                                         }
                                     }
                                 }
 
                                 if showRecipientDetails {
                                     VStack(alignment: .leading, spacing: 5) {
-                                        detailMetaRow("发件人", "\(message.from.displayLabel) <\(message.from.address)>")
+                                        detailMetaRow(L("发件人", en: "From", ja: "差出人"), "\(message.from.displayLabel) <\(message.from.address)>")
                                         if !message.to.isEmpty {
-                                            detailMetaRow("收件人", message.to.map { "\($0.displayLabel) <\($0.address)>" }.joined(separator: "、"))
+                                            detailMetaRow(L("收件人", en: "To", ja: "宛先"), message.to.map { "\($0.displayLabel) <\($0.address)>" }.joined(separator: ", "))
                                         }
                                         if !message.cc.isEmpty {
-                                            detailMetaRow("抄送", message.cc.map { "\($0.displayLabel) <\($0.address)>" }.joined(separator: "、"))
+                                            detailMetaRow(L("抄送", en: "Cc", ja: "CC"), message.cc.map { "\($0.displayLabel) <\($0.address)>" }.joined(separator: ", "))
                                         }
                                     }
                                     .padding(11)
@@ -879,24 +880,22 @@ struct MessageDetailView: View {
                                     .background(UniTheme.subtleFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                                 }
 
-                                // Related conversation history is now unified in the Foxmail-style bottom CorrespondenceHistoryDrawer.
-
                                 // Incoming Read Receipt Request Bar (Disposition-Notification-To)
                                 if let receiptAddr = message.readReceiptTo, !receiptAddr.isEmpty, !message.readReceiptSent {
                                     HStack(spacing: 9) {
                                         Image(systemName: "checkmark.message.fill")
                                             .font(.system(size: 13))
                                             .foregroundStyle(Color.accentColor)
-                                        Text("发件人请求「已读回执」（\(receiptAddr)）")
+                                        Text(L("发件人请求「已读回执」（\(receiptAddr)）", en: "Sender requested a Read Receipt (\(receiptAddr))", ja: "差出人が開封確認を要求しています（\(receiptAddr)）"))
                                             .font(.system(size: 12, weight: .medium))
                                             .lineLimit(1)
                                         Spacer()
-                                        Button("忽略") {
+                                        Button(L("忽略")) {
                                             Task { await viewModel.dismissReadReceipt(for: message) }
                                         }
                                         .buttonStyle(.bordered)
                                         .controlSize(.mini)
-                                        Button("发送已读回执") {
+                                        Button(L("发送已读回执", en: "Send Receipt", ja: "開封確認を送信")) {
                                             Task { await viewModel.sendReadReceipt(for: message) }
                                         }
                                         .buttonStyle(.borderedProminent)
@@ -926,14 +925,14 @@ struct MessageDetailView: View {
                                 if !visibleAttachments.isEmpty {
                                     if visibleAttachments.count >= 2 {
                                         HStack {
-                                            Label("共 \(visibleAttachments.count) 个附件", systemImage: "paperclip")
+                                            Label(L("共 \(visibleAttachments.count) 个附件", en: "\(visibleAttachments.count) Attachments", ja: "添付ファイル \(visibleAttachments.count) 件"), systemImage: "paperclip")
                                                 .font(.system(size: 11.5, weight: .medium))
                                                 .foregroundStyle(.secondary)
                                             Spacer()
                                             Button {
                                                 saveAllAttachments(visibleAttachments)
                                             } label: {
-                                                Label("全部保存", systemImage: "folder.badge.plus")
+                                                Label(L("全部保存", en: "Save All", ja: "すべて保存"), systemImage: "folder.badge.plus")
                                                     .font(.system(size: 11.5, weight: .medium))
                                             }
                                             .buttonStyle(.bordered)
@@ -978,11 +977,11 @@ struct MessageDetailView: View {
                                     HStack(spacing: 8) {
                                         Image(systemName: "photo.badge.exclamationmark")
                                             .foregroundStyle(originColor)
-                                        Text("已按隐私设置暂停加载外部图片。")
+                                        Text(L("已按隐私设置暂停加载外部图片。", en: "Remote images paused for privacy.", ja: "プライバシー保護のため外部画像を非表示にしています。"))
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
                                         Spacer()
-                                        Button("加载本封图片") {
+                                        Button(L("加载本封图片", en: "Load Images", ja: "画像を読み込む")) {
                                             perMessageAllowRemoteImages = true
                                         }
                                         .buttonStyle(.bordered)
@@ -1009,7 +1008,7 @@ struct MessageDetailView: View {
                             if activeIsLoading {
                                 VStack(spacing: 12) {
                                     ProgressView()
-                                    Text("正在从服务器拉取正文、图片与附件…")
+                                    Text(L("正在从服务器拉取正文、图片与附件…", en: "Loading message body and attachments…", ja: "本文・画像・添付ファイルを読み込み中…"))
                                         .font(.callout)
                                         .foregroundStyle(.secondary)
                                 }
@@ -1138,11 +1137,11 @@ struct MessageDetailView: View {
                 showingSenderCard = false
                 senderHistoryCount = nil
             }
-            .alert("确认退订此发件人的订阅邮件？", isPresented: Binding(
+            .alert(L("确认退订此发件人的订阅邮件？", en: "Unsubscribe from this sender?", ja: "この差出人の配信を停止しますか？"), isPresented: Binding(
                 get: { pendingUnsubscribe != nil },
                 set: { if !$0 { pendingUnsubscribe = nil } }
             )) {
-                Button("前往退订", role: .destructive) {
+                Button(L("前往退订", en: "Unsubscribe", ja: "配信停止へ進む"), role: .destructive) {
                     if let target = pendingUnsubscribe {
                         pendingUnsubscribe = nil
                         if target.isMailto {
@@ -1152,14 +1151,14 @@ struct MessageDetailView: View {
                         }
                     }
                 }
-                Button("取消", role: .cancel) {
+                Button(L("取消"), role: .cancel) {
                     pendingUnsubscribe = nil
                 }
             } message: {
                 if let target = pendingUnsubscribe {
                     Text(target.isMailto
-                         ? "将打开退订邮件写信窗口（\(target.url.absoluteString)）。"
-                         : "将在默认浏览器中打开退订页面：\(target.hostDisplay)")
+                         ? L("将打开退订邮件写信窗口（\(target.url.absoluteString)）。", en: "Opens an unsubscribe compose window (\(target.url.absoluteString)).", ja: "配信停止メール作成画面を開きます（\(target.url.absoluteString)）。")
+                         : L("将在默认浏览器中打开退订页面：\(target.hostDisplay)", en: "Opens unsubscribe page in your browser: \(target.hostDisplay)", ja: "ブラウザで配信停止ページを開きます：\(target.hostDisplay)"))
                 }
             }
         } else {
@@ -1177,18 +1176,18 @@ struct MessageDetailView: View {
                     }
 
                     VStack(spacing: 4) {
-                        Text("选择一封邮件开始阅读")
+                        Text(L("选择一封邮件开始阅读", en: "Select a message to read", ja: "メールを選択して閲覧"))
                             .font(.system(size: 15.5, weight: .semibold, design: viewModel.visualVibe.headlineFontDesign))
                             .foregroundStyle(.secondary)
-                        Text("试试按 ⌘K 切换 4 种视觉氛围，或点击列表顶部「批量」管理多封邮件")
+                        Text(L("按 ⌘K 切换 8 套视觉主题，或按 ? 查看单键快捷键速查", en: "Press ⌘K for Command Palette & themes, or ? for single-key shortcuts", ja: "⌘K でコマンドやテーマ切替、? でショートカット一覧を表示"))
                             .font(.caption)
                             .foregroundStyle(.tertiary)
                     }
 
                     HStack(spacing: 10) {
-                        shortcutPill("⌘K", "命令与风格")
-                        shortcutPill("⌘\\", "专注阅读")
-                        shortcutPill("⌘N", "写新邮件")
+                        shortcutPill("⌘K", L("命令与风格", en: "Commands", ja: "コマンド"))
+                        shortcutPill("⌘\\", L("专注阅读", en: "Focus Mode", ja: "集中モード"))
+                        shortcutPill("C", L("写新邮件", en: "Compose", ja: "新規作成"))
                     }
                     .padding(.top, 4)
                 }
@@ -1446,9 +1445,10 @@ private struct InlineQuickReplyBar: View {
     }
 
     var body: some View {
+        let _ = L10n.shared.resolved
         VStack(spacing: 7) {
             HStack(spacing: 9) {
-                TextField("快速回复 \(message.from.displayLabel)…（⌘⇧E 聚焦 · ⌘↩ 发送）", text: $quickReplyText, axis: .vertical)
+                TextField(L("快速回复 \(message.from.displayLabel)…（⌘⇧E 聚焦 · ⌘↩ 发送）", en: "Quick reply to \(message.from.displayLabel)… (⌘⇧E focus · ⌘↩ send)", ja: "\(message.from.displayLabel) へクイック返信…（⌘⇧E フォーカス · ⌘↩ 送信）"), text: $quickReplyText, axis: .vertical)
                     .textFieldStyle(.plain)
                     .font(.system(size: 13.5))
                     .lineLimit(1...4)
@@ -1474,7 +1474,7 @@ private struct InlineQuickReplyBar: View {
                 SubtleIconButton(
                     systemName: "arrow.up.left.and.arrow.down.right",
                     size: 28,
-                    helpText: "携带当前输入内容，在完整写信窗口中回复"
+                    helpText: L("携带当前输入内容，在完整写信窗口中回复", en: "Pop out to full compose window", ja: "フル作成ウィンドウで開く")
                 ) {
                     viewModel.openReply(to: message, replyAll: false, prefillText: quickReplyText)
                 }
@@ -1489,7 +1489,7 @@ private struct InlineQuickReplyBar: View {
                         HStack(spacing: 4) {
                             Image(systemName: "paperplane.fill")
                                 .font(.system(size: 11))
-                            Text("发送")
+                            Text(L("发送", en: "Send", ja: "送信"))
                                 .font(.system(size: 12, weight: .semibold))
                         }
                         .padding(.horizontal, 11)
@@ -1523,7 +1523,7 @@ private struct InlineQuickReplyBar: View {
                         Circle()
                             .fill(replyColor)
                             .frame(width: 6.5, height: 6.5)
-                        Text("发件身份：\(activeReplyAccount?.displayName ?? "默认邮箱")")
+                        Text(L("发件身份：\(activeReplyAccount?.displayName ?? L("默认邮箱", en: "Default", ja: "デフォルト"))", en: "From: \(activeReplyAccount?.displayName ?? "Default")", ja: "送信元：\(activeReplyAccount?.displayName ?? "デフォルト")"))
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(.secondary)
                         Image(systemName: "chevron.up.chevron.down")
@@ -1539,7 +1539,7 @@ private struct InlineQuickReplyBar: View {
 
                 Spacer()
 
-                Text("⌘↩ 发送 · ⌘E 归档 · ⌘\\ 专注阅读")
+                Text(L("⌘↩ 发送 · E 归档 · ⌘\\ 专注阅读", en: "⌘↩ Send · E Archive · ⌘\\ Focus", ja: "⌘↩ 送信 · E アーカイブ · ⌘\\ 集中"))
                     .font(.system(size: 10.5))
                     .foregroundStyle(.tertiary)
             }
@@ -1765,10 +1765,10 @@ private struct MessageTechnicalInfoSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Label("邮件技术信息与信头", systemImage: "info.circle.fill")
+                Label(L("邮件技术信息与信头", en: "Message Info & Headers", ja: "メール技術情報とヘッダー"), systemImage: "info.circle.fill")
                     .font(.system(size: 15, weight: .bold))
                 Spacer()
-                Button("关闭") { dismiss() }
+                Button(L("关闭")) { dismiss() }
                     .keyboardShortcut(.cancelAction)
             }
             .padding(.horizontal, 20)
@@ -1863,7 +1863,7 @@ struct CalendarInviteCard: View {
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
-                    Text("日历邀请")
+                    Text(L("日历邀请", en: "Invite", ja: "招待"))
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(Color.accentColor)
                         .padding(.horizontal, 6)
@@ -1887,7 +1887,7 @@ struct CalendarInviteCard: View {
                             .lineLimit(1)
                     }
                     if let organizer = invite.organizer, !organizer.isEmpty {
-                        Label("组织者：\(organizer)", systemImage: "person")
+                        Label(L("组织者：\(organizer)", en: "Organizer: \(organizer)", ja: "主催者：\(organizer)"), systemImage: "person")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -1898,7 +1898,7 @@ struct CalendarInviteCard: View {
             Spacer(minLength: 8)
 
             Button(action: onImport) {
-                Label("导入 macOS 日历", systemImage: "calendar.badge.plus")
+                Label(L("导入 macOS 日历", en: "Add to Calendar", ja: "カレンダーに追加"), systemImage: "calendar.badge.plus")
                     .font(.system(size: 12, weight: .semibold))
             }
             .buttonStyle(.borderedProminent)
@@ -2104,16 +2104,16 @@ private struct RawMIMECardSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                Label("邮件原始源码 (RFC 5322 / MIME)", systemImage: "chevron.left.forwardslash.chevron.right")
+                Label(L("邮件原始源码 (RFC 5322 / MIME)", en: "Raw Message Source (RFC 5322 / MIME)", ja: "元のメッセージソース (MIME)"), systemImage: "chevron.left.forwardslash.chevron.right")
                     .font(.system(size: 14, weight: .semibold))
                 Spacer()
-                Button("复制源码", action: onCopy)
+                Button(L("复制源码", en: "Copy Source", ja: "ソースをコピー"), action: onCopy)
                     .buttonStyle(.bordered)
                     .controlSize(.small)
-                Button("导出 .eml", action: onExport)
+                Button(L("导出 .eml", en: "Export .eml", ja: ".eml 書き出し"), action: onExport)
                     .buttonStyle(.bordered)
                     .controlSize(.small)
-                Button("关闭") { dismiss() }
+                Button(L("关闭")) { dismiss() }
                     .keyboardShortcut(.cancelAction)
             }
             .padding(.horizontal, 18)
@@ -2168,8 +2168,9 @@ private struct CorrespondenceHistoryDrawer: View {
     }
 
     var body: some View {
+        let _ = L10n.shared.resolved
         VStack(spacing: 0) {
-            // Slim Foxmail-style Header Strip (always visible when related messages exist)
+            // Slim Collapsible Header Strip (always visible when related messages exist)
             HStack(spacing: 10) {
                 Button {
                     withAnimation(.easeInOut(duration: 0.18)) {
@@ -2184,7 +2185,7 @@ private struct CorrespondenceHistoryDrawer: View {
                         Image(systemName: "bubble.left.and.bubble.right.fill")
                             .font(.system(size: 11))
                             .foregroundStyle(originColor)
-                        Text("往来邮件")
+                        Text(L("往来邮件", en: "History", ja: "やり取り履歴"))
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(.primary)
                     }
@@ -2194,10 +2195,10 @@ private struct CorrespondenceHistoryDrawer: View {
                 // Segmented Mode Tabs: Current Subject Thread vs Sender History
                 HStack(spacing: 4) {
                     if threadMessages.count > 1 {
-                        tabButton(title: "同主题", count: threadMessages.count, target: .subjectThread)
+                        tabButton(title: L("同主题", en: "Same Subject", ja: "同じ件名"), count: threadMessages.count, target: .subjectThread)
                     }
                     if correspondenceMessages.count > 1 {
-                        tabButton(title: "与 \(currentMessage.from.displayLabel)", count: correspondenceMessages.count, target: .senderHistory)
+                        tabButton(title: L("与 \(currentMessage.from.displayLabel)", en: "With \(currentMessage.from.displayLabel)", ja: "\(currentMessage.from.displayLabel) との履歴"), count: correspondenceMessages.count, target: .senderHistory)
                     }
                 }
 
@@ -2208,7 +2209,7 @@ private struct CorrespondenceHistoryDrawer: View {
                         isExpanded.toggle()
                     }
                 } label: {
-                    Text(isExpanded ? "收起列表" : "展开查看")
+                    Text(isExpanded ? L("收起列表", en: "Collapse", ja: "折りたたむ") : L("展开查看", en: "Expand", ja: "展開"))
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.secondary)
                 }
@@ -2305,8 +2306,8 @@ private struct CorrespondenceHistoryRow: View {
                 .fill(isCurrent ? accentColor : (item.isRead ? Color.clear : accentColor.opacity(0.7)))
                 .frame(width: 6, height: 6)
 
-            // Direction micro-badge (收 / 发)
-            Text(isSentByMe ? "发" : "收")
+            // Direction micro-badge
+            Text(isSentByMe ? L("发", en: "S", ja: "送") : L("收", en: "R", ja: "受"))
                 .font(.system(size: 9.5, weight: .semibold))
                 .foregroundStyle(isSentByMe ? Color.teal : Color.secondary)
                 .frame(width: 17, height: 17)

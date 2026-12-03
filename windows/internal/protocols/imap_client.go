@@ -153,7 +153,7 @@ func (c *IMAPClient) cmd(command string) ([]string, error) {
 }
 
 func (c *IMAPClient) SendIMAPID() {
-	_, _ = c.cmd(`ID ("name" "UniMail" "version" "3.5.0" "vendor" "UniMail" "support-email" "support@unimail.app")`)
+	_, _ = c.cmd(`ID ("name" "UniMail" "version" "` + models.AppVersion + `" "vendor" "UniMail" "support-email" "support@unimail.app")`)
 }
 
 func (c *IMAPClient) Login(username, password string, sendIMAPID bool) error {

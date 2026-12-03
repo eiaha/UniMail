@@ -842,8 +842,8 @@ final class MailViewModel {
             let read = displayList.filter { $0.isRead }
             displayList = unread + read
             var s: [(String, [MailMessage])] = []
-            if !unread.isEmpty { s.append(("未读邮件 (\(unread.count))", unread)) }
-            if !read.isEmpty { s.append(("已读邮件 (\(read.count))", read)) }
+            if !unread.isEmpty { s.append(("__unread__", unread)) }
+            if !read.isEmpty { s.append(("__read__", read)) }
             sections = s
         case .senderAsc:
             displayList.sort {
@@ -852,13 +852,13 @@ final class MailViewModel {
                 if lhs != rhs { return lhs < rhs }
                 return $0.date > $1.date
             }
-            sections = displayList.isEmpty ? [] : [("按发件人 A–Z 排序", displayList)]
+            sections = displayList.isEmpty ? [] : [("__sender_asc__", displayList)]
         case .largestFirst:
             displayList.sort {
                 if $0.size != $1.size { return $0.size > $1.size }
                 return $0.date > $1.date
             }
-            sections = displayList.isEmpty ? [] : [("按邮件大小排序（大 → 小）", displayList)]
+            sections = displayList.isEmpty ? [] : [("__largest_first__", displayList)]
         }
 
         self.visibleMessages = displayList
@@ -1581,7 +1581,10 @@ final class MailViewModel {
                         accountName: account.displayName
                     )
                 }
-                showBanner("「\(account.displayName)」收到 \(count) 封新邮件", isError: false)
+                showBanner(
+                L("「\(account.displayName)」收到 \(count) 封新邮件", en: "\(account.displayName): \(count) new message(s)", ja: "「\(account.displayName)」に \(count) 件の新着メール"),
+                isError: false
+            )
             }
         } catch {
             if reloadAfterSync {
@@ -1665,7 +1668,11 @@ final class MailViewModel {
             try await store.deleteMessage(id: message.id)
             removeMessagesLocally(ids: [message.id], nextSelection: nextCandidateId)
             await refreshSidebarCountsOnly()
-            showBanner("已移出「\(message.subject)」", isError: false, canUndoDelete: true)
+            showBanner(
+                L("已移出「\(message.subject)」", en: "Moved \"\(message.subject)\" to Trash", ja: "「\(message.subject)」を削除しました"),
+                isError: false,
+                canUndoDelete: true
+            )
 
             scheduleUndoableRemoteMutation {
                 await engine.pushRemoteDelete(message: message, account: acc, folder: targetFolder)
@@ -1788,11 +1795,29 @@ final class MailViewModel {
         return (accMap, folderMap)
     }
 
+    func localizedSectionTitle(for key: String, count: Int) -> String {
+        if let dateGroup = MailDateGroup(rawValue: key) {
+            return dateGroup.localizedTitle
+        }
+        switch key {
+        case "__unread__":
+            return L("未读邮件 (\(count))", en: "Unread (\(count))", ja: "未読 (\(count))")
+        case "__read__":
+            return L("已读邮件 (\(count))", en: "Read (\(count))", ja: "既読 (\(count))")
+        case "__sender_asc__":
+            return L("按发件人 A–Z 排序", en: "Sorted by Sender (A–Z)", ja: "差出人順 (A–Z)")
+        case "__largest_first__":
+            return L("按邮件大小排序（大 → 小）", en: "Sorted by Size (Largest First)", ja: "サイズ順（大きい順）")
+        default:
+            return L(key)
+        }
+    }
+
     func markAllVisibleUnreadAsRead() async {
         guard let store, let engine else { return }
         let unreadTargets = messages.filter { !$0.isRead }
         guard !unreadTargets.isEmpty else {
-            showBanner("当前列表已全部是已读状态", isError: false)
+            showBanner(L("当前列表已全部是已读状态"), isError: false)
             return
         }
         let (accMap, folderMap) = accountsAndFoldersMaps()
@@ -1802,13 +1827,16 @@ final class MailViewModel {
             if selectedMessageDetail != nil { selectedMessageDetail?.isRead = true }
             rebuildMessageDerivedCaches()
             await refreshSidebarCountsOnly()
-            showBanner("已将 \(unreadTargets.count) 封未读邮件全部标为已读", isError: false)
+            showBanner(
+                L("已将 \(unreadTargets.count) 封未读邮件全部标为已读", en: "Marked \(unreadTargets.count) messages as read", ja: "\(unreadTargets.count) 件を既読にしました"),
+                isError: false
+            )
 
             Task.detached(priority: .utility) {
                 await engine.pushRemoteBatchRead(messages: unreadTargets, isRead: true, accountsById: accMap, foldersById: folderMap)
             }
         } catch {
-            showBanner("批量已读失败：\(error.localizedDescription)", isError: true)
+            showBanner(L("批量已读失败：\(error.localizedDescription)", en: "Failed to mark read: \(error.localizedDescription)", ja: "既読設定に失敗：\(error.localizedDescription)"), isError: true)
         }
     }
 
@@ -2974,7 +3002,10 @@ final class MailViewModel {
     func copyToClipboard(_ value: String, label: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(value, forType: .string)
-        showBanner("已复制 \(label) 到剪贴板", isError: false)
+        showBanner(
+            L("已复制 \(label) 到剪贴板", en: "Copied \(label) to clipboard", ja: "\(label) をクリップボードにコピーしました"),
+            isError: false
+        )
     }
 
     private func refreshCountsAndRow(messageId: String, isRead: Bool? = nil, isStarred: Bool? = nil) async {
@@ -3156,7 +3187,7 @@ final class MailViewModel {
             defaultAccountId: preferredAccId,
             initialSubject: rendered.subject,
             initialBody: rendered.body,
-            title: "新建邮件 · \(template.name)"
+            title: "\(L("新建邮件")) · \(template.name)"
         ))
     }
 
@@ -3172,7 +3203,7 @@ final class MailViewModel {
         default:
             preferredAccId = accountFilterId ?? accounts.first?.id
         }
-        presentCompose(ComposeContext(defaultAccountId: preferredAccId, title: "新建邮件"))
+        presentCompose(ComposeContext(defaultAccountId: preferredAccId, title: L("新建邮件")))
     }
 
     func openReply(to message: MailMessage, replyAll: Bool, prefillText: String = "") {
@@ -3213,10 +3244,10 @@ final class MailViewModel {
                 quotedBlockHTML: quotedHTML,
                 quotedPlainTextFallback: quotedPlain,
                 quotedInlineAttachments: inlineAttachments,
-                quotedSummaryTitle: "回复原邮件：\(full.from.displayLabel) · \(full.subject)",
+                quotedSummaryTitle: L("回复原邮件：\(full.from.displayLabel) · \(full.subject)", en: "Replying to \(full.from.displayLabel) · \(full.subject)", ja: "返信元：\(full.from.displayLabel) · \(full.subject)"),
                 inReplyTo: full.messageIdHeader,
                 references: [full.references, full.messageIdHeader].compactMap { $0 }.joined(separator: " "),
-                title: replyAll ? "全部回复" : "回复邮件"
+                title: replyAll ? L("全部回复") : L("回复邮件", en: "Reply", ja: "返信")
             ))
         }
     }
@@ -3248,8 +3279,8 @@ final class MailViewModel {
                 quotedBlockHTML: quotedHTML,
                 quotedPlainTextFallback: quotedPlain,
                 quotedInlineAttachments: inlineAttachments,
-                quotedSummaryTitle: "转发原邮件：\(full.from.displayLabel) · \(full.subject)",
-                title: "转发邮件"
+                quotedSummaryTitle: L("转发原邮件：\(full.from.displayLabel) · \(full.subject)", en: "Forwarding \(full.from.displayLabel) · \(full.subject)", ja: "転送元：\(full.from.displayLabel) · \(full.subject)"),
+                title: L("转发邮件", en: "Forward", ja: "転送")
             ))
         }
     }
@@ -3273,7 +3304,10 @@ final class MailViewModel {
         }
         try await engine.sendMessage(draft, account: acc)
         await reloadAll()
-        showBanner("邮件已通过「\(acc.displayName)」发送成功", isError: false)
+        showBanner(
+            L("邮件已通过「\(acc.displayName)」发送成功", en: "Sent via \(acc.displayName)", ja: "「\(acc.displayName)」から送信しました"),
+            isError: false
+        )
     }
 
     /// Schedules an outgoing email with the user's configured Undo Send delay (default 5s).
@@ -3342,8 +3376,8 @@ final class MailViewModel {
         pendingSend = nil
         guard let payload = pendingSendPayload else { return }
         pendingSendPayload = nil
-        showBanner("已撤销发送，内容已恢复至写信窗口", isError: false)
-        reopenComposeFromDraft(payload.draft, existingDraftId: payload.existingDraftId, title: "已撤销发送 · 继续编辑")
+        showBanner(L("已取消发送，邮件已重新打开编辑"), isError: false)
+        reopenComposeFromDraft(payload.draft, existingDraftId: payload.existingDraftId, title: L("已撤销发送 · 继续编辑", en: "Send Cancelled · Draft", ja: "送信取消 · 下書き編集"))
     }
 
     func sendPendingImmediately() {
@@ -3381,7 +3415,7 @@ final class MailViewModel {
     // MARK: - Banner Notice
 
     func showBanner(_ message: String, isError: Bool, canUndoDelete: Bool = false) {
-        let notice = BannerNotice(isError: isError, message: message, canUndoDelete: canUndoDelete)
+        let notice = BannerNotice(isError: isError, message: L(message), canUndoDelete: canUndoDelete)
         self.bannerNotice = notice
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(isError ? 6 : (canUndoDelete ? 5.5 : 3.2)))

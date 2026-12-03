@@ -6,7 +6,7 @@
 
 **A fast, lightweight, local-first native desktop email client for macOS & Windows — zero cloud relay, 8 curated themes, and 14 built-in local MCP tools for AI Agents.**
 
-**English** | [简体中文](README.zh-CN.md)
+**English** | [简体中文](README.zh-CN.md) | [日本語](README.ja.md)
 
 [![GitHub Stars](https://img.shields.io/github/stars/eiaha/UniMail?style=flat&logo=github&color=0071e3)](https://github.com/eiaha/UniMail/stargazers)
 [![GitHub Release](https://img.shields.io/github/v/release/eiaha/UniMail?logo=github&color=10b981)](https://github.com/eiaha/UniMail/releases/latest)
@@ -17,7 +17,7 @@
 [![Windows](https://img.shields.io/badge/Windows-10%2F11%20Go%20%2B%20Wails-0078D6?logo=windows)](windows/)
 [![MCP](https://img.shields.io/badge/MCP-14%20Native%20Tools-7C3AED)](#native-mcp--ai-agent-integration)
 
-[Official Website](https://unimail.51clb.com/) · [GitHub Releases](https://github.com/eiaha/UniMail/releases) · [Why UniMail](#why-unimail) · [MCP Setup](#native-mcp--ai-agent-integration) · [Build from Source](#building-from-source)
+[Official Website](https://unimail.51clb.com/?lang=en) · [GitHub Releases](https://github.com/eiaha/UniMail/releases) · [Why UniMail](#why-unimail) · [MCP Setup](#native-mcp--ai-agent-integration) · [Build from Source](#building-from-source)
 
 </div>
 
@@ -33,7 +33,8 @@
 - **Ultra-lightweight native binaries**: Built with pure Swift 6.0 / SwiftUI on macOS (~5.8 MB DMG, zero third-party SwiftPM dependencies) and Go + Wails v2 + Edge WebView2 on Windows (~8.9 MB installer) — no bloated 150 MB Electron runtime.
 - **100% local-first privacy, zero cloud relay**: No developer backend, no account registration, and no telemetry. Connects directly to official IMAP / SMTP / OAuth 2.0 servers, encrypts credentials locally with AES-256-GCM, blocks tracking pixels, and includes a built-in privacy app lock.
 - **First-class global & Asian email compatibility**: One-click presets for Gmail (OAuth 2.0), Outlook / Microsoft 365, iCloud, QQ Mail, NetEase 163/126 (with automatic RFC 2971 IMAP `ID` handshake), Tencent Exmail, Alibaba Mail, Lark Mail, Fastmail, Zoho, and custom IMAP/SMTP — with native GB18030/GBK decoding and real-time IMAP `IDLE` push.
-- **Built for daily email workflows**: Instant smart extraction pills for OTP verification codes, tracking numbers, and invoice amounts; double-click standalone multi-window reading; collapsible bottom thread/contact history drawer; unified cross-account attachment center; automation rules; 6 compose templates; and 100% faithful HTML quoting for replies and forwards (preserving tables, styles, and inline images).
+- **Trilingual UI (English, Japanese, Simplified Chinese — follows OS language)**: Automatically matches your macOS/Windows system language out of the box, with instant zero-restart switching in the top bar or settings.
+- **Built for daily email workflows**: Instant smart extraction pills for OTP verification codes, tracking numbers, and invoice amounts; hover quick-action triage, single-key `J`/`K`/`E`/`S`/`U`/`R`/`C` shortcuts, drag-resizable 3-pane layout, double-click standalone multi-window reading, collapsible bottom thread/contact history drawer, unified cross-account attachment center, automation rules, 6 compose templates, and 100% faithful HTML quoting for replies and forwards.
 - **Background sync & built-in auto-updates**: Closing the main window minimizes to the macOS Menu Bar or Windows System Tray while keeping IMAP `IDLE` and scheduled sync alive. Automatic update checks verify SHA-256 checksums before launching installers.
 - **8 curated themes**: Swiss Minimal, Aurora Night, Warm Paper, Terminal Geek, Ink Bamboo, Sakura Cream, Amber Sunset, and Deep Midnight — with real-time Light & Dark variants.
 

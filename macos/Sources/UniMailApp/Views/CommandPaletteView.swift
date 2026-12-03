@@ -23,8 +23,8 @@ struct CommandPaletteOverlay: View {
         var items: [CommandPaletteItem] = [
             CommandPaletteItem(
                 id: "compose",
-                title: "写新邮件",
-                subtitle: "打开多身份写信窗口",
+                title: L("写新邮件", en: "Compose New Message", ja: "新規メールを作成"),
+                subtitle: L("打开多身份写信窗口", en: "Open multi-account compose window", ja: "マルチアカウント作成ウィンドウを開く"),
                 icon: "square.and.pencil",
                 tint: .accentColor,
                 shortcut: "⌘N"
@@ -33,8 +33,12 @@ struct CommandPaletteOverlay: View {
             },
             CommandPaletteItem(
                 id: "sync",
-                title: "同步全部邮箱",
-                subtitle: "立即拉取所有已接入账号的最新邮件（当前：\(viewModel.autoSyncInterval.shortLabel)）",
+                title: L("同步全部邮箱"),
+                subtitle: L(
+                    "立即拉取所有已接入账号的最新邮件（当前：\(viewModel.autoSyncInterval.localizedShortLabel)）",
+                    en: "Fetch new mail across all accounts (Current: \(viewModel.autoSyncInterval.localizedShortLabel))",
+                    ja: "全アカウントの新着メールを今すぐ取得（現在：\(viewModel.autoSyncInterval.localizedShortLabel)）"
+                ),
                 icon: "arrow.triangle.2.circlepath",
                 tint: .blue,
                 shortcut: "⌘R"
@@ -43,8 +47,12 @@ struct CommandPaletteOverlay: View {
             },
             CommandPaletteItem(
                 id: "autosync-cycle",
-                title: "切换自动收信频率（当前：\(viewModel.autoSyncInterval.shortLabel)）",
-                subtitle: "在 每1分钟 / 每3分钟 / 每5分钟 / 每15分钟 / 仅手动 间切换",
+                title: L(
+                    "切换自动收信频率（当前：\(viewModel.autoSyncInterval.localizedShortLabel)）",
+                    en: "Cycle Auto-Sync Interval (Current: \(viewModel.autoSyncInterval.localizedShortLabel))",
+                    ja: "自動同期頻度を切替（現在：\(viewModel.autoSyncInterval.localizedShortLabel)）"
+                ),
+                subtitle: L("在 1/3/5/15 分钟与仅手动间切换", en: "Switch between 1m / 3m / 5m / 15m / Manual", ja: "1分 / 3分 / 5分 / 15分 / 手動を切り替え"),
                 icon: "clock.arrow.2.circlepath",
                 tint: .teal,
                 shortcut: nil
@@ -52,13 +60,16 @@ struct CommandPaletteOverlay: View {
                 let all = AutoSyncInterval.allCases
                 if let idx = all.firstIndex(of: viewModel.autoSyncInterval) {
                     viewModel.autoSyncInterval = all[(idx + 1) % all.count]
-                    viewModel.showBanner("自动收信已切换为：\(viewModel.autoSyncInterval.displayName)", isError: false)
+                    viewModel.showBanner(
+                        L("自动收信已切换为：\(viewModel.autoSyncInterval.localizedDisplayName)", en: "Auto-sync: \(viewModel.autoSyncInterval.localizedDisplayName)", ja: "自動同期：\(viewModel.autoSyncInterval.localizedDisplayName)"),
+                        isError: false
+                    )
                 }
             },
             CommandPaletteItem(
                 id: "add-account",
-                title: "添加新邮箱账号",
-                subtitle: "支持 QQ、163、企业邮、iCloud、Gmail 与自定义 IMAP",
+                title: L("添加邮箱账号"),
+                subtitle: L("支持 QQ、163、企业邮、iCloud、Gmail、Outlook 与自定义 IMAP", en: "Gmail, Outlook OAuth 2.0, iCloud, QQ, 163, and Custom IMAP", ja: "Gmail、Outlook OAuth 2.0、iCloud、各種 IMAP に対応"),
                 icon: "plus.circle",
                 tint: .green,
                 shortcut: "⌘⇧A"
@@ -67,8 +78,8 @@ struct CommandPaletteOverlay: View {
             },
             CommandPaletteItem(
                 id: "attachment-center",
-                title: "打开附件中心",
-                subtitle: "跨所有邮箱集中检索历史图片、PDF 文档与压缩包附件",
+                title: L("打开附件中心", en: "Open Attachment Center", ja: "添付ファイルセンターを開く"),
+                subtitle: L("跨所有邮箱集中检索历史图片、PDF 文档与压缩包附件", en: "Browse cached images, documents, and archives across all accounts", ja: "全アカウントの画像・書類・圧縮ファイルを一括検索"),
                 icon: "paperclip.circle.fill",
                 tint: .teal,
                 shortcut: nil
@@ -77,8 +88,8 @@ struct CommandPaletteOverlay: View {
             },
             CommandPaletteItem(
                 id: "mail-rules",
-                title: "管理邮件自动规则",
-                subtitle: "按发件人/主题/关键词自动标已读、星标、归档或移动文件夹",
+                title: L("管理邮件自动规则", en: "Manage Automatic Mail Rules", ja: "メール自動ルールを管理"),
+                subtitle: L("按发件人/主题/关键词自动标已读、星标、归档或移动文件夹", en: "Auto-mark read, star, archive, or move incoming messages", ja: "条件に応じて自動既読・スター・アーカイブ・移動"),
                 icon: "line.3.horizontal.decrease.circle.fill",
                 tint: .indigo,
                 shortcut: nil
@@ -87,8 +98,8 @@ struct CommandPaletteOverlay: View {
             },
             CommandPaletteItem(
                 id: "contacts-mgr",
-                title: "打开通讯录与联系人分组",
-                subtitle: "管理 VIP / 分组联系人、一键分别发送、导入导出 vCard/CSV",
+                title: L("打开通讯录与联系人分组", en: "Open Contacts & Groups", ja: "連絡先とグループを開く"),
+                subtitle: L("管理 VIP / 分组联系人、一键分别发送、导入导出 vCard/CSV", en: "Manage VIPs, groups, individual sends, and vCard/CSV", ja: "VIP・グループ管理、個別送信、vCard/CSV 入出力"),
                 icon: "person.2.fill",
                 tint: .green,
                 shortcut: nil
@@ -97,8 +108,8 @@ struct CommandPaletteOverlay: View {
             },
             CommandPaletteItem(
                 id: "scheduled-sends",
-                title: "查看定时发送队列 (\(viewModel.scheduledSends.count))",
-                subtitle: "管理已排期的定时邮件，支持立即发送或取消编辑",
+                title: L("查看定时发送队列 (\(viewModel.scheduledSends.count))", en: "Scheduled Sends (\(viewModel.scheduledSends.count))", ja: "予約送信キュー (\(viewModel.scheduledSends.count))"),
+                subtitle: L("管理已排期的定时邮件，支持立即发送或取消编辑", en: "Manage scheduled emails — send now or cancel to edit", ja: "予約済みメールの管理・即時送信・編集キャンセル"),
                 icon: "clock.badge.checkmark.fill",
                 tint: .blue,
                 shortcut: nil
@@ -107,8 +118,8 @@ struct CommandPaletteOverlay: View {
             },
             CommandPaletteItem(
                 id: "theme-gallery",
-                title: "打开主题与外观画廊（8 套主题预览）",
-                subtitle: "实时预览并切换极简瑞士、流光暗夜、暖纸手账、松烟墨韵、樱花奶霜等主题",
+                title: L("打开主题与外观画廊（8 套主题预览）", en: "Open Theme & Appearance Gallery (8 Themes)", ja: "テーマ＆外観ギャラリーを開く（8種類）"),
+                subtitle: L("实时预览并切换 8 套精致主题与语言设置", en: "Preview and switch 8 crafted themes & display settings", ja: "8種類のテーマと言語・表示設定をリアルタイム切替"),
                 icon: "paintpalette.fill",
                 tint: .pink,
                 shortcut: nil
@@ -117,8 +128,8 @@ struct CommandPaletteOverlay: View {
             },
             CommandPaletteItem(
                 id: "help-center",
-                title: "打开 UniMail 使用帮助与快捷键指南",
-                subtitle: "查看多邮箱配置教程、效率功能介绍与完整键盘快捷键",
+                title: L("UniMail 使用帮助与指南"),
+                subtitle: L("查看多邮箱配置教程、效率功能介绍与完整键盘快捷键", en: "Setup guides, productivity tips, and full shortcuts", ja: "設定ガイド・機能紹介・ショートカット一覧"),
                 icon: "questionmark.circle.fill",
                 tint: .blue,
                 shortcut: "⌘?"
@@ -127,8 +138,8 @@ struct CommandPaletteOverlay: View {
             },
             CommandPaletteItem(
                 id: "open-local-eml",
-                title: "打开本地 .eml 邮件文件",
-                subtitle: "直接阅读本地保存或归档的 RFC 5322 标准 .eml 邮件",
+                title: L("打开本地 .eml 邮件文件…"),
+                subtitle: L("直接阅读本地保存或归档的 RFC 5322 标准 .eml 邮件", en: "Open and preview local RFC 5322 .eml files", ja: "ローカル保存された .eml ファイルを直接閲覧"),
                 icon: "doc.richtext",
                 tint: .teal,
                 shortcut: "⌘O"
@@ -137,8 +148,8 @@ struct CommandPaletteOverlay: View {
             },
             CommandPaletteItem(
                 id: "toggle-conversation-group",
-                title: viewModel.groupByConversation ? "关闭会话折叠列表模式" : "开启会话折叠列表模式",
-                subtitle: "将同主题往来邮件合并为单条会话行并显示往来条数徽章",
+                title: viewModel.groupByConversation ? L("关闭会话折叠列表模式", en: "Disable Conversation Grouping", ja: "スレッド表示をオフにする") : L("开启会话折叠列表模式", en: "Enable Conversation Grouping", ja: "スレッド表示をオンにする"),
+                subtitle: L("将同主题往来邮件合并为单条会话行并显示往来条数徽章", en: "Group messages sharing the same subject into a single thread row", ja: "同じ件名のメールを1行のスレッドにまとめます"),
                 icon: "bubble.left.and.bubble.right.fill",
                 tint: .indigo,
                 shortcut: nil
@@ -147,8 +158,8 @@ struct CommandPaletteOverlay: View {
             },
             CommandPaletteItem(
                 id: "goto-todo-reminders",
-                title: "查看待办提醒与颜色标签 (\(viewModel.todoReminderCount))",
-                subtitle: "集中查看已设稍后提醒或彩色分类标签的邮件",
+                title: L("查看待办提醒与颜色标签 (\(viewModel.todoReminderCount))", en: "Reminders & Labels (\(viewModel.todoReminderCount))", ja: "リマインダーとラベル (\(viewModel.todoReminderCount))"),
+                subtitle: L("集中查看已设稍后提醒或彩色分类标签的邮件", en: "View snoozed emails, reminders, and color-labeled messages", ja: "スヌーズ・カラーラベル付きメールを一覧表示"),
                 icon: "bell.badge.fill",
                 tint: .orange,
                 shortcut: "⌘6"
@@ -157,8 +168,8 @@ struct CommandPaletteOverlay: View {
             },
             CommandPaletteItem(
                 id: "privacy-lock-now",
-                title: "立即隐私锁定 UniMail",
-                subtitle: "隐藏全部邮件内容，需要 \(PrivacyLockService.biometryLabel) 或密码解锁",
+                title: L("立即隐私锁定"),
+                subtitle: L("隐藏全部邮件内容，需要 \(PrivacyLockService.biometryLabel) 或密码解锁", en: "Hide all mail — requires \(PrivacyLockService.biometryLabel) or password", ja: "メールを非表示にし \(PrivacyLockService.biometryLabel) 等でロック"),
                 icon: "lock.shield.fill",
                 tint: .red,
                 shortcut: "⌘⌃L"
@@ -167,8 +178,8 @@ struct CommandPaletteOverlay: View {
             },
             CommandPaletteItem(
                 id: "toggle-imap-idle",
-                title: viewModel.enableIMAPIdlePush ? "关闭 IMAP IDLE 实时秒推" : "开启 IMAP IDLE 实时秒推",
-                subtitle: "保持轻量长连接，新邮件 1~2 秒内即时推送到达",
+                title: viewModel.enableIMAPIdlePush ? L("关闭 IMAP IDLE 实时秒推", en: "Disable IMAP IDLE Push", ja: "IMAP IDLE リアルタイム通知をオフ") : L("开启 IMAP IDLE 实时秒推", en: "Enable IMAP IDLE Push", ja: "IMAP IDLE リアルタイム通知をオン"),
+                subtitle: L("保持轻量长连接，新邮件 1~2 秒内即时推送到达", en: "Lightweight persistent connection for instant mail delivery", ja: "軽量な常時接続で新着メールを数秒以内に受信"),
                 icon: "bolt.horizontal.circle.fill",
                 tint: .green,
                 shortcut: nil
@@ -177,8 +188,8 @@ struct CommandPaletteOverlay: View {
             },
             CommandPaletteItem(
                 id: "templates-mgr",
-                title: "管理邮件发送模板",
-                subtitle: "查看内置模板或创建自定义发送模板（支持变量自动填充）",
+                title: L("管理邮件发送模板", en: "Manage Email Templates", ja: "メールテンプレートを管理"),
+                subtitle: L("查看内置模板或创建自定义发送模板（支持变量自动填充）", en: "Create & edit reusable templates with dynamic placeholders", ja: "組み込み・カスタムテンプレートと動的変数を管理"),
                 icon: "doc.text.fill",
                 tint: .orange,
                 shortcut: nil
@@ -187,8 +198,8 @@ struct CommandPaletteOverlay: View {
             },
             CommandPaletteItem(
                 id: "storage-icloud",
-                title: "自定义保存目录与 iCloud 云盘同步",
-                subtitle: "修改邮件存储位置（支持迁移）或备份/恢复全部邮箱与数据至 iCloud",
+                title: L("存储与 iCloud 同步"),
+                subtitle: L("修改邮件存储位置（支持迁移）或备份/恢复全部邮箱与数据至 iCloud", en: "Change storage folder or back up/restore via iCloud Drive", ja: "保存先の変更・移行、iCloud Drive バックアップと復元"),
                 icon: "icloud.fill",
                 tint: .blue,
                 shortcut: nil
@@ -197,8 +208,8 @@ struct CommandPaletteOverlay: View {
             },
             CommandPaletteItem(
                 id: "mcp-setup",
-                title: "MCP 服务与 AI Agent 接入配置",
-                subtitle: "一键复制 unimail-mcp 配置并自检 14 个 AI 工具",
+                title: L("MCP · AI Agent 接入"),
+                subtitle: L("一键复制 unimail-mcp 配置并自检 14 个 AI 工具", en: "Copy unimail-mcp JSON config & test 14 AI tools", ja: "unimail-mcp 設定コピーと14個の AI ツール診断"),
                 icon: "cpu.fill",
                 tint: .purple,
                 shortcut: nil
@@ -207,8 +218,8 @@ struct CommandPaletteOverlay: View {
             },
             CommandPaletteItem(
                 id: "mark-all-read",
-                title: "将当前列表全部标为已读",
-                subtitle: "一键清空当前视图中的所有未读标记",
+                title: L("将当前列表全部标为已读", en: "Mark All Visible as Read", ja: "表示中のメールをすべて既読に"),
+                subtitle: L("一键清空当前视图中的所有未读标记", en: "Clear unread status for every message in this view", ja: "現在のリストの未読マークを一括解除"),
                 icon: "envelope.open.fill",
                 tint: .green,
                 shortcut: nil
@@ -217,8 +228,8 @@ struct CommandPaletteOverlay: View {
             },
             CommandPaletteItem(
                 id: "batch-mode",
-                title: viewModel.isSelectionMode ? "退出批量多选模式" : "开启批量多选管理",
-                subtitle: "批量勾选邮件执行已读、未读、星标或删除",
+                title: viewModel.isSelectionMode ? L("退出批量多选模式") : L("批量多选管理邮件"),
+                subtitle: L("批量勾选邮件执行已读、未读、星标或删除", en: "Select multiple messages to mark read, archive, or delete", ja: "複数のメールを選択して一括既読・アーカイブ・削除"),
                 icon: "checklist",
                 tint: .blue,
                 shortcut: nil
@@ -227,21 +238,21 @@ struct CommandPaletteOverlay: View {
             },
             CommandPaletteItem(
                 id: "focus-search",
-                title: "搜索邮件（支持 from: / subject: / has:attachment）",
-                subtitle: "立即聚焦邮件列表搜索框并过滤邮件",
+                title: L("搜索邮件"),
+                subtitle: L("立即聚焦邮件列表搜索框并过滤邮件", en: "Focus search bar (supports from:, subject:, has:attachment)", ja: "検索ボックスにフォーカス（from:/has:attachment 対応）"),
                 icon: "magnifyingglass",
                 tint: .blue,
-                shortcut: "⌘F"
+                shortcut: "/"
             ) {
                 viewModel.triggerSearchFocus()
             },
             CommandPaletteItem(
                 id: "archive-current",
-                title: "归档当前邮件",
-                subtitle: "将当前阅读邮件移至归档文件夹",
+                title: L("归档当前邮件"),
+                subtitle: L("将当前阅读邮件移至归档文件夹", en: "Archive the currently selected message", ja: "選択中のメールをアーカイブフォルダに移動"),
                 icon: "archivebox",
                 tint: .teal,
-                shortcut: "⌘E"
+                shortcut: "E"
             ) {
                 if let msg = viewModel.selectedMessageDetail {
                     Task { await viewModel.archiveMessage(msg) }
@@ -249,8 +260,8 @@ struct CommandPaletteOverlay: View {
             },
             CommandPaletteItem(
                 id: "zen-focus",
-                title: viewModel.isZenFocusMode ? "退出沉浸专注阅读" : "进入沉浸专注阅读模式",
-                subtitle: "隐藏侧边栏与列表，全心聚焦当前邮件与快速回复",
+                title: viewModel.isZenFocusMode ? L("退出沉浸专注阅读") : L("进入沉浸专注阅读"),
+                subtitle: L("隐藏侧边栏与列表，全心聚焦当前邮件与快速回复", en: "Hide sidebar and list for distraction-free reading", ja: "サイドバーとリストを隠して本文に集中"),
                 icon: "arrow.up.left.and.arrow.down.right",
                 tint: .indigo,
                 shortcut: "⌘\\"
@@ -259,18 +270,18 @@ struct CommandPaletteOverlay: View {
             },
             CommandPaletteItem(
                 id: "shortcut-guide",
-                title: "查看键盘流快捷键指南",
-                subtitle: "浏览全部导航、快速回复与撤销快捷键",
+                title: L("快捷键速查指南"),
+                subtitle: L("浏览全部单键操作、导航、快速回复与撤销快捷键", en: "Browse single-key & modifier shortcuts", ja: "単キー操作・ナビゲーション・返信ショートカット一覧"),
                 icon: "keyboard",
                 tint: .secondary,
-                shortcut: "⌘⇧/"
+                shortcut: "?"
             ) {
                 viewModel.showingShortcutGuide = true
             },
             CommandPaletteItem(
                 id: "density",
-                title: viewModel.listDensity == .comfortable ? "切换为紧凑列表密度" : "切换为舒适列表密度",
-                subtitle: "调整中间栏邮件列表的信息密度",
+                title: viewModel.listDensity == .comfortable ? L("切换为紧凑列表密度", en: "Switch to Compact Density", ja: "コンパクト表示に切替") : L("切换为舒适列表密度", en: "Switch to Comfortable Density", ja: "ゆったり表示に切替"),
+                subtitle: L("调整中间栏邮件列表的信息密度", en: "Adjust message list row spacing", ja: "メールリストの行間密度を調整"),
                 icon: "list.bullet",
                 tint: .secondary,
                 shortcut: nil
@@ -279,8 +290,8 @@ struct CommandPaletteOverlay: View {
             },
             CommandPaletteItem(
                 id: "theme-cycle",
-                title: "切换明暗外观（当前：\(viewModel.appearance.rawValue)）",
-                subtitle: "在跟随系统 / 浅色 / 深色模式之间循环切换",
+                title: L("切换明暗外观（当前：\(viewModel.appearance.localizedTitle)）", en: "Cycle Appearance (Current: \(viewModel.appearance.localizedTitle))", ja: "外観モードを切替（現在：\(viewModel.appearance.localizedTitle)）"),
+                subtitle: L("在跟随系统 / 浅色 / 深色模式之间循环切换", en: "Switch between System / Light / Dark", ja: "システム / ライト / ダークを切り替え"),
                 icon: "circle.lefthalf.filled",
                 tint: .purple,
                 shortcut: nil
@@ -292,11 +303,11 @@ struct CommandPaletteOverlay: View {
             },
             CommandPaletteItem(
                 id: "nav-inbox",
-                title: "前往：统一收件箱",
-                subtitle: "查看全部邮箱收件箱聚合视图",
+                title: L("前往：统一收件箱", en: "Go to Unified Inbox", ja: "移動：統合受信トレイ"),
+                subtitle: L("查看全部邮箱收件箱聚合视图", en: "All incoming messages across accounts", ja: "全アカウントの受信メールを一括表示"),
                 icon: "tray.2",
                 tint: .accentColor,
-                shortcut: nil
+                shortcut: "⌘1"
             ) {
                 viewModel.selection = .unifiedInbox
                 viewModel.accountFilterId = nil
@@ -304,34 +315,54 @@ struct CommandPaletteOverlay: View {
             },
             CommandPaletteItem(
                 id: "nav-unread",
-                title: "前往：未读邮件",
-                subtitle: "集中处理所有未读邮件",
+                title: L("前往：未读邮件", en: "Go to Unread", ja: "移動：未読メール"),
+                subtitle: L("集中处理所有未读邮件", en: "Focus on all unread messages", ja: "未読メールをまとめて処理"),
                 icon: "envelope.badge",
                 tint: .blue,
-                shortcut: nil
+                shortcut: "⌘2"
             ) {
                 viewModel.selection = .unread
                 Task { await viewModel.reloadMessages() }
             },
             CommandPaletteItem(
                 id: "nav-starred",
-                title: "前往：星标邮件",
-                subtitle: "查看全部已标星的重要邮件",
+                title: L("前往：星标邮件", en: "Go to Starred", ja: "移動：スター付き"),
+                subtitle: L("查看全部已标星的重要邮件", en: "All starred important messages", ja: "スターを付けた重要メールを表示"),
                 icon: "star",
                 tint: .orange,
-                shortcut: nil
+                shortcut: "⌘3"
             ) {
                 viewModel.selection = .starred
                 Task { await viewModel.reloadMessages() }
             }
         ]
 
+        // Quick Language Switch Commands (searchable in ZH / EN / JA simultaneously!)
+        for lang in AppLanguage.allCases {
+            let activeMark = L10n.shared.preference == lang ? L("（当前使用中）", en: " (Active)", ja: "（使用中）") : ""
+            items.append(CommandPaletteItem(
+                id: "lang-\(lang.rawValue)",
+                title: L("语言：\(lang.displayName)", en: "Language: \(lang.displayName)", ja: "言語：\(lang.displayName)"),
+                subtitle: "\(lang.nativeMenuLabel)\(activeMark)",
+                icon: "globe",
+                tint: .blue,
+                shortcut: nil
+            ) {
+                L10n.shared.preference = lang
+                viewModel.showBanner(
+                    L("已切换界面语言：\(lang.displayName)", en: "Language set to \(lang.displayName)", ja: "表示言語を変更しました：\(lang.displayName)"),
+                    isError: false
+                )
+            })
+        }
+
         // Visual Vibe Presets
         for vibe in VisualVibe.allCases {
+            let activeTag = viewModel.visualVibe == vibe ? L("（当前使用中）", en: " (Active)", ja: "（使用中）") : ""
             items.append(CommandPaletteItem(
                 id: "vibe-\(vibe.id)",
-                title: "切换氛围：\(vibe.rawValue)",
-                subtitle: vibe.subtitle + (viewModel.visualVibe == vibe ? "（当前使用中）" : ""),
+                title: L("切换氛围：\(vibe.localizedTitle)", en: "Theme: \(vibe.localizedTitle)", ja: "テーマ：\(vibe.localizedTitle)"),
+                subtitle: vibe.localizedSubtitle + activeTag,
                 icon: vibe.symbol,
                 tint: viewModel.activeAuraColor,
                 shortcut: nil
@@ -344,7 +375,7 @@ struct CommandPaletteOverlay: View {
         for acc in viewModel.accounts {
             items.append(CommandPaletteItem(
                 id: "acc-\(acc.id.uuidString)",
-                title: "切换账号：\(acc.displayName)",
+                title: L("切换账号：\(acc.displayName)", en: "Switch Account: \(acc.displayName)", ja: "アカウント切替：\(acc.displayName)"),
                 subtitle: acc.emailAddress,
                 icon: "tray.fill",
                 tint: acc.color.swiftUIColor,
@@ -379,7 +410,7 @@ struct CommandPaletteOverlay: View {
                 matched.append(CommandPaletteItem(
                     id: "mail-\(msg.id)",
                     title: msg.subject,
-                    subtitle: "邮件 · \(msg.from.displayLabel) · \(MailDateFormatter.shortRelative(msg.date))",
+                    subtitle: "\(L("邮件")) · \(msg.from.displayLabel) · \(MailDateFormatter.shortRelative(msg.date))",
                     icon: msg.isRead ? "envelope.open" : "envelope.badge.fill",
                     tint: accColor,
                     shortcut: nil
@@ -392,6 +423,7 @@ struct CommandPaletteOverlay: View {
     }
 
     var body: some View {
+        let _ = L10n.shared.resolved
         ZStack {
             Color.black.opacity(0.24)
                 .ignoresSafeArea()
@@ -403,7 +435,7 @@ struct CommandPaletteOverlay: View {
                         .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(.secondary)
 
-                    TextField("输入命令、邮件关键词或切换邮箱…（↑↓ 选择，↩ 执行）", text: $query)
+                    TextField(L("输入命令、邮件关键词或切换邮箱…（↑↓ 选择，↩ 执行）"), text: $query)
                         .textFieldStyle(.plain)
                         .font(.system(size: 14.5))
                         .focused($isSearchFocused)
@@ -434,7 +466,7 @@ struct CommandPaletteOverlay: View {
                     ScrollView {
                         LazyVStack(spacing: 2) {
                             if filteredItems.isEmpty {
-                                Text("没有匹配的快捷指令或邮件")
+                                Text(L("没有匹配的快捷指令或邮件"))
                                     .font(.callout)
                                     .foregroundStyle(.tertiary)
                                     .padding(.vertical, 28)

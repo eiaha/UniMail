@@ -2,5 +2,6 @@
 
 package main
 
-func startSystemTray(onOpen, onSync, onQuit func()) {}
-func stopSystemTray()                               {}
+func SetTrayLanguage(lang string)                                  {}
+func startSystemTray(onOpen, onSync, onCheckUpdate, onQuit func()) {}
+func stopSystemTray()                                              {}

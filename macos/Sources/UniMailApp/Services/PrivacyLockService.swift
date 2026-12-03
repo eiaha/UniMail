@@ -11,21 +11,22 @@ enum PrivacyLockService {
             switch context.biometryType {
             case .touchID: return "Touch ID"
             case .faceID: return "Face ID"
-            default: return "生物识别"
+            default: return L("生物识别")
             }
         }
-        return "系统密码"
+        return L("系统密码")
     }
 
-    static func authenticate(reason: String = "解锁 UniMail 以查看您的邮件") async -> (success: Bool, errorMessage: String?) {
+    static func authenticate(reason: String? = nil) async -> (success: Bool, errorMessage: String?) {
+        let resolvedReason = reason ?? L("解锁 UniMail 以查看您的邮件")
         let context = LAContext()
-        context.localizedFallbackTitle = "使用登录密码"
+        context.localizedFallbackTitle = L("使用登录密码")
         var canError: NSError?
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &canError) else {
-            return (false, canError?.localizedDescription ?? "当前设备不支持系统解锁认证")
+            return (false, canError?.localizedDescription ?? L("当前设备不支持系统解锁认证"))
         }
         return await withCheckedContinuation { continuation in
-            context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { success, error in
+            context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: resolvedReason) { success, error in
                 if success {
                     continuation.resume(returning: (true, nil))
                 } else {

@@ -64,11 +64,12 @@ struct TemplateManagerView: View {
     }
 
     var body: some View {
+        let _ = L10n.shared.resolved
         VStack(spacing: 0) {
             if showPageHeader {
                 WorkspacePageHeader(
-                    title: "邮件发送模板",
-                    subtitle: "内置与自定义模板库 · 支持 {{日期}}、{{发件人}}、{{收件人}} 等动态变量自动替换",
+                    title: L("邮件发送模板"),
+                    subtitle: L("内置与自定义模板库 · 支持 {{日期}}、{{发件人}}、{{收件人}} 等动态变量自动替换"),
                     icon: "doc.text.fill",
                     iconTint: .blue,
                     vibe: viewModel.visualVibe
@@ -77,14 +78,14 @@ struct TemplateManagerView: View {
                         Button {
                             startNewTemplate()
                         } label: {
-                            Label("新建模板", systemImage: "plus")
+                            Label(L("新建模板"), systemImage: "plus")
                                 .font(.system(size: 12, weight: .semibold))
                         }
                         .buttonStyle(.borderedProminent)
                         .controlSize(.small)
 
                         if let dismissAction {
-                            Button("关闭", action: dismissAction)
+                            Button(L("关闭"), action: dismissAction)
                                 .keyboardShortcut(.cancelAction)
                         }
                     }
@@ -96,7 +97,7 @@ struct TemplateManagerView: View {
                 // Left Template List
                 VStack(spacing: 0) {
                     HStack {
-                        Text("模板库")
+                        Text(L("模板库"))
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(.secondary)
                         Text("\(viewModel.templates.count)")
@@ -110,7 +111,7 @@ struct TemplateManagerView: View {
                             Button {
                                 startNewTemplate()
                             } label: {
-                                Label("新建", systemImage: "plus")
+                                Label(L("新建"), systemImage: "plus")
                                     .font(.system(size: 11.5, weight: .medium))
                             }
                             .buttonStyle(.borderedProminent)
@@ -136,7 +137,7 @@ struct TemplateManagerView: View {
                                                 .font(.system(size: 13, weight: isSel ? .semibold : .medium))
                                                 .lineLimit(1)
                                             Spacer()
-                                            Text(tpl.isBuiltIn ? "内置" : tpl.category)
+                                            Text(tpl.isBuiltIn ? L("内置") : L(tpl.category))
                                                 .font(.system(size: 9.5, weight: .semibold))
                                                 .foregroundStyle(tpl.isBuiltIn ? accentColor : .orange)
                                                 .padding(.horizontal, 6)
@@ -146,7 +147,7 @@ struct TemplateManagerView: View {
                                                     in: Capsule()
                                                 )
                                         }
-                                        Text(tpl.subject.isEmpty ? "（无默认主题）" : tpl.subject)
+                                        Text(tpl.subject.isEmpty ? L("（无默认主题）") : tpl.subject)
                                             .font(.system(size: 11.5))
                                             .foregroundStyle(.secondary)
                                             .lineLimit(1)
@@ -178,9 +179,9 @@ struct TemplateManagerView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(isCreatingNew ? "新建自定义模板" : (selectedTemplate?.name ?? "选择或新建模板"))
+                            Text(isCreatingNew ? L("新建自定义模板") : (selectedTemplate?.name ?? L("选择或新建模板")))
                                 .font(.system(size: 16, weight: .bold))
-                            Text(isCreatingNew ? "保存后可在写信窗口与 MCP 工具中直接套用" : "修改后点击右下角「更新模板」立即生效")
+                            Text(isCreatingNew ? L("保存后可在写信窗口与 MCP 工具中直接套用") : L("修改后点击右下角「更新模板」立即生效"))
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(.secondary)
                         }
@@ -191,7 +192,7 @@ struct TemplateManagerView: View {
                                 dismissAction?()
                                 viewModel.openCompose(using: tpl)
                             } label: {
-                                Label("用此模板写信", systemImage: "square.and.pencil")
+                                Label(L("用此模板写信"), systemImage: "square.and.pencil")
                                     .font(.system(size: 12, weight: .medium))
                             }
                             .buttonStyle(.bordered)
@@ -201,33 +202,33 @@ struct TemplateManagerView: View {
 
                     HStack(spacing: 12) {
                         VStack(alignment: .leading, spacing: 5) {
-                            Text("模板名称")
+                            Text(L("模板名称"))
                                 .font(.system(size: 11.5, weight: .medium))
                                 .foregroundStyle(.secondary)
-                            TextField("例如：项目进度同步", text: $editName)
+                            TextField(L("例如：项目进度同步"), text: $editName)
                                 .textFieldStyle(.roundedBorder)
                         }
                         VStack(alignment: .leading, spacing: 5) {
-                            Text("分类标签")
+                            Text(L("分类标签"))
                                 .font(.system(size: 11.5, weight: .medium))
                                 .foregroundStyle(.secondary)
-                            TextField("工作沟通 / 商务 / 自定义", text: $editCategory)
+                            TextField(L("工作沟通 / 商务 / 自定义"), text: $editCategory)
                                 .textFieldStyle(.roundedBorder)
                                 .frame(width: 160)
                         }
                     }
 
                     VStack(alignment: .leading, spacing: 5) {
-                        Text("默认主题")
+                        Text(L("默认主题"))
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(.secondary)
-                        TextField("支持变量：{{日期}}、{{发件人}}、{{收件人}}、{{项目名}}", text: $editSubject)
+                        TextField(L("支持变量：{{日期}}、{{发件人}}、{{收件人}}、{{项目名}}"), text: $editSubject)
                             .textFieldStyle(.roundedBorder)
                     }
 
                     // One-click placeholder chips
                     HStack(spacing: 7) {
-                        Text("快速插入变量：")
+                        Text(L("快速插入变量："))
                             .font(.system(size: 11.5))
                             .foregroundStyle(.tertiary)
                         ForEach(["{{日期}}", "{{发件人}}", "{{收件人}}", "{{项目名}}"], id: \.self) { token in
@@ -252,7 +253,7 @@ struct TemplateManagerView: View {
 
                     HStack {
                         if let tpl = selectedTemplate, !isCreatingNew {
-                            Button("删除模板", role: .destructive) {
+                            Button(L("删除模板"), role: .destructive) {
                                 Task {
                                     await viewModel.deleteTemplate(tpl)
                                     if let first = viewModel.templates.first {
@@ -271,7 +272,7 @@ struct TemplateManagerView: View {
                         Button {
                             Task { await saveCurrentEditor() }
                         } label: {
-                            Label(isCreatingNew ? "保存新模板" : "更新模板", systemImage: "checkmark.circle.fill")
+                            Label(isCreatingNew ? L("保存新模板") : L("更新模板"), systemImage: "checkmark.circle.fill")
                                 .font(.system(size: 12.5, weight: .semibold))
                         }
                         .buttonStyle(.borderedProminent)
@@ -310,9 +311,13 @@ struct TemplateManagerView: View {
         isCreatingNew = true
         selectedTemplateId = nil
         editName = ""
-        editCategory = "自定义"
+        editCategory = L("自定义")
         editSubject = ""
-        editBody = "您好：\n\n\n\n此致\n{{发件人}}"
+        editBody = L(
+            "您好：\n\n\n\n此致\n{{发件人}}",
+            en: "Hello,\n\n\n\nBest regards,\n{{发件人}}",
+            ja: "お世話になっております。\n\n\n\nよろしくお願いいたします。\n{{发件人}}"
+        )
     }
 
     private func saveCurrentEditor() async {
@@ -324,7 +329,7 @@ struct TemplateManagerView: View {
         let tpl = MailTemplate(
             id: targetId,
             name: trimmedName,
-            category: editCategory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "自定义" : editCategory,
+            category: editCategory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? L("自定义") : editCategory,
             subject: editSubject,
             body: editBody,
             isBuiltIn: isBuiltIn,
@@ -384,29 +389,32 @@ struct MCPSetupView: View {
         """
     }
 
-    private let exposedTools: [(name: String, desc: String)] = [
-        ("list_accounts", "列出全部已接入邮箱、服务商与未读数"),
-        ("list_messages", "查询统一收件箱或指定账号/文件夹邮件"),
-        ("search_messages", "跨所有邮箱全文检索主题、发件人与正文"),
-        ("read_message", "读取完整正文、附件，并自动提取验证码与快递单号"),
-        ("sync_accounts", "触发真实 IMAP 增量同步拉取新邮件"),
-        ("send_email", "通过任意邮箱发信，支持套用内置/自定义模板"),
-        ("mark_messages", "批量标记已读/未读或星标，并同步至服务器"),
-        ("list_templates", "获取全部内置与自定义邮件发送模板"),
-        ("save_template", "新增或修改自定义发送模板"),
-        ("delete_template", "删除指定的自定义模板"),
-        ("set_email_label", "为邮件打上红/橙/绿/蓝/紫 5 色标签或清除标签"),
-        ("set_email_snooze", "设置邮件待办提醒时间（推迟稍后处理）"),
-        ("set_email_note", "为邮件写入或更新仅本地可见的私人备忘录"),
-        ("list_todo_emails", "获取当前所有待办提醒与到期邮件清单")
-    ]
+    private var exposedTools: [(name: String, desc: String)] {
+        [
+            ("list_accounts", L("列出全部已接入邮箱、服务商与未读数", en: "List all connected accounts, providers, and unread counts", ja: "接続済みアカウント・プロバイダー・未読数を一覧表示")),
+            ("list_messages", L("查询统一收件箱或指定账号/文件夹邮件", en: "Query messages in Unified Inbox or a specific account/folder", ja: "統合受信トレイまたは指定アカウント／フォルダのメールを取得")),
+            ("search_messages", L("跨所有邮箱全文检索主题、发件人与正文", en: "Full-text search subjects, senders, and bodies across all accounts", ja: "全アカウント横断で件名・差出人・本文を全文検索")),
+            ("read_message", L("读取完整正文、附件，并自动提取验证码与快递单号", en: "Read full body & attachments, auto-extracting OTP codes and tracking numbers", ja: "本文・添付ファイルを取得し、認証コードや追跡番号を自動抽出")),
+            ("sync_accounts", L("触发真实 IMAP 增量同步拉取新邮件", en: "Trigger live incremental IMAP sync to fetch new messages", ja: "IMAP 差分同期を実行して新着メールを取得")),
+            ("send_email", L("通过任意邮箱发信，支持套用内置/自定义模板", en: "Send emails from any account with optional built-in/custom templates", ja: "任意のアカウントから送信（テンプレート適用に対応）")),
+            ("mark_messages", L("批量标记已读/未读或星标，并同步至服务器", en: "Batch mark messages read/unread or starred and sync to server", ja: "既読／未読・スターを一括更新しサーバーと同期")),
+            ("list_templates", L("获取全部内置与自定义邮件发送模板", en: "List all built-in and custom email templates", ja: "組み込み・カスタムメールテンプレートをすべて取得")),
+            ("save_template", L("新增或修改自定义发送模板", en: "Create or update a custom email template", ja: "カスタムテンプレートを作成または更新")),
+            ("delete_template", L("删除指定的自定义模板", en: "Delete a specified custom template", ja: "指定したカスタムテンプレートを削除")),
+            ("set_email_label", L("为邮件打上红/橙/绿/蓝/紫 5 色标签或清除标签", en: "Apply or clear 5-color labels (red/orange/green/blue/purple) on a message", ja: "5色のカラーラベルを設定または解除")),
+            ("set_email_snooze", L("设置邮件待办提醒时间（推迟稍后处理）", en: "Set a snooze / reminder time to handle a message later", ja: "メールのスヌーズ・リマインダー日時を設定")),
+            ("set_email_note", L("为邮件写入或更新仅本地可见的私人备忘录", en: "Write or update a local-only private note on a message", ja: "ローカル専用のプライベートメモを作成・更新")),
+            ("list_todo_emails", L("获取当前所有待办提醒与到期邮件清单", en: "List all snoozed reminders and due messages", ja: "リマインダー設定済みおよび期限到来のメール一覧を取得"))
+        ]
+    }
 
     var body: some View {
+        let _ = L10n.shared.resolved
         VStack(spacing: 0) {
             if showPageHeader {
                 WorkspacePageHeader(
-                    title: "MCP · AI Agent 接入",
-                    subtitle: "内置原生 stdio MCP Server（JSON-RPC 2.0）· 开放 14 个邮件自动化工具",
+                    title: L("MCP · AI Agent 接入"),
+                    subtitle: L("内置原生 stdio MCP Server（JSON-RPC 2.0）· 开放 14 个邮件自动化工具"),
                     icon: "cpu.fill",
                     iconTint: .purple,
                     vibe: viewModel.visualVibe
@@ -415,7 +423,7 @@ struct MCPSetupView: View {
                         Button {
                             runQuickMCPHandshakeTest()
                         } label: {
-                            Label("自检握手", systemImage: "checkmark.seal")
+                            Label(L("自检握手"), systemImage: "checkmark.seal")
                                 .font(.system(size: 12))
                         }
                         .buttonStyle(.bordered)
@@ -424,14 +432,14 @@ struct MCPSetupView: View {
                         Button {
                             copyConfig()
                         } label: {
-                            Label(copiedConfig ? "已复制 JSON" : "一键复制配置", systemImage: copiedConfig ? "checkmark" : "doc.on.doc")
+                            Label(copiedConfig ? L("已复制 JSON") : L("一键复制配置"), systemImage: copiedConfig ? "checkmark" : "doc.on.doc")
                                 .font(.system(size: 12, weight: .semibold))
                         }
                         .buttonStyle(.borderedProminent)
                         .controlSize(.small)
 
                         if let dismissAction {
-                            Button("关闭", action: dismissAction)
+                            Button(L("关闭"), action: dismissAction)
                                 .keyboardShortcut(.cancelAction)
                         }
                     }
@@ -447,14 +455,14 @@ struct MCPSetupView: View {
                                 .font(.system(size: 18))
                                 .foregroundStyle(.orange)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("原生 MCP Server 属于 UniMail Pro 专业权益")
+                                Text(L("原生 MCP Server 属于 UniMail Pro 专业权益"))
                                     .font(.system(size: 13, weight: .bold))
-                                Text("一次性买断 Pro 后即可长期稳定使用全部 14 个 AI Agent 工具，当前可先预览接入配置。")
+                                Text(L("一次性买断 Pro 后即可长期稳定使用全部 14 个 AI Agent 工具，当前可先预览接入配置。"))
                                     .font(.system(size: 11.5))
                                     .foregroundStyle(.secondary)
                             }
                             Spacer()
-                            Button("升级 / 激活 Pro") {
+                            Button(L("升级 / 激活 Pro")) {
                                 viewModel.openTool(.license)
                             }
                             .buttonStyle(.borderedProminent)
@@ -482,7 +490,7 @@ struct MCPSetupView: View {
 
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 8) {
-                                Text("原生 stdio MCP Server（JSON-RPC 2.0）")
+                                Text(L("原生 stdio MCP Server（JSON-RPC 2.0）"))
                                     .font(.system(size: 14.5, weight: .bold))
                                 Text("v\(UniMailVersion.current)")
                                     .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
@@ -491,7 +499,7 @@ struct MCPSetupView: View {
                                     .padding(.vertical, 2)
                                     .background(Color.purple.opacity(0.12), in: Capsule())
                             }
-                            Text("可直接接入 Antigravity、Claude Desktop、Cursor、Codex 等 AI Agent，共享 UniMail 本地数据库与加密凭据库，零弹窗安全调用。")
+                            Text(L("可直接接入 Antigravity、Claude Desktop、Cursor、Codex 等 AI Agent，共享 UniMail 本地数据库与加密凭据库，零弹窗安全调用。"))
                                 .font(.system(size: 12.5))
                                 .foregroundStyle(.secondary)
                                 .lineSpacing(2.5)
@@ -508,14 +516,14 @@ struct MCPSetupView: View {
                     // JSON Config Card
                     VStack(alignment: .leading, spacing: 12) {
                         HStack {
-                            Text("客户端 MCP 配置（复制粘贴到 Agent 配置即可接入）")
+                            Text(L("客户端 MCP 配置（复制粘贴到 Agent 配置即可接入）"))
                                 .font(.system(size: 13.5, weight: .bold))
                             Spacer()
                             if !showPageHeader {
                                 Button {
                                     copyConfig()
                                 } label: {
-                                    Label(copiedConfig ? "已复制" : "一键复制配置", systemImage: copiedConfig ? "checkmark" : "doc.on.doc")
+                                    Label(copiedConfig ? L("已复制") : L("一键复制配置"), systemImage: copiedConfig ? "checkmark" : "doc.on.doc")
                                         .font(.system(size: 11.5, weight: .medium))
                                 }
                                 .buttonStyle(.borderedProminent)
@@ -538,7 +546,7 @@ struct MCPSetupView: View {
                             Button {
                                 runQuickMCPHandshakeTest()
                             } label: {
-                                Label("运行 MCP 握手自检", systemImage: "checkmark.seal")
+                                Label(L("运行 MCP 握手自检"), systemImage: "checkmark.seal")
                                     .font(.system(size: 12))
                             }
                             .buttonStyle(.bordered)
@@ -561,10 +569,14 @@ struct MCPSetupView: View {
                     // Exposed Tools Grid
                     VStack(alignment: .leading, spacing: 12) {
                         HStack {
-                            Text("已开放的 \(exposedTools.count) 个 AI Agent 工具")
+                            Text(L(
+                                "已开放的 \(exposedTools.count) 个 AI Agent 工具",
+                                en: "\(exposedTools.count) Exposed AI Agent Tools",
+                                ja: "公開中の \(exposedTools.count) 個の AI Agent ツール"
+                            ))
                                 .font(.system(size: 13.5, weight: .bold))
                             Spacer()
-                            Text("全部本地执行 · 隐私零外泄")
+                            Text(L("全部本地执行 · 隐私零外泄"))
                                 .font(.system(size: 11))
                                 .foregroundStyle(.tertiary)
                         }
@@ -613,7 +625,7 @@ struct MCPSetupView: View {
     }
 
     private func copyConfig() {
-        viewModel.copyToClipboard(mcpConfigJSON, label: "MCP 配置 JSON")
+        viewModel.copyToClipboard(mcpConfigJSON, label: L("MCP 配置 JSON"))
         copiedConfig = true
         Task {
             try? await Task.sleep(for: .seconds(1.8))
@@ -624,12 +636,17 @@ struct MCPSetupView: View {
     private func runQuickMCPHandshakeTest() {
         let path = mcpBinaryPath
         guard FileManager.default.isExecutableFile(atPath: path) else {
-            testStatus = "未找到可执行文件：\(path)"
+            testStatus = L("未找到可执行文件：\(path)", en: "Executable not found: \(path)", ja: "実行ファイルが見つかりません：\(path)")
             return
         }
-        testStatus = "正在握手检测…"
+        testStatus = L("正在握手检测…")
+        enum HandshakeOutcome: Sendable {
+            case ok
+            case badResponse(String)
+            case launchFailed(String)
+        }
         Task.detached(priority: .userInitiated) {
-            let resultText: String
+            let outcome: HandshakeOutcome
             let process = Process()
             process.executableURL = URL(fileURLWithPath: path)
             let inPipe = Pipe()
@@ -644,15 +661,26 @@ struct MCPSetupView: View {
                 process.waitUntilExit()
                 let output = String(data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
                 if output.contains("unimail-mcp") && output.contains("protocolVersion") {
-                    resultText = "✓ MCP 握手成功（unimail-mcp v\(UniMailVersion.current) 就绪）"
+                    outcome = .ok
                 } else {
-                    resultText = "响应异常：\(output.prefix(80))"
+                    outcome = .badResponse(String(output.prefix(80)))
                 }
             } catch {
-                resultText = "启动失败：\(error.localizedDescription)"
+                outcome = .launchFailed(error.localizedDescription)
             }
             await MainActor.run {
-                self.testStatus = resultText
+                switch outcome {
+                case .ok:
+                    self.testStatus = L(
+                        "✓ MCP 握手成功（unimail-mcp v\(UniMailVersion.current) 就绪）",
+                        en: "✓ MCP handshake succeeded (unimail-mcp v\(UniMailVersion.current) ready)",
+                        ja: "✓ MCP ハンドシェイク成功（unimail-mcp v\(UniMailVersion.current) 準備完了）"
+                    )
+                case .badResponse(let snippet):
+                    self.testStatus = L("响应异常：\(snippet)", en: "Unexpected response: \(snippet)", ja: "応答エラー：\(snippet)")
+                case .launchFailed(let message):
+                    self.testStatus = L("启动失败：\(message)", en: "Launch failed: \(message)", ja: "起動失敗：\(message)")
+                }
             }
         }
     }

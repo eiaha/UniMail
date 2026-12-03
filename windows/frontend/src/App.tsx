@@ -1,10 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   PenSquare, RefreshCw, Command, Plus, Lock, Undo2, Sun, Moon,
-  PanelLeft, SlidersHorizontal, Trash2, X, ArrowDownCircle,
+  PanelLeft, SlidersHorizontal, Trash2, X, ArrowDownCircle, Globe, Check, Keyboard,
 } from 'lucide-react';
 import {
-  AccountColor, AppPreferences, BootstrapPayload, ComposeDraftInit, MailAccount, MailMessage,
+  AccountColor, AppLanguagePref, AppPreferences, BootstrapPayload, ComposeDraftInit, MailAccount, MailMessage,
   MailTemplate, MessageDetailResult, SidebarNavTarget, UpdateCheckResult, VisualVibeId,
 } from './types/mail';
 import { api } from './services/bridge';
@@ -17,8 +17,24 @@ import { AddAccountModal } from './components/AddAccountModal';
 import { CommandPalette } from './components/CommandPalette';
 import { StandaloneReaderModal } from './components/StandaloneReaderModal';
 import { WorkspaceTools } from './components/tools/WorkspaceTools';
+import { LANGUAGE_LABELS, normalizeLangPref, resolveLanguage, resolveSystemLang, useI18n } from './i18n';
+
+const SIDEBAR_WIDTH_KEY = 'unimail.sidebarWidth';
+const LIST_WIDTH_KEY = 'unimail.listWidth';
+
+function readClampedWidth(key: string, fallback: number, min: number, max: number): number {
+  try {
+    const raw = Number(localStorage.getItem(key));
+    if (Number.isFinite(raw) && raw >= min && raw <= max) return raw;
+  } catch {
+    // ignore
+  }
+  return fallback;
+}
 
 export const App: React.FC = () => {
+  const { pref: langPref, lang, setPref: setLangPref, t, tr } = useI18n();
+
   const [boot, setBoot] = useState<BootstrapPayload | null>(null);
   const [nav, setNav] = useState<SidebarNavTarget>({ kind: 'mailbox', view: 'unifiedInbox' });
   const [messages, setMessages] = useState<MailMessage[]>([]);
@@ -31,6 +47,11 @@ export const App: React.FC = () => {
   const [sidebarHidden, setSidebarHidden] = useState(false);
   const [syncing, setSyncing] = useState(false);
 
+  // Resizable 3-pane widths (persisted in localStorage)
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => readClampedWidth(SIDEBAR_WIDTH_KEY, 228, 180, 340));
+  const [listWidth, setListWidth] = useState<number>(() => readClampedWidth(LIST_WIDTH_KEY, 336, 260, 520));
+  const [draggingPane, setDraggingPane] = useState<'sidebar' | 'list' | null>(null);
+
   const [templates, setTemplates] = useState<MailTemplate[]>([]);
   const [attachmentCount, setAttachmentCount] = useState(0);
   const [composeInit, setComposeInit] = useState<ComposeDraftInit | null>(null);
@@ -41,6 +62,8 @@ export const App: React.FC = () => {
   const [editSig, setEditSig] = useState('');
 
   const [showPalette, setShowPalette] = useState(false);
+  const [showShortcuts, setShowShortcuts] = useState(false);
+  const [showLangMenu, setShowLangMenu] = useState(false);
   const [standaloneId, setStandaloneId] = useState<string | null>(null);
 
   const [locked, setLocked] = useState(false);
@@ -52,6 +75,7 @@ export const App: React.FC = () => {
   const [downloadingUpdate, setDownloadingUpdate] = useState(false);
   const toastTimer = useRef<number | null>(null);
   const markReadTimer = useRef<number | null>(null);
+  const langMenuRef = useRef<HTMLDivElement>(null);
 
   const showToast = useCallback((text: string, canUndo = false) => {
     setToast({ text, canUndo });
@@ -59,11 +83,62 @@ export const App: React.FC = () => {
     toastTimer.current = window.setTimeout(() => setToast(null), 3200);
   }, []);
 
+  // Close language dropdown on outside click
+  useEffect(() => {
+    if (!showLangMenu) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (langMenuRef.current && !langMenuRef.current.contains(e.target as Node)) {
+        setShowLangMenu(false);
+      }
+    };
+    window.addEventListener('mousedown', onDocDown);
+    return () => window.removeEventListener('mousedown', onDocDown);
+  }, [showLangMenu]);
+
+  // Split-pane resize drag handling
+  const startResize = (pane: 'sidebar' | 'list', e: React.MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startWidth = pane === 'sidebar' ? sidebarWidth : listWidth;
+    setDraggingPane(pane);
+    document.body.classList.add('is-resizing');
+
+    let latest = startWidth;
+    const onMove = (ev: MouseEvent) => {
+      const delta = ev.clientX - startX;
+      if (pane === 'sidebar') {
+        latest = Math.min(340, Math.max(180, startWidth + delta));
+        setSidebarWidth(latest);
+      } else {
+        latest = Math.min(520, Math.max(260, startWidth + delta));
+        setListWidth(latest);
+      }
+    };
+
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      document.body.classList.remove('is-resizing');
+      setDraggingPane(null);
+      try {
+        localStorage.setItem(pane === 'sidebar' ? SIDEBAR_WIDTH_KEY : LIST_WIDTH_KEY, String(Math.round(latest)));
+      } catch {
+        // ignore
+      }
+    };
+
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
   const refreshBootstrap = useCallback(async () => {
     try {
       const data = await api.getBootstrap();
       setBoot(data);
       applyThemeVariables(data.preferences.visualVibe, data.preferences.appearance);
+      const prefLang = normalizeLangPref(data.preferences.language);
+      setLangPref(prefLang);
+      void api.setTrayLanguage(resolveLanguage(prefLang)).catch(() => {});
       void api.getTemplates().then(setTemplates).catch(() => {});
       void api.getAttachmentCatalog().then((l) => setAttachmentCount(l.length)).catch(() => {});
       return data;
@@ -71,7 +146,7 @@ export const App: React.FC = () => {
       console.error('Bootstrap failed:', e);
       return null;
     }
-  }, []);
+  }, [setLangPref]);
 
   const refreshMessages = useCallback(
     async (currentNav = nav, currentSearch = searchText, currentFilter = filter, currentAcc = accountFilterId) => {
@@ -115,11 +190,24 @@ export const App: React.FC = () => {
       const res = payload as UpdateCheckResult;
       if (res?.hasUpdate) setUpdateResult(res);
     });
+    const unsub3 = window.runtime?.EventsOn?.('app:update-checked', (payload: unknown) => {
+      const res = payload as UpdateCheckResult;
+      if (res && !res.hasUpdate) {
+        showToast(
+          tr(
+            `当前已是最新版本（v${res.currentVersion} Build ${res.currentBuild}）`,
+            `You're up to date (v${res.currentVersion} Build ${res.currentBuild})`,
+            `最新バージョンです（v${res.currentVersion} Build ${res.currentBuild}）`,
+          ),
+        );
+      }
+    });
     return () => {
       if (typeof unsub1 === 'function') unsub1();
       if (typeof unsub2 === 'function') unsub2();
+      if (typeof unsub3 === 'function') unsub3();
     };
-  }, [refreshBootstrap, refreshMessages]);
+  }, [refreshBootstrap, refreshMessages, showToast, tr]);
 
   useEffect(() => {
     if (boot) void refreshMessages();
@@ -155,13 +243,40 @@ export const App: React.FC = () => {
     };
   }, [selectedId]);
 
-  const updatePrefs = async (patch: Partial<AppPreferences>) => {
-    if (!boot) return;
-    const next: AppPreferences = { ...boot.preferences, ...patch };
-    setBoot({ ...boot, preferences: next });
-    applyThemeVariables(next.visualVibe, next.appearance);
-    await api.savePreferences(next);
-  };
+  const updatePrefs = useCallback(
+    async (patch: Partial<AppPreferences>) => {
+      if (!boot) return;
+      const next: AppPreferences = { ...boot.preferences, ...patch };
+      setBoot({ ...boot, preferences: next });
+      applyThemeVariables(next.visualVibe, next.appearance);
+      await api.savePreferences(next);
+    },
+    [boot],
+  );
+
+  const handleSwitchLanguage = useCallback(
+    async (nextLang: AppLanguagePref) => {
+      setLangPref(nextLang);
+      setShowLangMenu(false);
+      const resolved = resolveLanguage(nextLang);
+      void api.setTrayLanguage(resolved).catch(() => {});
+      await updatePrefs({ language: nextLang });
+      const label =
+        nextLang === 'system'
+          ? resolved === 'zh-Hans'
+            ? '语言已设为跟随系统（简体中文）'
+            : resolved === 'ja'
+              ? '言語をシステム連動（日本語）に設定しました'
+              : 'Language set to Follow System (English)'
+          : nextLang === 'zh-Hans'
+            ? '已切换界面语言为简体中文'
+            : nextLang === 'ja'
+              ? '表示言語を日本語に切り替えました'
+              : 'Switched language to English';
+      showToast(label);
+    },
+    [setLangPref, updatePrefs, showToast],
+  );
 
   const handleSyncAll = useCallback(async () => {
     if (syncing) return;
@@ -170,13 +285,17 @@ export const App: React.FC = () => {
       const n = await api.syncAllAccounts();
       await refreshBootstrap();
       await refreshMessages();
-      showToast(n > 0 ? `同步完成，收到 ${n} 封新邮件` : '全部邮箱已是最新状态');
+      showToast(
+        n > 0
+          ? tr(`同步完成，收到 ${n} 封新邮件`, `Sync complete: ${n} new email${n === 1 ? '' : 's'}`, `同期完了：新着 ${n} 件`)
+          : t('全部邮箱已是最新状态'),
+      );
     } catch (e) {
-      showToast(`同步遇到问题：${String(e)}`);
+      showToast(tr(`同步遇到问题：${String(e)}`, `Sync error: ${String(e)}`, `同期エラー：${String(e)}`));
     } finally {
       setSyncing(false);
     }
-  }, [syncing, refreshBootstrap, refreshMessages, showToast]);
+  }, [syncing, refreshBootstrap, refreshMessages, showToast, t, tr]);
 
   const openComposeNew = useCallback(
     (opts?: { to?: string; subject?: string; body?: string }) => {
@@ -245,44 +364,57 @@ export const App: React.FC = () => {
     [boot],
   );
 
-  const handleToggleRead = async (msg: MailMessage) => {
-    const next = !msg.isRead;
-    await api.toggleRead(msg.id, next);
-    setMessages((prev) => prev.map((m) => (m.id === msg.id ? { ...m, isRead: next } : m)));
-    if (detail?.message.id === msg.id) {
-      setDetail({ ...detail, message: { ...detail.message, isRead: next } });
-    }
-    void refreshBootstrap();
-  };
+  const handleToggleRead = useCallback(
+    async (msg: MailMessage) => {
+      const next = !msg.isRead;
+      await api.toggleRead(msg.id, next);
+      setMessages((prev) => prev.map((m) => (m.id === msg.id ? { ...m, isRead: next } : m)));
+      setDetail((d) => (d && d.message.id === msg.id ? { ...d, message: { ...d.message, isRead: next } } : d));
+      void refreshBootstrap();
+    },
+    [refreshBootstrap],
+  );
 
-  const handleToggleStar = async (msg: MailMessage) => {
+  const handleToggleStar = useCallback(async (msg: MailMessage) => {
     const next = !msg.isStarred;
     await api.toggleStar(msg.id, next);
     setMessages((prev) => prev.map((m) => (m.id === msg.id ? { ...m, isStarred: next } : m)));
-    if (detail?.message.id === msg.id) {
-      setDetail({ ...detail, message: { ...detail.message, isStarred: next } });
-    }
-  };
+    setDetail((d) => (d && d.message.id === msg.id ? { ...d, message: { ...d.message, isStarred: next } } : d));
+  }, []);
 
-  const handleArchive = async (msg: MailMessage) => {
-    await api.archiveMessage(msg.id);
-    await refreshMessages();
-    await refreshBootstrap();
-    showToast(`已归档「${msg.subject}」`, true);
-  };
+  const handleArchive = useCallback(
+    async (msg: MailMessage) => {
+      await api.archiveMessage(msg.id);
+      await refreshMessages();
+      await refreshBootstrap();
+      showToast(tr(`已归档「${msg.subject}」`, `Archived "${msg.subject}"`, `アーカイブ済：「${msg.subject}」`), true);
+    },
+    [refreshMessages, refreshBootstrap, showToast, tr],
+  );
 
-  const handleDelete = async (msg: MailMessage) => {
-    await api.deleteMessage(msg.id);
-    await refreshMessages();
-    await refreshBootstrap();
-    showToast(msg.folderRole === 'trash' ? '已永久删除邮件' : `已移入废纸篓「${msg.subject}」`, msg.folderRole !== 'trash');
-  };
+  const handleDelete = useCallback(
+    async (msg: MailMessage) => {
+      await api.deleteMessage(msg.id);
+      await refreshMessages();
+      await refreshBootstrap();
+      showToast(
+        msg.folderRole === 'trash'
+          ? t('已永久删除邮件')
+          : tr(`已移入废纸篓「${msg.subject}」`, `Moved to Trash: "${msg.subject}"`, `ゴミ箱へ移動：「${msg.subject}」`),
+        msg.folderRole !== 'trash',
+      );
+    },
+    [refreshMessages, refreshBootstrap, showToast, t, tr],
+  );
 
   const handleBatchAction = async (ids: string[], action: 'read' | 'star' | 'archive' | 'delete') => {
     const n = await api.batchAction(ids, action);
     await refreshMessages();
     await refreshBootstrap();
-    showToast(`已批量处理 ${n} 封邮件`, action === 'archive' || action === 'delete');
+    showToast(
+      tr(`已批量处理 ${n} 封邮件`, `Updated ${n} email${n === 1 ? '' : 's'}`, `${n} 件を一括処理しました`),
+      action === 'archive' || action === 'delete',
+    );
   };
 
   const handleUndo = useCallback(async () => {
@@ -290,9 +422,9 @@ export const App: React.FC = () => {
     if (label) {
       await refreshMessages();
       await refreshBootstrap();
-      showToast(label);
+      showToast(lang === 'zh-Hans' ? label : tr(label, 'Action undone', '操作を元に戻しました'));
     }
-  }, [refreshMessages, refreshBootstrap, showToast]);
+  }, [refreshMessages, refreshBootstrap, showToast, lang, tr]);
 
   const handleDropMessage = async (
     messageId: string,
@@ -301,7 +433,7 @@ export const App: React.FC = () => {
     const msg = messages.find((m) => m.id === messageId);
     if (action.kind === 'star') {
       await api.toggleStar(messageId, true);
-      showToast('已拖拽添加星标');
+      showToast(t('已拖拽添加星标'));
     } else if (action.kind === 'archive') {
       if (msg) await handleArchive(msg);
       else await api.archiveMessage(messageId);
@@ -310,7 +442,7 @@ export const App: React.FC = () => {
       else await api.deleteMessage(messageId);
     } else if (action.kind === 'folder') {
       await api.moveMessage(messageId, action.folderId, action.role);
-      showToast('已移动邮件到目标文件夹', true);
+      showToast(t('已移动邮件到目标文件夹'), true);
     }
     await refreshMessages();
     await refreshBootstrap();
@@ -323,13 +455,31 @@ export const App: React.FC = () => {
     setEditSig(acc.signature ?? '');
   };
 
-  // Global Windows keyboard shortcuts
+  // Global Windows + Single-Key Power Shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (locked) return;
       const target = e.target as HTMLElement | null;
-      const inInput = Boolean(target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable));
+      const inInput = Boolean(
+        target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable),
+      );
       const mod = e.ctrlKey || e.metaKey;
+
+      if (e.key === 'Escape') {
+        if (showShortcuts) { setShowShortcuts(false); return; }
+        if (showLangMenu) { setShowLangMenu(false); return; }
+        if (showPalette) { setShowPalette(false); return; }
+        if (editingAccount) { setEditingAccount(null); return; }
+        if (showAddAccount) { setShowAddAccount(false); return; }
+        if (standaloneId) { setStandaloneId(null); return; }
+        if (composeInit) { setComposeInit(null); return; }
+        if (searchText) {
+          setSearchText('');
+          (document.getElementById('unimail-search-input') as HTMLInputElement | null)?.blur();
+          return;
+        }
+        return;
+      }
 
       if (mod && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -356,45 +506,116 @@ export const App: React.FC = () => {
         void handleUndo();
         return;
       }
+
       if (inInput || composeInit || showAddAccount || editingAccount || showPalette || standaloneId) return;
+
+      // Toggle Keyboard Shortcut Guide with '?'
+      if (!mod && !e.altKey && e.key === '?') {
+        e.preventDefault();
+        setShowShortcuts((v) => !v);
+        return;
+      }
+      if (showShortcuts) return;
 
       const curIdx = messages.findIndex((m) => m.id === selectedId);
       const curMsg = curIdx >= 0 ? messages[curIdx] : detail?.message;
 
-      if (e.key === 'ArrowDown' && messages.length > 0) {
-        e.preventDefault();
-        setSelectedId(messages[Math.min(messages.length - 1, curIdx + 1)].id);
-      } else if (e.key === 'ArrowUp' && messages.length > 0) {
-        e.preventDefault();
-        setSelectedId(messages[Math.max(0, curIdx - 1)].id);
-      } else if (e.key === 'Enter' && curMsg) {
-        e.preventDefault();
-        setStandaloneId(curMsg.id);
-      } else if ((e.key === 'Delete' || e.key === 'Backspace') && curMsg) {
-        e.preventDefault();
-        void handleDelete(curMsg);
-      } else if (mod && e.key.toLowerCase() === 'e' && !e.shiftKey && curMsg) {
-        e.preventDefault();
-        void handleArchive(curMsg);
-      } else if (mod && e.shiftKey && e.key.toLowerCase() === 'r' && curMsg) {
-        e.preventDefault();
-        void openReply(curMsg, false);
-      } else if (mod && e.shiftKey && e.key.toLowerCase() === 'f' && curMsg) {
-        e.preventDefault();
-        void openForward(curMsg);
-      } else if (mod && e.shiftKey && e.key.toLowerCase() === 'o' && curMsg) {
-        e.preventDefault();
-        setStandaloneId(curMsg.id);
+      // Single-key power shortcuts (no Ctrl/Meta/Alt)
+      if (!mod && !e.altKey) {
+        if (e.key === '/') {
+          e.preventDefault();
+          document.getElementById('unimail-search-input')?.focus();
+          return;
+        }
+        if ((e.key === 'j' || e.key === 'ArrowDown') && messages.length > 0) {
+          e.preventDefault();
+          setSelectedId(messages[Math.min(messages.length - 1, curIdx + 1)].id);
+          return;
+        }
+        if ((e.key === 'k' || e.key === 'ArrowUp') && messages.length > 0) {
+          e.preventDefault();
+          setSelectedId(messages[Math.max(0, curIdx - 1)].id);
+          return;
+        }
+        if (e.key === 'c' && !e.shiftKey) {
+          e.preventDefault();
+          openComposeNew();
+          return;
+        }
+        if (curMsg) {
+          if (e.key === 'r' && !e.shiftKey) {
+            e.preventDefault();
+            void openReply(curMsg, false);
+            return;
+          }
+          if (e.key === 'a' && !e.shiftKey) {
+            e.preventDefault();
+            void openReply(curMsg, true);
+            return;
+          }
+          if (e.key === 'f' && !e.shiftKey) {
+            e.preventDefault();
+            void openForward(curMsg);
+            return;
+          }
+          if (e.key === 'e' && !e.shiftKey) {
+            e.preventDefault();
+            void handleArchive(curMsg);
+            return;
+          }
+          if (e.key === 's' && !e.shiftKey) {
+            e.preventDefault();
+            void handleToggleStar(curMsg);
+            return;
+          }
+          if (e.key === 'u' && !e.shiftKey) {
+            e.preventDefault();
+            void handleToggleRead(curMsg);
+            return;
+          }
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            setStandaloneId(curMsg.id);
+            return;
+          }
+          if (e.key === 'Delete' || e.key === 'Backspace') {
+            e.preventDefault();
+            void handleDelete(curMsg);
+            return;
+          }
+        }
+      }
+
+      // Modifier-combo shortcuts
+      if (mod && curMsg) {
+        if (e.key.toLowerCase() === 'e' && !e.shiftKey) {
+          e.preventDefault();
+          void handleArchive(curMsg);
+        } else if (e.shiftKey && e.key.toLowerCase() === 'r') {
+          e.preventDefault();
+          void openReply(curMsg, false);
+        } else if (e.shiftKey && e.key.toLowerCase() === 'f') {
+          e.preventDefault();
+          void openForward(curMsg);
+        } else if (e.shiftKey && e.key.toLowerCase() === 'o') {
+          e.preventDefault();
+          setStandaloneId(curMsg.id);
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [locked, messages, selectedId, detail, composeInit, showAddAccount, editingAccount, showPalette, standaloneId, openComposeNew, handleSyncAll, handleUndo, openReply, openForward]);
+  }, [
+    locked, messages, selectedId, detail, composeInit, showAddAccount, editingAccount,
+    showPalette, showShortcuts, showLangMenu, standaloneId, searchText,
+    openComposeNew, handleSyncAll, handleUndo, openReply, openForward,
+    handleArchive, handleDelete, handleToggleStar, handleToggleRead,
+  ]);
 
   if (!boot) {
     return (
       <div className="app-shell" style={{ alignItems: 'center', justifyContent: 'center', color: 'var(--ink-3)' }}>
-        正在初始化 UniMail 工作台…
+        {t('正在初始化 UniMail 工作台…')}
       </div>
     );
   }
@@ -403,14 +624,14 @@ export const App: React.FC = () => {
     return (
       <div className="app-shell" style={{ alignItems: 'center', justifyContent: 'center', gap: 14 }}>
         <Lock size={34} style={{ color: 'var(--accent)' }} />
-        <h2 style={{ fontSize: 18 }}>UniMail 隐私锁已启用</h2>
+        <h2 style={{ fontSize: 18 }}>{t('UniMail 隐私锁已启用')}</h2>
         <div style={{ display: 'flex', gap: 8 }}>
           <input
             autoFocus
             type="password"
             className="input-field"
-            style={{ width: 200 }}
-            placeholder="输入本地隐私 PIN 解锁"
+            style={{ width: 220 }}
+            placeholder={t('输入本地隐私 PIN 解锁')}
             value={pinInput}
             onChange={(e) => {
               setPinInput(e.target.value);
@@ -441,10 +662,10 @@ export const App: React.FC = () => {
               }
             }}
           >
-            解锁
+            {t('解锁')}
           </button>
         </div>
-        {pinError && <div style={{ color: '#e5484d', fontSize: 12.5 }}>PIN 密码不正确，请重试</div>}
+        {pinError && <div style={{ color: '#e5484d', fontSize: 12.5 }}>{t('PIN 密码不正确，请重试')}</div>}
       </div>
     );
   }
@@ -455,22 +676,30 @@ export const App: React.FC = () => {
   const starredCount = messages.filter((m) => m.isStarred).length;
   const todoCount = messages.filter((m) => m.label || m.note || m.snoozeUntil).length;
   const isDark = resolveDarkMode(boot.preferences.appearance);
+  const sysLangLabel = LANGUAGE_LABELS[resolveSystemLang()];
 
   const navTitle =
     nav.kind === 'folder'
       ? nav.title
       : nav.kind === 'mailbox'
         ? {
-            unifiedInbox: '统一收件箱',
-            unread: '未读邮件',
-            starred: '星标邮件',
-            todos: '待办提醒',
-            sent: '已发送',
-            drafts: '草稿箱',
-            archive: '归档',
-            trash: '废纸篓',
+            unifiedInbox: t('统一收件箱'),
+            unread: t('未读邮件'),
+            starred: t('星标邮件'),
+            todos: t('待办提醒'),
+            sent: t('已发送'),
+            drafts: t('草稿箱'),
+            archive: t('归档'),
+            trash: t('废纸篓'),
           }[nav.view]
-        : '效率工具';
+        : t('效率工具');
+
+  const langDropdownOptions: Array<{ id: AppLanguagePref; label: string; hint?: string }> = [
+    { id: 'system', label: t('跟随系统'), hint: sysLangLabel },
+    { id: 'zh-Hans', label: '简体中文' },
+    { id: 'en', label: 'English' },
+    { id: 'ja', label: '日本語' },
+  ];
 
   return (
     <div className="app-shell">
@@ -480,7 +709,7 @@ export const App: React.FC = () => {
           <button
             type="button"
             className="btn-icon"
-            title={sidebarHidden ? '展开侧边栏' : '收起侧边栏'}
+            title={sidebarHidden ? t('展开侧边栏') : t('收起侧边栏')}
             onClick={() => setSidebarHidden((v) => !v)}
           >
             <PanelLeft size={15} />
@@ -489,43 +718,85 @@ export const App: React.FC = () => {
         </div>
 
         <div className="topbar-right">
-          <button type="button" className="btn-icon" title="立即同步全部邮箱 (Ctrl+R)" onClick={() => void handleSyncAll()} disabled={syncing}>
+          <button type="button" className="btn-icon" title={t('立即同步全部邮箱 (Ctrl+R)')} onClick={() => void handleSyncAll()} disabled={syncing}>
             <RefreshCw size={15} className={syncing ? 'spin' : ''} />
           </button>
-          <button type="button" className="btn-icon" title="撰写新邮件 (Ctrl+N)" onClick={() => openComposeNew()}>
+          <button type="button" className="btn-icon" title={t('撰写新邮件 (Ctrl+N)')} onClick={() => openComposeNew()}>
             <PenSquare size={15} />
           </button>
-          <button type="button" className="btn-icon" title="命令面板 (Ctrl+K)" onClick={() => setShowPalette(true)}>
+          <button type="button" className="btn-icon" title={t('命令面板 (Ctrl+K)')} onClick={() => setShowPalette(true)}>
             <Command size={15} />
           </button>
-          <button type="button" className="btn-icon" title="添加邮箱账号" onClick={() => setShowAddAccount(true)}>
+          <button type="button" className="btn-icon" title={t('键盘快捷键 (?)')} onClick={() => setShowShortcuts(true)}>
+            <Keyboard size={15} />
+          </button>
+          <button type="button" className="btn-icon" title={t('添加邮箱账号')} onClick={() => setShowAddAccount(true)}>
             <Plus size={15} />
           </button>
           <button
             type="button"
             className="btn-icon"
-            title={isDark ? '切换浅色模式' : '切换深色模式'}
+            title={isDark ? t('切换浅色模式') : t('切换深色模式')}
             onClick={() => void updatePrefs({ appearance: isDark ? 'light' : 'dark' })}
           >
             {isDark ? <Sun size={15} /> : <Moon size={15} />}
           </button>
+
+          {/* 1-Click Quick Language Switcher Dropdown */}
+          <div ref={langMenuRef} style={{ position: 'relative' }}>
+            <button
+              type="button"
+              className="btn-icon"
+              style={showLangMenu ? { background: 'var(--accent-soft)', color: 'var(--accent)' } : undefined}
+              title={t('切换语言')}
+              onClick={() => setShowLangMenu((v) => !v)}
+            >
+              <Globe size={15} />
+            </button>
+            {showLangMenu && (
+              <div className="lang-dropdown-menu">
+                <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--ink-3)', padding: '4px 8px 3px' }}>
+                  {t('界面语言')}
+                </div>
+                {langDropdownOptions.map((opt) => {
+                  const active = langPref === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      className={`sidebar-item ${active ? 'active' : ''}`}
+                      style={{ padding: '6px 8px', fontSize: 12.5 }}
+                      onClick={() => void handleSwitchLanguage(opt.id)}
+                    >
+                      <span className="sidebar-item-left" style={{ gap: 6 }}>
+                        <span>{opt.label}</span>
+                        {opt.hint && <span style={{ fontSize: 10.5, color: 'var(--ink-3)' }}>({opt.hint})</span>}
+                      </span>
+                      {active && <Check size={13} />}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
           <button
             type="button"
             className="btn-icon"
-            title="外观与系统偏好设置"
+            title={t('外观与系统偏好设置')}
             onClick={() => setNav({ kind: 'tool', tool: 'themes' })}
           >
             <SlidersHorizontal size={15} />
           </button>
           {boot.preferences.privacyPinHash && (
-            <button type="button" className="btn-icon" title="立即锁定" onClick={() => setLocked(true)}>
+            <button type="button" className="btn-icon" title={t('立即锁定')} onClick={() => setLocked(true)}>
               <Lock size={14} />
             </button>
           )}
         </div>
       </header>
 
-      {/* Auto-Update Banner (only visible when a newer version is detected) */}
+      {/* Auto-Update Banner */}
       {updateResult?.hasUpdate && updateResult.release && (
         <div
           style={{
@@ -541,7 +812,13 @@ export const App: React.FC = () => {
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
             <ArrowDownCircle size={15} style={{ color: 'var(--accent)', flexShrink: 0 }} />
-            <strong>发现新版本 UniMail v{updateResult.release.version}</strong>
+            <strong>
+              {tr(
+                `发现新版本 UniMail v${updateResult.release.version}`,
+                `New version available: UniMail v${updateResult.release.version}`,
+                `新バージョン利用可能：UniMail v${updateResult.release.version}`,
+              )}
+            </strong>
             {updateResult.release.notes && (
               <span style={{ color: 'var(--ink-2)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                 {updateResult.release.notes}
@@ -556,61 +833,70 @@ export const App: React.FC = () => {
               disabled={downloadingUpdate}
               onClick={async () => {
                 setDownloadingUpdate(true);
-                showToast('正在后台下载更新包并校验 SHA-256…');
+                showToast(t('正在后台下载更新包并校验 SHA-256…'));
                 try {
                   await api.downloadAndInstallUpdate(updateResult.release!.downloadUrl, updateResult.release!.sha256 ?? '');
-                  showToast('下载完成，正在启动安装向导…');
+                  showToast(t('下载完成，正在启动安装向导…'));
                 } catch (e) {
-                  showToast(`自动更新失败：${String(e)}`);
+                  showToast(tr(`自动更新失败：${String(e)}`, `Auto-update failed: ${String(e)}`, `自動アップデート失敗：${String(e)}`));
                 } finally {
                   setDownloadingUpdate(false);
                 }
               }}
             >
-              {downloadingUpdate ? '下载中…' : '一键下载并安装'}
+              {downloadingUpdate ? t('下载中…') : t('一键下载并安装')}
             </button>
-            <button type="button" className="btn-icon" style={{ width: 22, height: 22 }} onClick={() => setUpdateResult(null)} title="稍后提醒">
+            <button type="button" className="btn-icon" style={{ width: 22, height: 22 }} onClick={() => setUpdateResult(null)} title={t('稍后提醒')}>
               <X size={13} />
             </button>
           </div>
         </div>
       )}
 
-      {/* Main 3-Pane / Inline Tool Workspace */}
+      {/* Main Drag-Resizable 3-Pane / Inline Tool Workspace */}
       <main className="workspace-body">
         {!focusMode && !sidebarHidden && (
-          <Sidebar
-            accounts={boot.accounts}
-            folders={boot.folders}
-            nav={nav}
-            unreadInboxCount={unreadInboxCount}
-            starredCount={starredCount}
-            todoCount={todoCount}
-            attachmentCount={attachmentCount}
-            templateCount={templates.length}
-            syncing={syncing}
-            autoSyncMinutes={boot.preferences.autoSyncInterval}
-            onSelectNav={(next) => {
-              setNav(next);
-              setFocusMode(false);
-            }}
-            onAddAccount={() => setShowAddAccount(true)}
-            onEditAccount={openEditAccount}
-            onSyncAll={() => void handleSyncAll()}
-            onDropMessage={(id, act) => void handleDropMessage(id, act)}
-            onExitDemo={async () => {
-              await api.exitDemoWorkspace();
-              await refreshBootstrap();
-              await refreshMessages();
-              showToast('已退出演示工作台');
-            }}
-            onLoadDemo={async () => {
-              await api.loadDemoWorkspace();
-              await refreshBootstrap();
-              await refreshMessages();
-              showToast('已加载 4 账号演示工作台');
-            }}
-          />
+          <>
+            <Sidebar
+              width={sidebarWidth}
+              accounts={boot.accounts}
+              folders={boot.folders}
+              nav={nav}
+              unreadInboxCount={unreadInboxCount}
+              starredCount={starredCount}
+              todoCount={todoCount}
+              attachmentCount={attachmentCount}
+              templateCount={templates.length}
+              syncing={syncing}
+              autoSyncMinutes={boot.preferences.autoSyncInterval}
+              onSelectNav={(next) => {
+                setNav(next);
+                setFocusMode(false);
+              }}
+              onAddAccount={() => setShowAddAccount(true)}
+              onEditAccount={openEditAccount}
+              onSyncAll={() => void handleSyncAll()}
+              onDropMessage={(id, act) => void handleDropMessage(id, act)}
+              onExitDemo={async () => {
+                await api.exitDemoWorkspace();
+                await refreshBootstrap();
+                await refreshMessages();
+                showToast(t('已退出演示工作台'));
+              }}
+              onLoadDemo={async () => {
+                await api.loadDemoWorkspace();
+                await refreshBootstrap();
+                await refreshMessages();
+                showToast(t('已加载 4 账号演示工作台'));
+              }}
+            />
+            <div
+              className={`pane-resizer ${draggingPane === 'sidebar' ? 'dragging' : ''}`}
+              onMouseDown={(e) => startResize('sidebar', e)}
+              role="separator"
+              aria-orientation="vertical"
+            />
+          </>
         )}
 
         {nav.kind === 'tool' ? (
@@ -621,6 +907,7 @@ export const App: React.FC = () => {
               prefs={boot.preferences}
               mcpInfo={boot.mcp}
               onUpdatePrefs={(p) => void updatePrefs(p)}
+              onSwitchLanguage={(l) => void handleSwitchLanguage(l)}
               onComposeWith={(opts) => openComposeNew(opts)}
               onToast={(m) => showToast(m)}
               onRefreshMail={() => {
@@ -632,29 +919,40 @@ export const App: React.FC = () => {
         ) : (
           <>
             {!focusMode && (
-              <MessageList
-                title={navTitle}
-                messages={messages}
-                accounts={boot.accounts}
-                selectedId={selectedId}
-                searchText={searchText}
-                filter={filter}
-                accountFilterId={accountFilterId}
-                prefs={boot.preferences}
-                onSearchChange={setSearchText}
-                onFilterChange={setFilter}
-                onAccountFilterChange={setAccountFilterId}
-                onSelectMessage={(m) => setSelectedId(m.id)}
-                onOpenStandalone={(m) => setStandaloneId(m.id)}
-                onToggleRead={(m) => void handleToggleRead(m)}
-                onToggleStar={(m) => void handleToggleStar(m)}
-                onBatchAction={(ids, act) => void handleBatchAction(ids, act)}
-                onCopyHighlight={(val, lbl) => {
-                  void navigator.clipboard.writeText(val);
-                  showToast(`已复制 ${lbl}`);
-                }}
-                onUpdatePrefs={(p) => void updatePrefs(p)}
-              />
+              <>
+                <MessageList
+                  width={listWidth}
+                  title={navTitle}
+                  messages={messages}
+                  accounts={boot.accounts}
+                  selectedId={selectedId}
+                  searchText={searchText}
+                  filter={filter}
+                  accountFilterId={accountFilterId}
+                  prefs={boot.preferences}
+                  onSearchChange={setSearchText}
+                  onFilterChange={setFilter}
+                  onAccountFilterChange={setAccountFilterId}
+                  onSelectMessage={(m) => setSelectedId(m.id)}
+                  onOpenStandalone={(m) => setStandaloneId(m.id)}
+                  onToggleRead={(m) => void handleToggleRead(m)}
+                  onToggleStar={(m) => void handleToggleStar(m)}
+                  onArchive={(m) => void handleArchive(m)}
+                  onDelete={(m) => void handleDelete(m)}
+                  onBatchAction={(ids, act) => void handleBatchAction(ids, act)}
+                  onCopyHighlight={(val, lbl) => {
+                    void navigator.clipboard.writeText(val);
+                    showToast(tr(`已复制 ${lbl}`, `Copied ${lbl}`, `${lbl} をコピーしました`));
+                  }}
+                  onUpdatePrefs={(p) => void updatePrefs(p)}
+                />
+                <div
+                  className={`pane-resizer ${draggingPane === 'list' ? 'dragging' : ''}`}
+                  onMouseDown={(e) => startResize('list', e)}
+                  role="separator"
+                  aria-orientation="vertical"
+                />
+              </>
             )}
 
             <MessageDetail
@@ -672,11 +970,11 @@ export const App: React.FC = () => {
               onOpenStandalone={(m) => setStandaloneId(m.id)}
               onCopyHighlight={(val, lbl) => {
                 void navigator.clipboard.writeText(val);
-                showToast(`已复制 ${lbl}`);
+                showToast(tr(`已复制 ${lbl}`, `Copied ${lbl}`, `${lbl} をコピーしました`));
               }}
               onSaveAttachment={async (attId) => {
                 const dest = await api.saveAttachmentToDisk(attId);
-                if (dest) showToast(`附件已保存至 ${dest}`);
+                if (dest) showToast(tr(`附件已保存至 ${dest}`, `Attachment saved to ${dest}`, `添付ファイルを ${dest} に保存しました`));
               }}
               onQuickReplySend={async (m, text) => {
                 const q = await api.buildQuotedReply(m.id, 'reply');
@@ -693,7 +991,7 @@ export const App: React.FC = () => {
                   references: [m.references, m.messageIdHeader].filter(Boolean).join(' '),
                   attachments: q.inlineAttachments,
                 });
-                showToast('快捷回复已发送');
+                showToast(t('快捷回复已发送'));
               }}
               onUpdateMeta={async (id, label, note, snoozeISO) => {
                 await api.updateMessageMeta(id, label, note, snoozeISO);
@@ -702,7 +1000,7 @@ export const App: React.FC = () => {
                   const res = await api.getMessageDetail(id);
                   setDetail(res);
                 }
-                showToast('已更新邮件标签与备注');
+                showToast(t('已更新邮件标签与备注'));
               }}
               onJumpToMessage={(m) => setSelectedId(m.id)}
             />
@@ -710,21 +1008,87 @@ export const App: React.FC = () => {
         )}
       </main>
 
+      {/* Keyboard Shortcut Cheat-Sheet Modal (?) */}
+      {showShortcuts && (
+        <div className="modal-backdrop" onClick={() => setShowShortcuts(false)}>
+          <div className="modal-window" style={{ width: 'min(640px, 92vw)' }} onClick={(e) => e.stopPropagation()}>
+            <div className="reader-toolbar" style={{ background: 'var(--bg-chrome)' }}>
+              <strong style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+                <Keyboard size={15} style={{ color: 'var(--accent)' }} /> {t('键盘快捷键速查')}
+              </strong>
+              <button type="button" className="btn-icon" onClick={() => setShowShortcuts(false)} title={t('关闭 (Esc)')}>
+                <X size={15} />
+              </button>
+            </div>
+            <div style={{ padding: 20, display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 20, overflowY: 'auto' }}>
+              <div>
+                <div style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--ink-3)', marginBottom: 10, textTransform: 'uppercase' }}>
+                  {t('单键高效操作')}
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  {[
+                    ['j / k', t('下一封 / 上一封邮件')],
+                    ['c', t('撰写新邮件 (单键)')],
+                    ['r / a / f', t('回复 / 全部回复 / 转发')],
+                    ['e', t('归档当前邮件')],
+                    ['s', t('切换星标')],
+                    ['u', t('切换已读 / 未读')],
+                    ['/', t('聚焦搜索框')],
+                    ['?', t('显示或关闭此快捷键指南')],
+                    ['Esc', t('关闭弹窗或清除搜索')],
+                  ].map(([k, desc]) => (
+                    <div key={k} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, fontSize: 12.5 }}>
+                      <span style={{ color: 'var(--ink-2)' }}>{desc}</span>
+                      <span className="kbd-badge">{k}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <div style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--ink-3)', marginBottom: 10, textTransform: 'uppercase' }}>
+                  {t('组合快捷键')}
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  {[
+                    ['Ctrl+K', t('呼出全局命令面板')],
+                    ['Ctrl+N', t('撰写新邮件')],
+                    ['Ctrl+F', t('聚焦搜索框')],
+                    ['Ctrl+Alt+F', t('当前邮件正文内查找')],
+                    ['Ctrl+R', t('立即同步全部邮箱')],
+                    ['Ctrl+E', t('归档当前邮件')],
+                    ['Ctrl+Z', t('撤销删除 / 归档')],
+                    ['Ctrl+Shift+O', t('在独立窗口打开邮件')],
+                    ['Del', t('删除当前邮件')],
+                  ].map(([k, desc]) => (
+                    <div key={k} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, fontSize: 12.5 }}>
+                      <span style={{ color: 'var(--ink-2)' }}>{desc}</span>
+                      <span className="kbd-badge">{k}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Account Edit / Signature / Delete Modal */}
       {editingAccount && (
         <div className="modal-backdrop" onClick={() => setEditingAccount(null)}>
           <div className="modal-window" style={{ width: 'min(480px, 92vw)' }} onClick={(e) => e.stopPropagation()}>
             <div className="reader-toolbar" style={{ background: 'var(--bg-chrome)' }}>
-              <strong>管理账号 · {editingAccount.emailAddress}</strong>
+              <strong>
+                {tr(`管理账号 · ${editingAccount.emailAddress}`, `Manage Account · ${editingAccount.emailAddress}`, `アカウント管理 · ${editingAccount.emailAddress}`)}
+              </strong>
               <button type="button" className="btn-icon" onClick={() => setEditingAccount(null)}><X size={15} /></button>
             </div>
             <div style={{ padding: 18, display: 'flex', flexDirection: 'column', gap: 12 }}>
               <div>
-                <label style={{ fontSize: 12, color: 'var(--ink-2)', display: 'block', marginBottom: 4 }}>账号显示名称</label>
+                <label style={{ fontSize: 12, color: 'var(--ink-2)', display: 'block', marginBottom: 4 }}>{t('账号显示名称')}</label>
                 <input className="input-field" value={editName} onChange={(e) => setEditName(e.target.value)} />
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span style={{ fontSize: 12, color: 'var(--ink-2)' }}>账号色标：</span>
+                <span style={{ fontSize: 12, color: 'var(--ink-2)' }}>{t('账号色标：')}</span>
                 {(Object.keys(ACCOUNT_COLOR_HEX) as AccountColor[]).map((c) => (
                   <button
                     key={c}
@@ -741,8 +1105,8 @@ export const App: React.FC = () => {
                 ))}
               </div>
               <div>
-                <label style={{ fontSize: 12, color: 'var(--ink-2)', display: 'block', marginBottom: 4 }}>发件默认签名</label>
-                <textarea className="input-field" rows={3} placeholder="例如：Best regards, Alex" value={editSig} onChange={(e) => setEditSig(e.target.value)} />
+                <label style={{ fontSize: 12, color: 'var(--ink-2)', display: 'block', marginBottom: 4 }}>{t('发件默认签名')}</label>
+                <textarea className="input-field" rows={3} placeholder={t('例如：Best regards, Alex')} value={editSig} onChange={(e) => setEditSig(e.target.value)} />
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 6 }}>
                 <button
@@ -750,16 +1114,17 @@ export const App: React.FC = () => {
                   className="btn btn-danger"
                   onClick={async () => {
                     await api.deleteAccount(editingAccount.id);
+                    const removedEmail = editingAccount.emailAddress;
                     setEditingAccount(null);
                     await refreshBootstrap();
                     await refreshMessages();
-                    showToast(`已移除账号 ${editingAccount.emailAddress}`);
+                    showToast(tr(`已移除账号 ${removedEmail}`, `Removed account ${removedEmail}`, `アカウント ${removedEmail} を削除しました`));
                   }}
                 >
-                  <Trash2 size={13} /> 移除此账号
+                  <Trash2 size={13} /> {t('移除此账号')}
                 </button>
                 <div style={{ display: 'flex', gap: 8 }}>
-                  <button type="button" className="btn" onClick={() => setEditingAccount(null)}>取消</button>
+                  <button type="button" className="btn" onClick={() => setEditingAccount(null)}>{t('取消')}</button>
                   <button
                     type="button"
                     className="btn btn-primary"
@@ -767,10 +1132,10 @@ export const App: React.FC = () => {
                       await api.updateAccountMeta(editingAccount.id, editName, editColor, editSig);
                       setEditingAccount(null);
                       await refreshBootstrap();
-                      showToast('已保存账号设置');
+                      showToast(t('已保存账号设置'));
                     }}
                   >
-                    保存
+                    {t('保存')}
                   </button>
                 </div>
               </div>
@@ -799,7 +1164,13 @@ export const App: React.FC = () => {
           onSaved={async (acc) => {
             await refreshBootstrap();
             await refreshMessages();
-            showToast(`已添加账号 ${acc.emailAddress}，正在后台同步`);
+            showToast(
+              tr(
+                `已添加账号 ${acc.emailAddress}，正在后台同步`,
+                `Added ${acc.emailAddress} — syncing in background`,
+                `${acc.emailAddress} を追加しました（バックグラウンドで同期中）`,
+              ),
+            );
           }}
         />
       )}
@@ -810,15 +1181,17 @@ export const App: React.FC = () => {
           onClose={() => setShowPalette(false)}
           onCompose={() => openComposeNew()}
           onSyncAll={() => void handleSyncAll()}
-          onSelectNav={(t) => setNav(t)}
+          onSelectNav={(target) => setNav(target)}
           onSelectMessage={(m) => {
             setNav({ kind: 'mailbox', view: 'unifiedInbox' });
             setSelectedId(m.id);
           }}
           onSwitchTheme={(id: VisualVibeId) => {
             void updatePrefs({ visualVibe: id });
-            showToast('已切换主题');
+            showToast(t('已切换主题'));
           }}
+          onSwitchLanguage={(l: AppLanguagePref) => void handleSwitchLanguage(l)}
+          onShowShortcuts={() => setShowShortcuts(true)}
         />
       )}
 
@@ -862,7 +1235,7 @@ export const App: React.FC = () => {
                 gap: 4,
               }}
             >
-              <Undo2 size={12} /> 撤销
+              <Undo2 size={12} /> {t('撤销')}
             </button>
           )}
         </div>

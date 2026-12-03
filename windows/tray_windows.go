@@ -4,57 +4,61 @@ package main
 
 import (
 	"runtime"
+	"strings"
 	"sync"
 	"syscall"
 	"unsafe"
 )
 
 var (
-	user32               = syscall.NewLazyDLL("user32.dll")
-	shell32              = syscall.NewLazyDLL("shell32.dll")
-	kernel32             = syscall.NewLazyDLL("kernel32.dll")
-	procRegisterClassExW = user32.NewProc("RegisterClassExW")
-	procCreateWindowExW  = user32.NewProc("CreateWindowExW")
-	procDefWindowProcW   = user32.NewProc("DefWindowProcW")
-	procGetMessageW      = user32.NewProc("GetMessageW")
-	procTranslateMessage = user32.NewProc("TranslateMessage")
-	procDispatchMessageW = user32.NewProc("DispatchMessageW")
-	procPostMessageW     = user32.NewProc("PostMessageW")
-	procPostQuitMessage  = user32.NewProc("PostQuitMessage")
-	procLoadIconW        = user32.NewProc("LoadIconW")
-	procCreatePopupMenu  = user32.NewProc("CreatePopupMenu")
-	procAppendMenuW      = user32.NewProc("AppendMenuW")
-	procTrackPopupMenu   = user32.NewProc("TrackPopupMenu")
-	procDestroyMenu      = user32.NewProc("DestroyMenu")
-	procGetCursorPos     = user32.NewProc("GetCursorPos")
-	procSetForegroundWnd = user32.NewProc("SetForegroundWindow")
-	procShellNotifyIconW = shell32.NewProc("Shell_NotifyIconW")
-	procGetModuleHandleW = kernel32.NewProc("GetModuleHandleW")
+	user32                       = syscall.NewLazyDLL("user32.dll")
+	shell32                      = syscall.NewLazyDLL("shell32.dll")
+	kernel32                     = syscall.NewLazyDLL("kernel32.dll")
+	procRegisterClassExW         = user32.NewProc("RegisterClassExW")
+	procCreateWindowExW          = user32.NewProc("CreateWindowExW")
+	procDefWindowProcW           = user32.NewProc("DefWindowProcW")
+	procGetMessageW              = user32.NewProc("GetMessageW")
+	procTranslateMessage         = user32.NewProc("TranslateMessage")
+	procDispatchMessageW         = user32.NewProc("DispatchMessageW")
+	procPostMessageW             = user32.NewProc("PostMessageW")
+	procPostQuitMessage          = user32.NewProc("PostQuitMessage")
+	procLoadIconW                = user32.NewProc("LoadIconW")
+	procCreatePopupMenu          = user32.NewProc("CreatePopupMenu")
+	procAppendMenuW              = user32.NewProc("AppendMenuW")
+	procTrackPopupMenu           = user32.NewProc("TrackPopupMenu")
+	procDestroyMenu              = user32.NewProc("DestroyMenu")
+	procGetCursorPos             = user32.NewProc("GetCursorPos")
+	procSetForegroundWnd         = user32.NewProc("SetForegroundWindow")
+	procShellNotifyIconW         = shell32.NewProc("Shell_NotifyIconW")
+	procGetModuleHandleW         = kernel32.NewProc("GetModuleHandleW")
+	procGetUserDefaultUILanguage = kernel32.NewProc("GetUserDefaultUILanguage")
 )
 
 const (
-	wmDestroy     = 0x0002
-	wmCommand     = 0x0111
-	wmUser        = 0x0400
-	wmTrayIcon    = wmUser + 1
-	wmLButtonUp   = 0x0202
-	wmLButtonDbl  = 0x0203
-	wmRButtonUp   = 0x0205
-	nimAdd        = 0x00000000
-	nimDelete     = 0x00000002
-	nifMessage    = 0x00000001
-	nifIcon       = 0x00000002
-	nifTip        = 0x00000004
-	mfString      = 0x00000000
-	mfSeparator   = 0x00000800
+	wmDestroy      = 0x0002
+	wmCommand      = 0x0111
+	wmUser         = 0x0400
+	wmTrayIcon     = wmUser + 1
+	wmLButtonUp    = 0x0202
+	wmLButtonDbl   = 0x0203
+	wmRButtonUp    = 0x0205
+	nimAdd         = 0x00000000
+	nimModify      = 0x00000001
+	nimDelete      = 0x00000002
+	nifMessage     = 0x00000001
+	nifIcon        = 0x00000002
+	nifTip         = 0x00000004
+	mfString       = 0x00000000
+	mfSeparator    = 0x00000800
 	tpmBottomAlign = 0x0020
 	tpmLeftAlign   = 0x0000
 	tpmReturnCmd   = 0x0100
 	idiApplication = 32512
 
-	menuIDOpen = 1001
-	menuIDSync = 1002
-	menuIDQuit = 1003
+	menuIDOpen   = 1001
+	menuIDSync   = 1002
+	menuIDQuit   = 1003
+	menuIDUpdate = 1004
 )
 
 type wndClassExW struct {
@@ -103,20 +107,113 @@ type notifyIconDataW struct {
 }
 
 type trayCallbacks struct {
-	onOpen func()
-	onSync func()
-	onQuit func()
+	onOpen        func()
+	onSync        func()
+	onCheckUpdate func()
+	onQuit        func()
+}
+
+type trayStrings struct {
+	tooltip string
+	open    string
+	sync    string
+	update  string
+	quit    string
 }
 
 var (
 	trayMu   sync.Mutex
 	trayHwnd uintptr
 	trayCB   trayCallbacks
+	trayLang = "system"
 )
 
-func startSystemTray(onOpen, onSync, onQuit func()) {
+func detectWindowsSystemLang() string {
+	ret, _, _ := procGetUserDefaultUILanguage.Call()
+	primary := uint16(ret) & 0x3ff
+	switch primary {
+	case 0x04: // LANG_CHINESE
+		return "zh-Hans"
+	case 0x11: // LANG_JAPANESE
+		return "ja"
+	default:
+		return "en"
+	}
+}
+
+func resolveTrayLang(pref string) string {
+	norm := strings.TrimSpace(pref)
+	lower := strings.ToLower(norm)
+	switch {
+	case lower == "" || lower == "system":
+		return detectWindowsSystemLang()
+	case strings.HasPrefix(lower, "zh"):
+		return "zh-Hans"
+	case strings.HasPrefix(lower, "ja"):
+		return "ja"
+	default:
+		return "en"
+	}
+}
+
+func getTrayStrings(lang string) trayStrings {
+	switch resolveTrayLang(lang) {
+	case "zh-Hans":
+		return trayStrings{
+			tooltip: "UniMail — 后台收信中（点击打开）",
+			open:    "打开 UniMail",
+			sync:    "立即同步全部邮箱",
+			update:  "检查更新…",
+			quit:    "退出 UniMail",
+		}
+	case "ja":
+		return trayStrings{
+			tooltip: "UniMail — バックグラウンド受信中（クリックで開く）",
+			open:    "UniMail を開く",
+			sync:    "すべて同期",
+			update:  "アップデートを確認…",
+			quit:    "UniMail を終了",
+		}
+	default:
+		return trayStrings{
+			tooltip: "UniMail — Running in background (Click to open)",
+			open:    "Open UniMail",
+			sync:    "Sync All Accounts",
+			update:  "Check for Updates…",
+			quit:    "Quit UniMail",
+		}
+	}
+}
+
+// SetTrayLanguage updates the Win32 system tray language ("system", "zh-Hans", "en", "ja").
+func SetTrayLanguage(lang string) {
 	trayMu.Lock()
-	trayCB = trayCallbacks{onOpen: onOpen, onSync: onSync, onQuit: onQuit}
+	trayLang = lang
+	hwnd := trayHwnd
+	trayMu.Unlock()
+
+	if hwnd != 0 {
+		s := getTrayStrings(lang)
+		var nid notifyIconDataW
+		nid.cbSize = uint32(unsafe.Sizeof(nid))
+		nid.hWnd = hwnd
+		nid.uID = 1
+		nid.uFlags = nifTip
+		tip, _ := syscall.UTF16FromString(s.tooltip)
+		copy(nid.szTip[:], tip)
+		procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&nid)))
+	}
+}
+
+func startSystemTray(onOpen, onSync, onCheckUpdate, onQuit func()) {
+	trayMu.Lock()
+	trayCB = trayCallbacks{
+		onOpen:        onOpen,
+		onSync:        onSync,
+		onCheckUpdate: onCheckUpdate,
+		onQuit:        onQuit,
+	}
+	curLang := trayLang
 	trayMu.Unlock()
 
 	go func() {
@@ -160,6 +257,7 @@ func startSystemTray(onOpen, onSync, onQuit func()) {
 		trayHwnd = hwnd
 		trayMu.Unlock()
 
+		s := getTrayStrings(curLang)
 		var nid notifyIconDataW
 		nid.cbSize = uint32(unsafe.Sizeof(nid))
 		nid.hWnd = hwnd
@@ -167,7 +265,7 @@ func startSystemTray(onOpen, onSync, onQuit func()) {
 		nid.uFlags = nifMessage | nifIcon | nifTip
 		nid.uCallbackMessage = wmTrayIcon
 		nid.hIcon = hIcon
-		tip, _ := syscall.UTF16FromString("UniMail — 后台收信中（点击打开）")
+		tip, _ := syscall.UTF16FromString(s.tooltip)
 		copy(nid.szTip[:], tip)
 
 		procShellNotifyIconW.Call(nimAdd, uintptr(unsafe.Pointer(&nid)))
@@ -226,12 +324,19 @@ func showTrayMenu(hwnd uintptr) {
 	}
 	defer procDestroyMenu.Call(menu)
 
-	sOpen, _ := syscall.UTF16PtrFromString("打开 UniMail 主窗口")
-	sSync, _ := syscall.UTF16PtrFromString("立即同步全部邮箱")
-	sQuit, _ := syscall.UTF16PtrFromString("退出 UniMail")
+	trayMu.Lock()
+	lang := trayLang
+	trayMu.Unlock()
+	s := getTrayStrings(lang)
+
+	sOpen, _ := syscall.UTF16PtrFromString(s.open)
+	sSync, _ := syscall.UTF16PtrFromString(s.sync)
+	sUpdate, _ := syscall.UTF16PtrFromString(s.update)
+	sQuit, _ := syscall.UTF16PtrFromString(s.quit)
 
 	procAppendMenuW.Call(menu, mfString, menuIDOpen, uintptr(unsafe.Pointer(sOpen)))
 	procAppendMenuW.Call(menu, mfString, menuIDSync, uintptr(unsafe.Pointer(sSync)))
+	procAppendMenuW.Call(menu, mfString, menuIDUpdate, uintptr(unsafe.Pointer(sUpdate)))
 	procAppendMenuW.Call(menu, mfSeparator, 0, 0)
 	procAppendMenuW.Call(menu, mfString, menuIDQuit, uintptr(unsafe.Pointer(sQuit)))
 
@@ -260,6 +365,10 @@ func showTrayMenu(hwnd uintptr) {
 	case menuIDSync:
 		if cb.onSync != nil {
 			go cb.onSync()
+		}
+	case menuIDUpdate:
+		if cb.onCheckUpdate != nil {
+			go cb.onCheckUpdate()
 		}
 	case menuIDQuit:
 		if cb.onQuit != nil {

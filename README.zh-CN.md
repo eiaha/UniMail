@@ -6,7 +6,7 @@
 
 **极速轻量的原生桌面邮箱（macOS & Windows）· 零云端中转 · 原生内置 14 个 AI MCP 工具**
 
-[English](README.md) | **简体中文**
+[English](README.md) | **简体中文** | [日本語](README.ja.md)
 
 [![GitHub Stars](https://img.shields.io/github/stars/eiaha/UniMail?style=flat&logo=github&color=0071e3)](https://github.com/eiaha/UniMail/stargazers)
 [![GitHub Release](https://img.shields.io/github/v/release/eiaha/UniMail?logo=github&color=10b981)](https://github.com/eiaha/UniMail/releases/latest)
@@ -17,7 +17,7 @@
 [![Windows](https://img.shields.io/badge/Windows-10%2F11%20Go%20%2B%20Wails-0078D6?logo=windows)](windows/)
 [![MCP](https://img.shields.io/badge/MCP-14%20Native%20Tools-7C3AED)](#原生-mcp--ai-agent-集成)
 
-[官网下载](https://unimail.51clb.com/) · [GitHub Releases](https://github.com/eiaha/UniMail/releases) · [核心优势](#为什么选择-unimail) · [MCP 配置](#原生-mcp--ai-agent-集成) · [本地构建](#从源码构建)
+[官网下载](https://unimail.51clb.com/?lang=zh) · [GitHub Releases](https://github.com/eiaha/UniMail/releases) · [核心优势](#为什么选择-unimail) · [MCP 配置](#原生-mcp--ai-agent-集成) · [本地构建](#从源码构建)
 
 </div>
 
@@ -33,7 +33,8 @@
 - **极速轻量，拒绝百兆套壳臃肿**：macOS 版纯 Swift 6.0 / SwiftUI 零第三方依赖（约 5.8 MB）；Windows 版基于纯 Go + Edge WebView2（安装包约 8.9 MB）。
 - **100% 本地隐私，零云端中转**：不设任何云端邮件中转服务器，无需注册账号；设备直连官方 IMAP / SMTP / OAuth 2.0，凭据本机 AES-256-GCM 加密，内置追踪像素拦截与隐私应用锁。
 - **深度兼容国内外主流邮箱**：内置 Gmail、Outlook / Microsoft 365、iCloud、QQ、网易 163/126（自动完成 RFC 2971 IMAP ID 握手）、腾讯企业邮、阿里企业邮、飞书邮箱、Fastmail、Zoho 与自定义 IMAP/SMTP，原生支持中文 GB18030 / GBK 解码与 IMAP IDLE 实时推送。
-- **高频办公细节一次补齐**：验证码 / 快递单号 / 发票金额一键提取胶囊、双击独立多窗阅读、底部「同主题 / 与此人往来」历史抽屉、跨账号附件中心、自动规则、6 套发信模板、回复/转发 100% 保留原始 HTML 表格与内嵌图片。
+- **中 / 英 / 日三语原生支持（默认跟随系统语言）**：首次启动自动适配 macOS / Windows 系统语言，支持在顶部偏好菜单随时免重启实时切换。
+- **高频办公细节与极速交互**：验证码 / 快递单号 / 发票金额一键提取胶囊、列表行悬停快操、单键 `J`/`K`/`E`/`S`/`U`/`R`/`C` 键盘流与快捷键速查面板、可自由拖拽三栏宽度、双击独立多窗阅读、底部「同主题 / 与此人往来」历史抽屉、跨账号附件中心、自动规则、6 套发信模板、回复/转发 100% 保留原始 HTML 表格与内嵌图片。
 - **双端后台常驻与自动更新**：关闭窗口自动最小化到 macOS 顶部菜单栏 / Windows 系统托盘继续后台收信，内置定时自动检测更新与 SHA-256 完整性校验。
 - **8 套全界面氛围主题**：极简瑞士、流光暗夜、暖纸手账、终端极客、松烟墨韵、樱花奶霜、琥珀日落、深海午夜，浅深双色实时切换。
 

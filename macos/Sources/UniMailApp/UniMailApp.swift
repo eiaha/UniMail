@@ -6,8 +6,10 @@ import UniMailCore
 struct UniMailApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @State private var viewModel = MailViewModel()
+    private var l10n: L10n { L10n.shared }
 
     var body: some Scene {
+        let _ = l10n.resolved
         WindowGroup("UniMail") {
             ContentView(viewModel: viewModel)
                 .frame(minWidth: 1020, minHeight: 660)
@@ -33,7 +35,7 @@ struct UniMailApp: App {
         .windowStyle(.hiddenTitleBar)
         .commands {
             CommandGroup(after: .appInfo) {
-                Button("检查更新…") {
+                Button(L("检查更新…")) {
                     Task {
                         await AppUpdateService.shared.checkForUpdates(manual: true)
                         if let msg = AppUpdateService.shared.statusMessage {
@@ -44,47 +46,47 @@ struct UniMailApp: App {
             }
 
             CommandGroup(replacing: .newItem) {
-                Button("新建邮件") {
+                Button(L("新建邮件")) {
                     viewModel.openCompose()
                 }
                 .keyboardShortcut("n", modifiers: .command)
 
-                Button("打开本地 .eml 邮件文件…") {
+                Button(L("打开本地 .eml 邮件文件…")) {
                     viewModel.openLocalEMLFile()
                 }
                 .keyboardShortcut("o", modifiers: .command)
 
-                Button("快捷命令面板…") {
+                Button(L("快捷命令面板…")) {
                     viewModel.showingCommandPalette.toggle()
                 }
                 .keyboardShortcut("k", modifiers: .command)
 
-                Button("搜索邮件") {
+                Button(L("搜索邮件")) {
                     viewModel.triggerSearchFocus()
                 }
                 .keyboardShortcut("f", modifiers: .command)
 
-                Button("在当前邮件正文中查找") {
+                Button(L("在当前邮件正文中查找")) {
                     viewModel.triggerInEmailFind()
                 }
                 .keyboardShortcut("f", modifiers: [.command, .option])
                 .disabled(viewModel.selectedMessageDetail == nil)
 
-                Button("添加邮箱账号…") {
+                Button(L("添加邮箱账号…")) {
                     viewModel.requestAddAccountFlow()
                 }
                 .keyboardShortcut("a", modifiers: [.command, .shift])
 
                 Divider()
 
-                Button("同步全部邮箱") {
+                Button(L("同步全部邮箱")) {
                     Task { await viewModel.syncAllAccounts() }
                 }
                 .keyboardShortcut("r", modifiers: .command)
             }
 
-            CommandMenu("邮件") {
-                Button("回复") {
+            CommandMenu(L("邮件")) {
+                Button(L("回复")) {
                     if let msg = viewModel.selectedMessageDetail {
                         viewModel.openReply(to: msg, replyAll: false)
                     }
@@ -92,7 +94,7 @@ struct UniMailApp: App {
                 .keyboardShortcut("r", modifiers: [.command, .shift])
                 .disabled(viewModel.selectedMessageDetail == nil)
 
-                Button("转发") {
+                Button(L("转发")) {
                     if let msg = viewModel.selectedMessageDetail {
                         viewModel.openForward(of: msg)
                     }
@@ -100,7 +102,7 @@ struct UniMailApp: App {
                 .keyboardShortcut("f", modifiers: [.command, .shift])
                 .disabled(viewModel.selectedMessageDetail == nil)
 
-                Button("在独立窗口打开当前邮件") {
+                Button(L("在独立窗口打开当前邮件")) {
                     if let msg = viewModel.selectedMessageDetail {
                         viewModel.openMessageInStandaloneWindow(msg)
                     }
@@ -110,7 +112,7 @@ struct UniMailApp: App {
 
                 Divider()
 
-                Button("切换已读 / 未读") {
+                Button(L("切换已读 / 未读")) {
                     if let msg = viewModel.selectedMessageDetail {
                         Task { await viewModel.toggleRead(msg) }
                     }
@@ -118,7 +120,7 @@ struct UniMailApp: App {
                 .keyboardShortcut("u", modifiers: [.command, .shift])
                 .disabled(viewModel.selectedMessageDetail == nil)
 
-                Button("切换星标") {
+                Button(L("切换星标")) {
                     if let msg = viewModel.selectedMessageDetail {
                         Task { await viewModel.toggleStarred(msg) }
                     }
@@ -128,7 +130,7 @@ struct UniMailApp: App {
 
                 Divider()
 
-                Button("归档当前邮件") {
+                Button(L("归档当前邮件")) {
                     if let msg = viewModel.selectedMessageDetail {
                         Task { await viewModel.archiveMessage(msg) }
                     }
@@ -136,7 +138,7 @@ struct UniMailApp: App {
                 .keyboardShortcut("e", modifiers: .command)
                 .disabled(viewModel.selectedMessageDetail == nil)
 
-                Button("删除当前邮件") {
+                Button(L("删除当前邮件")) {
                     if let msg = viewModel.selectedMessageDetail {
                         Task { await viewModel.deleteMessage(msg) }
                     }
@@ -144,7 +146,7 @@ struct UniMailApp: App {
                 .keyboardShortcut(.delete, modifiers: .command)
                 .disabled(viewModel.selectedMessageDetail == nil)
 
-                Button("撤销删除/归档") {
+                Button(L("撤销删除/归档")) {
                     Task { await viewModel.undoLastDelete() }
                 }
                 .keyboardShortcut("z", modifiers: .command)
@@ -152,84 +154,84 @@ struct UniMailApp: App {
 
                 Divider()
 
-                Button("下一封邮件") {
+                Button(L("下一封邮件")) {
                     Task { await viewModel.selectAdjacentMessage(offset: 1) }
                 }
                 .keyboardShortcut(.downArrow, modifiers: .command)
 
-                Button("上一封邮件") {
+                Button(L("上一封邮件")) {
                     Task { await viewModel.selectAdjacentMessage(offset: -1) }
                 }
                 .keyboardShortcut(.upArrow, modifiers: .command)
 
-                Button("聚焦快速回复") {
+                Button(L("聚焦快速回复")) {
                     viewModel.triggerQuickReplyFocus()
                 }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
                 .disabled(viewModel.selectedMessageDetail == nil)
             }
 
-            CommandMenu("前往") {
-                Button("统一收件箱") {
+            CommandMenu(L("前往")) {
+                Button(L("统一收件箱")) {
                     viewModel.navigate(to: .unifiedInbox)
                 }
                 .keyboardShortcut("1", modifiers: .command)
 
-                Button("全部未读") {
+                Button(L("全部未读")) {
                     viewModel.navigate(to: .unread)
                 }
                 .keyboardShortcut("2", modifiers: .command)
 
-                Button("星标邮件") {
+                Button(L("星标邮件")) {
                     viewModel.navigate(to: .starred)
                 }
                 .keyboardShortcut("3", modifiers: .command)
 
-                Button("已发送") {
+                Button(L("已发送")) {
                     viewModel.navigate(to: .unifiedSent)
                 }
                 .keyboardShortcut("4", modifiers: .command)
 
-                Button("草稿箱") {
+                Button(L("草稿箱")) {
                     viewModel.navigate(to: .unifiedDrafts)
                 }
                 .keyboardShortcut("5", modifiers: .command)
 
-                Button("待办提醒与颜色标签") {
+                Button(L("待办提醒与颜色标签")) {
                     viewModel.navigate(to: .todoReminders)
                 }
                 .keyboardShortcut("6", modifiers: .command)
             }
 
-            CommandMenu("视图") {
-                Button(viewModel.isZenFocusMode ? "退出沉浸专注阅读" : "进入沉浸专注阅读") {
+            CommandMenu(L("视图")) {
+                Button(viewModel.isZenFocusMode ? L("退出沉浸专注阅读") : L("进入沉浸专注阅读")) {
                     viewModel.isZenFocusMode.toggle()
                 }
                 .keyboardShortcut("\\", modifiers: .command)
 
-                Button("快捷键速查指南") {
+                Button(L("快捷键速查指南")) {
                     viewModel.showingShortcutGuide.toggle()
                 }
                 .keyboardShortcut("/", modifiers: [.command, .shift])
 
-                Button("立即隐私锁定") {
+                Button(L("立即隐私锁定")) {
                     viewModel.lockAppNow()
                 }
                 .keyboardShortcut("l", modifiers: [.command, .control])
 
                 Divider()
 
-                Button("放大正文字号") {
+                Button(L("放大正文字号")) {
                     viewModel.adjustReaderFontScale(delta: 0.1)
                 }
                 .keyboardShortcut("=", modifiers: .command)
 
-                Button("缩小正文字号") {
+                Button(L("缩小正文字号")) {
                     viewModel.adjustReaderFontScale(delta: -0.1)
                 }
                 .keyboardShortcut("-", modifiers: .command)
 
-                Button("重置默认字号") {
+                Button(L("重置默认字号")) {
                     viewModel.resetReaderFontScale()
                 }
                 .keyboardShortcut("0", modifiers: .command)
@@ -237,25 +239,25 @@ struct UniMailApp: App {
                 Divider()
 
                 ForEach(VisualVibe.allCases) { vibe in
-                    Button("氛围：\(vibe.rawValue)") {
+                    Button(L("氛围：\(vibe.localizedTitle)", en: "Theme: \(vibe.localizedTitle)", ja: "テーマ：\(vibe.localizedTitle)")) {
                         viewModel.visualVibe = vibe
                     }
                 }
             }
 
             CommandGroup(replacing: .help) {
-                Button("UniMail 使用帮助与指南") {
+                Button(L("UniMail 使用帮助与指南")) {
                     viewModel.openTool(.help)
                 }
                 .keyboardShortcut("?", modifiers: .command)
 
-                Button("主题与外观画廊") {
+                Button(L("主题与外观画廊")) {
                     viewModel.openTool(.themes)
                 }
 
                 Divider()
 
-                Button("键盘快捷键速查") {
+                Button(L("键盘快捷键速查")) {
                     viewModel.showingShortcutGuide.toggle()
                 }
                 .keyboardShortcut("/", modifiers: [.command, .shift])
@@ -270,25 +272,47 @@ struct UniMailApp: App {
 
         MenuBarExtra {
             let unreadCount = viewModel.totalUnread
-            Text(unreadCount > 0 ? "UniMail · \(unreadCount) 封未读邮件" : "UniMail · 后台运行中")
+            Text(
+                unreadCount > 0
+                    ? L("UniMail · \(unreadCount) 封未读邮件", en: "UniMail · \(unreadCount) Unread", ja: "UniMail · 未読 \(unreadCount) 件")
+                    : L("UniMail · 后台运行中", en: "UniMail · Running in Background", ja: "UniMail · バックグラウンド実行中")
+            )
                 .font(.headline)
 
             Divider()
 
-            Button("打开 UniMail 主窗口") {
+            Button(L("打开 UniMail 主窗口")) {
                 appDelegate.showMainWindow()
             }
 
-            Button("撰写新邮件") {
+            Button(L("撰写新邮件")) {
                 appDelegate.showMainWindow()
                 viewModel.openCompose()
             }
 
-            Button("立即同步全部邮箱") {
+            Button(L("立即同步全部邮箱")) {
                 Task { await viewModel.syncAllAccounts() }
             }
 
-            Button("检查更新…") {
+            Menu(L("语言 / Language / 言語", en: "Language / 语言 / 言語", ja: "言語 / Language / 语言")) {
+                ForEach(AppLanguage.allCases) { lang in
+                    Button {
+                        L10n.shared.preference = lang
+                        viewModel.showBanner(
+                            L("已切换语言：\(lang.displayName)", en: "Language: \(lang.displayName)", ja: "言語を変更しました：\(lang.displayName)"),
+                            isError: false
+                        )
+                    } label: {
+                        if L10n.shared.preference == lang {
+                            Label(lang.displayName, systemImage: "checkmark")
+                        } else {
+                            Text(lang.displayName)
+                        }
+                    }
+                }
+            }
+
+            Button(L("检查更新…")) {
                 appDelegate.showMainWindow()
                 Task {
                     await AppUpdateService.shared.checkForUpdates(manual: true)
@@ -300,7 +324,7 @@ struct UniMailApp: App {
 
             Divider()
 
-            Button("退出 UniMail") {
+            Button(L("退出 UniMail")) {
                 appDelegate.forceQuit = true
                 NSApplication.shared.terminate(nil)
             }

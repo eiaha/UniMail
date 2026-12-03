@@ -10,6 +10,7 @@ import {
 } from '../types/mail';
 import { ACCOUNT_COLOR_HEX } from '../themes/themes';
 import { api } from '../services/bridge';
+import { useI18n } from '../i18n';
 
 interface MessageDetailProps {
   detail: MessageDetailResult | null;
@@ -50,6 +51,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
   onUpdateMeta,
   onJumpToMessage,
 }) => {
+  const { t, tr, locale } = useI18n();
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [quickReply, setQuickReply] = useState('');
   const [sendingQuick, setSendingQuick] = useState(false);
@@ -121,9 +123,9 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
   if (!detail) {
     return (
       <section className="detail-pane" style={{ alignItems: 'center', justifyContent: 'center', color: 'var(--ink-3)' }}>
-        <div style={{ textAlign: 'center', maxWidth: 320 }}>
-          <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--ink-2)', marginBottom: 6 }}>选择一封邮件开始阅读</div>
-          <div style={{ fontSize: 12.2 }}>双击邮件可在独立窗口对照阅读 · 按 Ctrl+K 呼出命令面板</div>
+        <div style={{ textAlign: 'center', maxWidth: 360 }}>
+          <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--ink-2)', marginBottom: 6 }}>{t('选择一封邮件开始阅读')}</div>
+          <div style={{ fontSize: 12.2 }}>{t('双击邮件可在独立窗口对照阅读 · 按 Ctrl+K 呼出命令面板')}</div>
         </div>
       </section>
     );
@@ -133,7 +135,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
   const accColor = account ? ACCOUNT_COLOR_HEX[account.color] ?? '#0071e3' : '#0071e3';
   const senderDisplay = msg.from.name || msg.from.address;
   const regularAttachments = (msg.attachments ?? []).filter((a) => !a.isInline);
-  const formattedDate = new Date(msg.date).toLocaleString('zh-CN', {
+  const formattedDate = new Date(msg.date).toLocaleString(locale, {
     year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
   });
 
@@ -160,7 +162,6 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
     setShowMetaEditor(false);
   };
 
-  // Detect if email HTML declares its own explicit light background; otherwise render seamlessly on dark/light paper!
   const hasExplicitBg = /bgcolor\s*=|background(?:-color)?\s*:\s*(?:#fff|white|rgb\(255)/i.test(detail.preparedHtml);
   const textColor = isDark && !hasExplicitBg ? '#f3f4f8' : '#1d1d1f';
   const bodyBg = hasExplicitBg ? '#ffffff' : 'transparent';
@@ -186,47 +187,48 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
 
   const drawerItems =
     drawerTab === 'subject' ? correspondence?.sameSubject ?? [] : correspondence?.sameSender ?? [];
+  const sep = tr('、', ', ', '、');
 
   return (
     <section className="detail-pane">
-      {/* Top Reader Toolbar matching macOS exactly */}
+      {/* Top Reader Toolbar */}
       <div className="reader-toolbar">
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          <button type="button" className="pill-action" onClick={() => onReply(msg, false)} title="回复 (Ctrl+Shift+R)">
-            <Reply size={13} /> <span>回复</span>
+          <button type="button" className="pill-action" onClick={() => onReply(msg, false)} title={t('回复 (r / Ctrl+Shift+R)')}>
+            <Reply size={13} /> <span>{t('回复')}</span>
           </button>
-          <button type="button" className="pill-action" onClick={() => onReply(msg, true)} title="全部回复">
-            <ReplyAll size={13} /> <span>全部回复</span>
+          <button type="button" className="pill-action" onClick={() => onReply(msg, true)} title={t('全部回复 (a)')}>
+            <ReplyAll size={13} /> <span>{t('全部回复')}</span>
           </button>
-          <button type="button" className="pill-action" onClick={() => onForward(msg)} title="转发 (Ctrl+Shift+F)">
-            <Forward size={13} /> <span>转发</span>
+          <button type="button" className="pill-action" onClick={() => onForward(msg)} title={t('转发 (f / Ctrl+Shift+F)')}>
+            <Forward size={13} /> <span>{t('转发')}</span>
           </button>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
-          <button type="button" className="btn-icon" onClick={() => onArchive(msg)} title="归档 (Ctrl+E)">
+          <button type="button" className="btn-icon" onClick={() => onArchive(msg)} title={t('归档 (e / Ctrl+E)')}>
             <Archive size={15} />
           </button>
-          <button type="button" className="btn-icon" onClick={() => onToggleStar(msg)} title="星标 (Ctrl+Shift+L)">
+          <button type="button" className="btn-icon" onClick={() => onToggleStar(msg)} title={t('星标 (s)')}>
             <Star size={15} fill={msg.isStarred ? '#f59e0b' : 'none'} color={msg.isStarred ? '#f59e0b' : 'currentColor'} />
           </button>
-          <button type="button" className="btn-icon" onClick={() => onToggleRead(msg)} title="切换已读 / 未读">
+          <button type="button" className="btn-icon" onClick={() => onToggleRead(msg)} title={t('切换已读 / 未读 (u)')}>
             <MailOpen size={15} />
           </button>
-          <button type="button" className="btn-icon btn-danger" onClick={() => onDelete(msg)} title="删除 (Del)">
+          <button type="button" className="btn-icon btn-danger" onClick={() => onDelete(msg)} title={t('删除 (Del)')}>
             <Trash2 size={15} />
           </button>
-          <button type="button" className="btn-icon" onClick={() => setShowMetaEditor((v) => !v)} title="标签 / 备注 / 提醒">
+          <button type="button" className="btn-icon" onClick={() => setShowMetaEditor((v) => !v)} title={t('标签 / 备注 / 提醒')}>
             <MoreHorizontal size={15} />
           </button>
-          <button type="button" className="btn-icon" onClick={() => setShowFindBar((v) => !v)} title="正文查找 (Ctrl+Alt+F)">
+          <button type="button" className="btn-icon" onClick={() => setShowFindBar((v) => !v)} title={t('正文查找 (Ctrl+Alt+F)')}>
             <Search size={14} />
           </button>
           <div style={{ width: 1, height: 16, background: 'var(--hairline)', margin: '0 4px' }} />
-          <button type="button" className="btn-icon" onClick={() => onOpenStandalone(msg)} title="在独立窗口打开 (Ctrl+Shift+O)">
+          <button type="button" className="btn-icon" onClick={() => onOpenStandalone(msg)} title={t('在独立窗口打开 (Ctrl+Shift+O)')}>
             <ExternalLink size={15} />
           </button>
-          <button type="button" className="btn-icon" onClick={onToggleFocus} title="专注阅读">
+          <button type="button" className="btn-icon" onClick={onToggleFocus} title={t('专注阅读')}>
             {focusMode ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
           </button>
         </div>
@@ -240,7 +242,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
             autoFocus
             className="input-field"
             style={{ maxWidth: 280 }}
-            placeholder="在当前邮件正文中高亮查找..."
+            placeholder={t('在当前邮件正文中高亮查找...')}
             value={findText}
             onChange={(e) => setFindText(e.target.value)}
           />
@@ -255,17 +257,17 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
         <div style={{ padding: '9px 22px', borderBottom: '1px solid var(--hairline)', background: 'var(--bg-surface)', display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <Tag size={13} />
-            <input className="input-field" style={{ width: 120 }} placeholder="标签（如 今日必看）" value={metaLabel} onChange={(e) => setMetaLabel(e.target.value)} />
+            <input className="input-field" style={{ width: 130 }} placeholder={t('标签（如 今日必看）')} value={metaLabel} onChange={(e) => setMetaLabel(e.target.value)} />
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 1, minWidth: 160 }}>
             <StickyNote size={13} />
-            <input className="input-field" placeholder="私人备注..." value={metaNote} onChange={(e) => setMetaNote(e.target.value)} />
+            <input className="input-field" placeholder={t('私人备注...')} value={metaNote} onChange={(e) => setMetaNote(e.target.value)} />
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <Clock size={13} />
             <input type="datetime-local" className="input-field" style={{ width: 175 }} value={metaSnooze} onChange={(e) => setMetaSnooze(e.target.value)} />
           </div>
-          <button type="button" className="btn btn-primary" onClick={saveMeta}>保存</button>
+          <button type="button" className="btn btn-primary" onClick={saveMeta}>{t('保存')}</button>
         </div>
       )}
 
@@ -274,7 +276,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6, fontSize: 12, color: 'var(--ink-3)' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
             <span style={{ width: 6.5, height: 6.5, borderRadius: '50%', background: accColor }} />
-            <span style={{ fontWeight: 500, color: 'var(--ink-2)' }}>{account?.displayName ?? '邮箱账号'}</span>
+            <span style={{ fontWeight: 500, color: 'var(--ink-2)' }}>{account?.displayName ?? t('邮箱账号')}</span>
             <span>·</span>
             <span>{account?.emailAddress}</span>
           </div>
@@ -298,23 +300,32 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
               return (
                 <button key={hl.id} type="button" className={`smart-pill ${cls}`} onClick={() => handleCopy(hl)}>
                   {copiedId === hl.id ? <Check size={12} /> : <Copy size={12} />}
-                  <span>{copiedId === hl.id ? `已复制 ${hl.copyValue}` : hl.label}</span>
+                  <span>
+                    {copiedId === hl.id
+                      ? tr(`已复制 ${hl.copyValue}`, `Copied ${hl.copyValue}`, `${hl.copyValue} をコピー済`)
+                      : hl.label}
+                  </span>
                 </button>
               );
             })}
             {detail.blockedTrackerCount > 0 && (
               <span className="smart-pill amount">
-                <ShieldCheck size={12} /> 已拦截 {detail.blockedTrackerCount} 个追踪像素
+                <ShieldCheck size={12} />{' '}
+                {tr(
+                  `已拦截 ${detail.blockedTrackerCount} 个追踪像素`,
+                  `Blocked ${detail.blockedTrackerCount} tracker${detail.blockedTrackerCount === 1 ? '' : 's'}`,
+                  `${detail.blockedTrackerCount} 件のトラッカーを遮断`,
+                )}
               </span>
             )}
             {msg.label && (
               <span className="acct-pill" style={{ background: 'rgba(139,92,246,0.14)', color: '#8b5cf6', padding: '3px 9px', fontSize: 11.5 }}>
-                标签：{msg.label}
+                {tr(`标签：${msg.label}`, `Label: ${msg.label}`, `ラベル：${msg.label}`)}
               </span>
             )}
             {msg.note && (
               <span className="acct-pill" style={{ background: 'rgba(245,158,11,0.14)', color: '#d97706', padding: '3px 9px', fontSize: 11.5 }}>
-                备注：{msg.note}
+                {tr(`备注：${msg.note}`, `Note: ${msg.note}`, `メモ：${msg.note}`)}
               </span>
             )}
           </div>
@@ -332,14 +343,15 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                 <span style={{ fontWeight: 400, fontSize: 12, color: 'var(--ink-3)' }}>&lt;{msg.from.address}&gt;</span>
               </div>
               <div style={{ fontSize: 12, color: 'var(--ink-2)', marginTop: 1 }}>
-                收件人：{msg.to.map((t) => t.name || t.address).join('、') || '我'}
-                {msg.cc.length > 0 && ` · 抄送：${msg.cc.map((c) => c.name || c.address).join('、')}`}
+                {tr('收件人：', 'To: ', '宛先：')}
+                {msg.to.map((r) => r.name || r.address).join(sep) || t('我')}
+                {msg.cc.length > 0 && ` · ${tr('抄送：', 'Cc: ', 'Cc：')}${msg.cc.map((c) => c.name || c.address).join(sep)}`}
               </div>
             </div>
           </div>
         </div>
 
-        {/* Attachments Cards matching macOS */}
+        {/* Attachments Cards */}
         {regularAttachments.length > 0 && (
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 16 }}>
             {regularAttachments.map((att) => (
@@ -357,12 +369,12 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
           </div>
         )}
 
-        {/* Full-Height Seamless Email Body (NO tiny 320px box, NO nested scrollbar!) */}
+        {/* Full-Height Seamless Email Body */}
         <div className="reader-body-stage">
           {iframeDoc ? (
             <iframe
               ref={iframeRef}
-              title="邮件正文"
+              title={t('邮件正文')}
               className="reader-iframe"
               style={{
                 height: `${iframeHeight}px`,
@@ -385,7 +397,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
         </div>
       </div>
 
-      {/* Collapsible Correspondence History Drawer (同主题 / 与此人往来) */}
+      {/* Collapsible Correspondence History Drawer */}
       <div className="correspondence-drawer">
         <div style={{ padding: '5px 22px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11.5 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -394,14 +406,14 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
               className={`filter-chip ${drawerOpen && drawerTab === 'subject' ? 'active' : ''}`}
               onClick={() => loadDrawer('subject')}
             >
-              同主题 ({detail.sameSubjectCount})
+              {tr(`同主题 (${detail.sameSubjectCount})`, `Same Thread (${detail.sameSubjectCount})`, `同じ件名 (${detail.sameSubjectCount})`)}
             </button>
             <button
               type="button"
               className={`filter-chip ${drawerOpen && drawerTab === 'sender' ? 'active' : ''}`}
               onClick={() => loadDrawer('sender')}
             >
-              与此人往来 ({detail.sameSenderCount})
+              {tr(`与此人往来 (${detail.sameSenderCount})`, `With Sender (${detail.sameSenderCount})`, `この相手との履歴 (${detail.sameSenderCount})`)}
             </button>
           </div>
           <button
@@ -417,7 +429,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
         {drawerOpen && (
           <div style={{ maxHeight: 155, overflowY: 'auto', padding: '0 22px 10px', display: 'flex', flexDirection: 'column', gap: 4 }}>
             {drawerItems.length === 0 ? (
-              <div style={{ fontSize: 12, color: 'var(--ink-3)', padding: '6px 0' }}>暂无更多往来邮件</div>
+              <div style={{ fontSize: 12, color: 'var(--ink-3)', padding: '6px 0' }}>{t('暂无更多往来邮件')}</div>
             ) : (
               drawerItems.map((item) => (
                 <button
@@ -441,7 +453,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                     {item.from.name || item.from.address} · {item.subject}
                   </span>
                   <span style={{ color: 'var(--ink-3)', flexShrink: 0, fontSize: 11 }}>
-                    {new Date(item.date).toLocaleDateString('zh-CN')}
+                    {new Date(item.date).toLocaleDateString(locale)}
                   </span>
                 </button>
               ))
@@ -450,14 +462,18 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
         )}
       </div>
 
-      {/* Quick Reply Bar matching macOS */}
+      {/* Quick Reply Bar */}
       <div className="quick-reply-footer">
         <div className="quick-reply-row">
           <input
             id="unimail-quick-reply"
             type="text"
             className="quick-reply-input"
-            placeholder={`快速回复 ${senderDisplay}... (Ctrl+Enter 发送)`}
+            placeholder={tr(
+              `快速回复 ${senderDisplay}... (Ctrl+Enter 发送)`,
+              `Quick reply to ${senderDisplay}… (Ctrl+Enter to send)`,
+              `${senderDisplay} にクイック返信… (Ctrl+Enter で送信)`,
+            )}
             value={quickReply}
             onChange={(e) => setQuickReply(e.target.value)}
             onKeyDown={(e) => {
@@ -470,7 +486,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
           <button
             type="button"
             className="btn-icon"
-            title="展开到完整写信窗口"
+            title={t('展开到完整写信窗口')}
             onClick={() => onReply(msg, false)}
           >
             <Maximize2 size={14} />
@@ -483,12 +499,15 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
             onClick={() => void submitQuickReply()}
           >
             <Send size={13} />
-            <span>{sendingQuick ? '发送中' : '发送'}</span>
+            <span>{sendingQuick ? t('发送中') : t('发送')}</span>
           </button>
         </div>
         <div className="quick-reply-meta">
-          <span>发件身份：{account?.displayName ?? '默认账号'} ({account?.emailAddress})</span>
-          <span>Ctrl+Enter 发送 · Ctrl+E 归档 · 双击独立窗口</span>
+          <span>
+            {tr('发件身份：', 'From: ', '差出人：')}
+            {account?.displayName ?? t('默认账号')} ({account?.emailAddress})
+          </span>
+          <span>{t('Ctrl+Enter 发送 · e 归档 · 双击独立窗口')}</span>
         </div>
       </div>
     </section>

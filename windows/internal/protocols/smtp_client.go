@@ -160,7 +160,7 @@ func BuildOutgoingMIME(acc models.MailAccount, req models.SendEmailRequest) []by
 		buf.WriteString("References: " + strings.TrimSpace(req.References) + "\r\n")
 	}
 	buf.WriteString("MIME-Version: 1.0\r\n")
-	buf.WriteString("X-Mailer: UniMail/3.5.0 (Windows)\r\n")
+	buf.WriteString("X-Mailer: UniMail/" + models.AppVersion + " (Windows)\r\n")
 
 	var inlineAtts, regularAtts []models.OutgoingAttachment
 	for _, a := range req.Attachments {

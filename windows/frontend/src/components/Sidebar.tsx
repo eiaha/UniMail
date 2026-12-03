@@ -4,10 +4,12 @@ import {
   Paperclip, Filter, Users, FileCode2, Palette, HardDrive, Cpu, HelpCircle,
   Plus, ChevronDown, ChevronRight, Folder, Settings2,
 } from 'lucide-react';
-import { MailAccount, MailFolder, SidebarNavTarget } from '../types/mail';
+import { FolderRole, MailAccount, MailFolder, SidebarNavTarget } from '../types/mail';
 import { ACCOUNT_COLOR_HEX } from '../themes/themes';
+import { useI18n } from '../i18n';
 
 interface SidebarProps {
+  width?: number;
   accounts: MailAccount[];
   folders: MailFolder[];
   nav: SidebarNavTarget;
@@ -33,19 +35,20 @@ interface SidebarProps {
 function shortProviderBadge(providerId: string, name: string): string {
   switch (providerId) {
     case 'qq': return 'QQ';
-    case 'netease-163': return '16';
+    case 'netease-163': return '163';
     case 'netease-126': return '126';
-    case 'aliyun-enterprise': return '阿里';
-    case 'tencent-exmail': return '企邮';
+    case 'aliyun-enterprise': return 'Ali';
+    case 'tencent-exmail': return 'Ex';
     case 'icloud': return 'iC';
     case 'gmail': return 'G';
     case 'outlook': return 'OL';
-    case 'feishu': return '飞书';
+    case 'feishu': return 'FS';
     default: return name.slice(0, 2);
   }
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
+  width,
   accounts,
   folders,
   nav,
@@ -64,15 +67,29 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onExitDemo,
   onLoadDemo,
 }) => {
+  const { t, tr } = useI18n();
   const [expandedAccounts, setExpandedAccounts] = useState<Record<string, boolean>>({});
   const [dropTargetKey, setDropTargetKey] = useState<string | null>(null);
   const hasDemo = accounts.some((a) => a.isDemo);
 
-  const isNavActive = (t: SidebarNavTarget): boolean => {
-    if (nav.kind !== t.kind) return false;
-    if (nav.kind === 'mailbox' && t.kind === 'mailbox') return nav.view === t.view;
-    if (nav.kind === 'folder' && t.kind === 'folder') return nav.folderId === t.folderId;
-    if (nav.kind === 'tool' && t.kind === 'tool') return nav.tool === t.tool;
+  const folderDisplayName = (f: MailFolder): string => {
+    const roleLabel: Partial<Record<FolderRole, string>> = {
+      inbox: t('收件箱'),
+      sent: t('已发送'),
+      drafts: t('草稿箱'),
+      trash: t('废纸篓'),
+      junk: t('垃圾邮件'),
+      archive: t('归档'),
+      allMail: t('全部邮件'),
+    };
+    return roleLabel[f.role] ?? f.displayName;
+  };
+
+  const isNavActive = (tTarget: SidebarNavTarget): boolean => {
+    if (nav.kind !== tTarget.kind) return false;
+    if (nav.kind === 'mailbox' && tTarget.kind === 'mailbox') return nav.view === tTarget.view;
+    if (nav.kind === 'folder' && tTarget.kind === 'folder') return nav.folderId === tTarget.folderId;
+    if (nav.kind === 'tool' && tTarget.kind === 'tool') return nav.tool === tTarget.tool;
     return false;
   };
 
@@ -99,14 +116,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
     count?: number;
     dropAction?: { kind: 'star' | 'archive' | 'trash' };
   }> = [
-    { view: 'unifiedInbox', label: '统一收件箱', icon: <Inbox size={15} color="#0071e3" />, count: unreadInboxCount },
-    { view: 'unread', label: '未读邮件', icon: <Mail size={15} color="#3b82f6" />, count: unreadInboxCount },
-    { view: 'starred', label: '星标邮件', icon: <Star size={15} color="#f59e0b" />, count: starredCount, dropAction: { kind: 'star' } },
-    { view: 'todos', label: '待办提醒', icon: <Bell size={15} color="#f97316" />, count: todoCount },
-    { view: 'sent', label: '已发送', icon: <Send size={14} color="var(--ink-2)" /> },
-    { view: 'drafts', label: '草稿箱', icon: <FileText size={14} color="var(--ink-2)" /> },
-    { view: 'archive', label: '归档', icon: <Archive size={14} color="var(--ink-2)" />, dropAction: { kind: 'archive' } },
-    { view: 'trash', label: '废纸篓', icon: <Trash2 size={14} color="var(--ink-2)" />, dropAction: { kind: 'trash' } },
+    { view: 'unifiedInbox', label: t('统一收件箱'), icon: <Inbox size={15} color="#0071e3" />, count: unreadInboxCount },
+    { view: 'unread', label: t('未读邮件'), icon: <Mail size={15} color="#3b82f6" />, count: unreadInboxCount },
+    { view: 'starred', label: t('星标邮件'), icon: <Star size={15} color="#f59e0b" />, count: starredCount, dropAction: { kind: 'star' } },
+    { view: 'todos', label: t('待办提醒'), icon: <Bell size={15} color="#f97316" />, count: todoCount },
+    { view: 'sent', label: t('已发送'), icon: <Send size={14} color="var(--ink-2)" /> },
+    { view: 'drafts', label: t('草稿箱'), icon: <FileText size={14} color="var(--ink-2)" /> },
+    { view: 'archive', label: t('归档'), icon: <Archive size={14} color="var(--ink-2)" />, dropAction: { kind: 'archive' } },
+    { view: 'trash', label: t('废纸篓'), icon: <Trash2 size={14} color="var(--ink-2)" />, dropAction: { kind: 'trash' } },
   ];
 
   const tools: Array<{
@@ -115,20 +132,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
     icon: React.ReactNode;
     count?: number;
   }> = [
-    { tool: 'attachments', label: '附件中心', icon: <Paperclip size={14} color="#14b8a6" />, count: attachmentCount },
-    { tool: 'rules', label: '自动规则', icon: <Filter size={14} color="#6366f1" /> },
-    { tool: 'contacts', label: '通讯录', icon: <Users size={14} color="#22c55e" /> },
-    { tool: 'templates', label: '发送模板', icon: <FileCode2 size={14} color="#f59e0b" />, count: templateCount },
-    { tool: 'themes', label: '主题外观', icon: <Palette size={14} color="#ec4899" /> },
-    { tool: 'storage', label: '存储与备份', icon: <HardDrive size={14} color="#0ea5e9" /> },
-    { tool: 'mcp', label: 'MCP · AI Agent', icon: <Cpu size={14} color="#a855f7" /> },
-    { tool: 'help', label: '帮助与快捷键', icon: <HelpCircle size={14} color="var(--ink-2)" /> },
+    { tool: 'attachments', label: t('附件中心'), icon: <Paperclip size={14} color="#14b8a6" />, count: attachmentCount },
+    { tool: 'rules', label: t('自动规则'), icon: <Filter size={14} color="#6366f1" /> },
+    { tool: 'contacts', label: t('通讯录'), icon: <Users size={14} color="#22c55e" /> },
+    { tool: 'templates', label: t('发送模板'), icon: <FileCode2 size={14} color="#f59e0b" />, count: templateCount },
+    { tool: 'themes', label: t('主题外观'), icon: <Palette size={14} color="#ec4899" /> },
+    { tool: 'storage', label: t('存储与备份'), icon: <HardDrive size={14} color="#0ea5e9" /> },
+    { tool: 'mcp', label: t('MCP · AI Agent'), icon: <Cpu size={14} color="#a855f7" /> },
+    { tool: 'help', label: t('帮助与快捷键'), icon: <HelpCircle size={14} color="var(--ink-2)" /> },
   ];
 
+  const syncFooterText = syncing
+    ? t('正在同步…')
+    : autoSyncMinutes > 0
+      ? tr(`刚刚同步 · 每${autoSyncMinutes}分钟自动`, `Synced · Auto ${autoSyncMinutes}m`, `同期済 · ${autoSyncMinutes}分毎`)
+      : t('手动同步');
+
   return (
-    <aside className="sidebar">
+    <aside className="sidebar" style={width ? { width } : undefined}>
       <div className="sidebar-scroll">
-        <div className="sidebar-section-label">统一收件</div>
+        <div className="sidebar-section-label">{t('统一收件')}</div>
         {mailboxes.map((mb) => {
           const target: SidebarNavTarget = { kind: 'mailbox', view: mb.view };
           const dropKey = `mb-${mb.view}`;
@@ -152,8 +175,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
         })}
 
         <div className="sidebar-section-label" style={{ marginTop: 6 }}>
-          <span>邮箱账号 ({accounts.length})</span>
-          <button type="button" className="btn-icon" style={{ width: 20, height: 20 }} onClick={onAddAccount} title="添加邮箱账号">
+          <span>{tr(`邮箱账号 (${accounts.length})`, `ACCOUNTS (${accounts.length})`, `アカウント (${accounts.length})`)}</span>
+          <button type="button" className="btn-icon" style={{ width: 20, height: 20 }} onClick={onAddAccount} title={t('添加邮箱账号')}>
             <Plus size={13} />
           </button>
         </div>
@@ -194,7 +217,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <div style={{ minWidth: 0, flex: 1 }}>
                     <div style={{ fontSize: 12.2, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                       {acc.displayName}
-                      {acc.isDemo && <span style={{ fontSize: 9.5, color: '#f59e0b', marginLeft: 4 }}>演示</span>}
+                      {acc.isDemo && <span style={{ fontSize: 9.5, color: '#f59e0b', marginLeft: 4 }}>{t('演示')}</span>}
                     </div>
                     <div style={{ fontSize: 10.5, color: 'var(--ink-3)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                       {acc.emailAddress}
@@ -206,7 +229,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     type="button"
                     className="btn-icon"
                     style={{ width: 20, height: 20, opacity: 0.65 }}
-                    title="管理账号（签名/颜色/删除）"
+                    title={t('管理账号（签名/颜色/删除）')}
                     onClick={(e) => {
                       e.stopPropagation();
                       onEditAccount(acc);
@@ -221,7 +244,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
               {expanded && (
                 <div style={{ paddingLeft: 20 }}>
                   {accFolders.map((f) => {
-                    const fTarget: SidebarNavTarget = { kind: 'folder', accountId: acc.id, folderId: f.id, title: `${acc.displayName} · ${f.displayName}` };
+                    const lbl = folderDisplayName(f);
+                    const fTarget: SidebarNavTarget = { kind: 'folder', accountId: acc.id, folderId: f.id, title: `${acc.displayName} · ${lbl}` };
                     const dropKey = `fld-${f.id}`;
                     return (
                       <button
@@ -236,7 +260,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       >
                         <span className="sidebar-item-left">
                           <Folder size={12} color="var(--ink-3)" />
-                          <span>{f.displayName}</span>
+                          <span>{lbl}</span>
                         </span>
                         {f.unreadCount > 0 && <span className="badge-count">{f.unreadCount}</span>}
                       </button>
@@ -248,7 +272,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           );
         })}
 
-        <div className="sidebar-section-label" style={{ marginTop: 6 }}>效率工具</div>
+        <div className="sidebar-section-label" style={{ marginTop: 6 }}>{t('效率工具')}</div>
         {tools.map((tl) => {
           const target: SidebarNavTarget = { kind: 'tool', tool: tl.tool };
           return (
@@ -271,27 +295,27 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div className="sidebar-footer">
         <button
           type="button"
-          style={{ border: 'none', background: 'transparent', fontSize: 11, color: 'var(--ink-2)', display: 'flex', alignItems: 'center', gap: 4 }}
+          style={{ border: 'none', background: 'transparent', fontSize: 11, color: 'var(--ink-2)', display: 'flex', alignItems: 'center', gap: 4, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
           onClick={onSyncAll}
           disabled={syncing}
         >
-          <span>{syncing ? '正在同步…' : autoSyncMinutes > 0 ? `刚刚同步 · 每${autoSyncMinutes}分钟自动` : '手动同步'}</span>
+          <span>{syncFooterText}</span>
         </button>
         {hasDemo ? (
           <button
             type="button"
-            style={{ border: 'none', background: 'transparent', fontSize: 11, color: '#d97706', fontWeight: 600 }}
+            style={{ border: 'none', background: 'transparent', fontSize: 11, color: '#d97706', fontWeight: 600, flexShrink: 0 }}
             onClick={onExitDemo}
           >
-            退出演示
+            {t('退出演示')}
           </button>
         ) : (
           <button
             type="button"
-            style={{ border: 'none', background: 'transparent', fontSize: 11, color: 'var(--ink-3)' }}
+            style={{ border: 'none', background: 'transparent', fontSize: 11, color: 'var(--ink-3)', flexShrink: 0 }}
             onClick={onLoadDemo}
           >
-            加载演示
+            {t('加载演示')}
           </button>
         )}
       </div>

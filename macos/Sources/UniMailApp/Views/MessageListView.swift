@@ -38,6 +38,7 @@ struct MessageListView: View {
     }
 
     var body: some View {
+        let _ = L10n.shared.resolved
         VStack(spacing: 0) {
             // Compact, Crisp List Header (Search + Bulk Actions in 1 clean row!)
             VStack(alignment: .leading, spacing: 8) {
@@ -47,11 +48,11 @@ struct MessageListView: View {
                         Image(systemName: "magnifyingglass")
                             .font(.system(size: 11.5))
                             .foregroundStyle(.tertiary)
-                        TextField("搜索邮件… (⌘F)", text: $viewModel.searchQuery)
+                        TextField(L("搜索邮件… (⌘F)", en: "Search mail… (⌘F)", ja: "メールを検索… (⌘F)"), text: $viewModel.searchQuery)
                             .textFieldStyle(.plain)
                             .font(.system(size: 12.5))
                             .focused($isSearchFocused)
-                            .help("支持多关键词搜索，以及 from:发件人、subject:主题、has:attachment、is:unread")
+                            .help(L("支持多关键词搜索，以及 from:发件人、subject:主题、has:attachment、is:unread", en: "Supports keywords and operators: from:, subject:, has:attachment, is:unread", ja: "キーワードや from: / subject: / has:attachment / is:unread に対応"))
                         if !viewModel.searchQuery.isEmpty {
                             Button {
                                 saveSearchNameInput = viewModel.searchQuery
@@ -62,7 +63,7 @@ struct MessageListView: View {
                                     .foregroundStyle(Color.accentColor)
                             }
                             .buttonStyle(.plain)
-                            .help("将当前搜索条件保存为侧边栏「智能筛选」")
+                            .help(L("将当前搜索条件保存为侧边栏「智能筛选」", en: "Save search as a sidebar Smart Filter", ja: "この検索条件をスマートフィルタとして保存"))
 
                             Button {
                                 viewModel.searchQuery = ""
@@ -97,7 +98,7 @@ struct MessageListView: View {
                             )
                     }
                     .buttonStyle(SpringPressButtonStyle(scale: 0.92))
-                    .help(viewModel.isSelectionMode ? "退出批量多选模式" : "批量多选管理邮件")
+                    .help(viewModel.isSelectionMode ? L("退出批量多选模式", en: "Exit multi-select", ja: "複数選択を終了") : L("批量多选管理邮件", en: "Multi-select messages", ja: "複数選択モード"))
 
                     Button {
                         showingDisplayOptions.toggle()
@@ -112,7 +113,7 @@ struct MessageListView: View {
                             )
                     }
                     .buttonStyle(SpringPressButtonStyle(scale: 0.92))
-                    .help("列表展示与排序选项")
+                    .help(L("列表展示与排序选项", en: "List display & sort options", ja: "一覧の表示・並び替え設定"))
                     .popover(isPresented: $showingDisplayOptions, arrowEdge: .bottom) {
                         MessageListDisplayOptionsPopover(viewModel: viewModel)
                     }
@@ -121,7 +122,7 @@ struct MessageListView: View {
                 // Whisper-quiet Search Operator Helper Chips (only when search field is actively focused & empty)
                 if isSearchFocused && viewModel.searchQuery.isEmpty {
                     HStack(spacing: 6) {
-                        ForEach([("未读", "is:unread "), ("含附件", "has:attachment "), ("星标", "is:starred ")], id: \.0) { label, token in
+                        ForEach([(L("未读", en: "Unread", ja: "未読"), "is:unread "), (L("含附件", en: "Attachment", ja: "添付あり"), "has:attachment "), (L("星标", en: "Starred", ja: "スター"), "is:starred ")], id: \.1) { label, token in
                             Button {
                                 viewModel.searchQuery = token
                             } label: {
@@ -154,7 +155,7 @@ struct MessageListView: View {
                             Task { await viewModel.reloadMessages() }
                         } label: {
                             VStack(spacing: 4) {
-                                Text(filter.rawValue)
+                                Text(filter.localizedTitle)
                                     .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
                                     .foregroundStyle(isSelected ? .primary : .secondary)
 
@@ -185,9 +186,9 @@ struct MessageListView: View {
                                 }
                             } label: {
                                 if viewModel.sortOrder == order {
-                                    Label(order.rawValue, systemImage: "checkmark")
+                                    Label(order.localizedTitle, systemImage: "checkmark")
                                 } else {
-                                    Label(order.rawValue, systemImage: order.sfSymbol)
+                                    Label(order.localizedTitle, systemImage: order.sfSymbol)
                                 }
                             }
                         }
@@ -196,7 +197,7 @@ struct MessageListView: View {
                             Image(systemName: "arrow.up.arrow.down")
                                 .font(.system(size: 9.5, weight: .semibold))
                             if viewModel.sortOrder != .newest {
-                                Text(viewModel.sortOrder.rawValue)
+                                Text(viewModel.sortOrder.localizedTitle)
                                     .font(.system(size: 10, weight: .medium))
                             }
                         }
@@ -211,11 +212,41 @@ struct MessageListView: View {
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)
                     .fixedSize()
-                    .help("排序方式：\(viewModel.sortOrder.rawValue)")
+                    .help(L("排序方式：\(viewModel.sortOrder.localizedTitle)", en: "Sort: \(viewModel.sortOrder.localizedTitle)", ja: "並び順：\(viewModel.sortOrder.localizedTitle)"))
 
                     Text("\(viewModel.visibleMessages.count)")
                         .font(.system(size: 11, design: .rounded).monospacedDigit())
                         .foregroundStyle(.tertiary)
+                }
+
+                // Active Search / Filter Match Indicator with 1-Click Reset
+                if !viewModel.searchQuery.isEmpty || viewModel.quickFilter != .all || viewModel.accountFilterId != nil {
+                    HStack(spacing: 6) {
+                        Image(systemName: "line.3.horizontal.decrease.circle")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(Color.accentColor)
+                        Text(L("已筛选出 \(viewModel.visibleMessages.count) 封匹配邮件", en: "\(viewModel.visibleMessages.count) matching messages", ja: "\(viewModel.visibleMessages.count) 件が一致"))
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.16)) {
+                                viewModel.searchQuery = ""
+                                viewModel.quickFilter = .all
+                                viewModel.accountFilterId = nil
+                            }
+                            Task { await viewModel.reloadMessages() }
+                        } label: {
+                            Text(L("重置筛选", en: "Reset", ja: "リセット"))
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(Color.accentColor)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .transition(.opacity)
                 }
 
                 // Multi-Account Quick Filter Pills inside Unified view (minimal whisper-quiet strip)
@@ -223,7 +254,7 @@ struct MessageListView: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 4) {
                             AccountFilterPill(
-                                label: "全部",
+                                label: L("全部"),
                                 color: .accentColor,
                                 isSelected: viewModel.accountFilterId == nil
                             ) {
@@ -258,11 +289,11 @@ struct MessageListView: View {
                     Image(systemName: "trash")
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
-                    Text("废纸篓共 \(viewModel.messages.count) 封邮件")
+                    Text(L("废纸篓共 \(viewModel.messages.count) 封邮件", en: "\(viewModel.messages.count) messages in Trash", ja: "ゴミ箱に \(viewModel.messages.count) 件"))
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
                     Spacer()
-                    Button("清空废纸篓", role: .destructive) {
+                    Button(L("清空废纸篓", en: "Empty Trash", ja: "ゴミ箱を空にする"), role: .destructive) {
                         showingEmptyTrashConfirm = true
                     }
                     .buttonStyle(.bordered)
@@ -290,14 +321,14 @@ struct MessageListView: View {
                     Image(systemName: viewModel.searchQuery.isEmpty ? "tray" : "magnifyingglass")
                         .font(.system(size: 30, weight: .light))
                         .foregroundStyle(.tertiary)
-                    Text(viewModel.searchQuery.isEmpty ? "暂无邮件" : "没有找到匹配邮件")
+                    Text(viewModel.searchQuery.isEmpty ? L("暂无邮件", en: "No Messages", ja: "メールがありません") : L("没有找到匹配邮件", en: "No Matching Messages", ja: "一致するメールがありません"))
                         .font(.system(size: 14, weight: .semibold, design: viewModel.visualVibe.listFontDesign))
                         .foregroundStyle(.secondary)
-                    Text(viewModel.searchQuery.isEmpty ? "按 ⌘R 同步全部邮箱，或切换顶部筛选条件" : "尝试更换关键词或清除顶部账号筛选")
+                    Text(viewModel.searchQuery.isEmpty ? L("按 ⌘R 同步全部邮箱，或切换顶部筛选条件", en: "Press ⌘R to sync all accounts or switch filters", ja: "⌘R で全アカウントを同期するか、フィルタを変更してください") : L("尝试更换关键词或清除顶部账号筛选", en: "Try another keyword or clear active filters", ja: "別のキーワードを試すかフィルタをクリアしてください"))
                         .font(.caption)
                         .foregroundStyle(.tertiary)
                     if !viewModel.searchQuery.isEmpty {
-                        Button("清除搜索条件") {
+                        Button(L("清除搜索条件", en: "Clear Search", ja: "検索をクリア")) {
                             viewModel.searchQuery = ""
                         }
                         .buttonStyle(.bordered)
@@ -319,7 +350,7 @@ struct MessageListView: View {
                                         }
                                     } header: {
                                         HStack {
-                                            Text(section.title)
+                                            Text(L(section.title))
                                                 .font(.system(size: 10.5, weight: .semibold, design: viewModel.visualVibe.listFontDesign))
                                                 .foregroundStyle(.tertiary)
                                             Spacer()
@@ -342,10 +373,10 @@ struct MessageListView: View {
                                     HStack(spacing: 6) {
                                         if viewModel.isLoadingOlderMessages {
                                             ProgressView().controlSize(.small)
-                                            Text("正在从服务器拉取更早邮件…")
+                                            Text(L("正在从服务器拉取更早邮件…", en: "Loading older messages…", ja: "過去のメールを読み込み中…"))
                                         } else {
                                             Image(systemName: "clock.arrow.circlepath")
-                                            Text("加载更早的历史邮件")
+                                            Text(L("加载更早的历史邮件", en: "Load Older Messages", ja: "さらに古いメールを読み込む"))
                                         }
                                     }
                                     .font(.system(size: 11.5, weight: .medium))
@@ -389,7 +420,7 @@ struct MessageListView: View {
                             HStack(spacing: 5) {
                                 Image(systemName: allVisibleSelected ? "checkmark.circle.fill" : "circle")
                                     .foregroundStyle(allVisibleSelected ? Color.accentColor : .secondary)
-                                Text(allVisibleSelected ? "取消全选" : "全选当前 (\(viewModel.visibleMessages.count))")
+                                Text(allVisibleSelected ? L("取消全选", en: "Deselect All", ja: "選択解除") : L("全选当前 (\(viewModel.visibleMessages.count))", en: "Select All (\(viewModel.visibleMessages.count))", ja: "すべて選択 (\(viewModel.visibleMessages.count))"))
                                     .font(.system(size: 11.5, weight: .medium))
                             }
                         }
@@ -397,28 +428,28 @@ struct MessageListView: View {
 
                         Spacer()
 
-                        Text("已选 \(viewModel.checkedMessageIds.count) 封")
+                        Text(L("已选 \(viewModel.checkedMessageIds.count) 封", en: "\(viewModel.checkedMessageIds.count) selected", ja: "\(viewModel.checkedMessageIds.count) 件選択"))
                             .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(viewModel.checkedMessageIds.isEmpty ? Color.secondary : Color.accentColor)
                     }
 
                     HStack(spacing: 6) {
-                        BatchActionButton(title: "已读", icon: "envelope.open", tint: .accentColor) {
+                        BatchActionButton(title: L("已读", en: "Read", ja: "既読"), icon: "envelope.open", tint: .accentColor) {
                             Task { await viewModel.batchMarkChecked(isRead: true) }
                         }
                         .disabled(viewModel.checkedMessageIds.isEmpty)
 
-                        BatchActionButton(title: "未读", icon: "envelope.badge", tint: .secondary) {
+                        BatchActionButton(title: L("未读", en: "Unread", ja: "未読"), icon: "envelope.badge", tint: .secondary) {
                             Task { await viewModel.batchMarkChecked(isRead: false) }
                         }
                         .disabled(viewModel.checkedMessageIds.isEmpty)
 
-                        BatchActionButton(title: "归档", icon: "archivebox", tint: .teal) {
+                        BatchActionButton(title: L("归档", en: "Archive", ja: "アーカイブ"), icon: "archivebox", tint: .teal) {
                             Task { await viewModel.batchArchiveChecked() }
                         }
                         .disabled(viewModel.checkedMessageIds.isEmpty)
 
-                        BatchActionButton(title: "星标", icon: "star.fill", tint: .orange) {
+                        BatchActionButton(title: L("星标", en: "Star", ja: "スター"), icon: "star.fill", tint: .orange) {
                             Task { await viewModel.batchStarChecked(isStarred: true) }
                         }
                         .disabled(viewModel.checkedMessageIds.isEmpty)
@@ -428,18 +459,18 @@ struct MessageListView: View {
                                 Button {
                                     Task { await viewModel.batchSetLabelChecked(label) }
                                 } label: {
-                                    Label(label.displayName, systemImage: "tag.fill")
+                                    Label(label.localizedName, systemImage: "tag.fill")
                                 }
                             }
                             Divider()
-                            Button("清除颜色标签") {
+                            Button(L("清除颜色标签", en: "Clear Label", ja: "ラベルを解除")) {
                                 Task { await viewModel.batchSetLabelChecked(nil) }
                             }
                         } label: {
                             VStack(spacing: 3) {
                                 Image(systemName: "tag.fill")
                                     .font(.system(size: 12, weight: .medium))
-                                Text("标签")
+                                Text(L("标签", en: "Label", ja: "ラベル"))
                                     .font(.system(size: 10.5, weight: .medium))
                             }
                             .foregroundStyle(viewModel.checkedMessageIds.isEmpty ? Color.secondary.opacity(0.4) : Color.purple)
@@ -454,12 +485,12 @@ struct MessageListView: View {
                         .menuIndicator(.hidden)
                         .disabled(viewModel.checkedMessageIds.isEmpty)
 
-                        BatchActionButton(title: "导出", icon: "square.and.arrow.down", tint: .blue) {
+                        BatchActionButton(title: L("导出", en: "Export", ja: "書出"), icon: "square.and.arrow.down", tint: .blue) {
                             viewModel.batchExportCheckedToEML()
                         }
                         .disabled(viewModel.checkedMessageIds.isEmpty)
 
-                        BatchActionButton(title: "删除", icon: "trash", tint: .red) {
+                        BatchActionButton(title: L("删除"), icon: "trash", tint: .red) {
                             Task { await viewModel.batchDeleteChecked() }
                         }
                         .disabled(viewModel.checkedMessageIds.isEmpty)
@@ -475,23 +506,23 @@ struct MessageListView: View {
         .onChange(of: viewModel.focusSearchTrigger) { _, _ in
             isSearchFocused = true
         }
-        .alert("确定永久清空废纸篓吗？", isPresented: $showingEmptyTrashConfirm) {
-            Button("永久清空", role: .destructive) {
+        .alert(L("确定永久清空废纸篓吗？", en: "Permanently empty Trash?", ja: "ゴミ箱を完全に空にしますか？"), isPresented: $showingEmptyTrashConfirm) {
+            Button(L("永久清空", en: "Empty Permanently", ja: "完全に削除"), role: .destructive) {
                 Task { await viewModel.emptyTrash(folder: activeTrashOrJunkFolder) }
             }
-            Button("取消", role: .cancel) {}
+            Button(L("取消"), role: .cancel) {}
         } message: {
-            Text("将同时清除本地和邮箱服务器上的废纸篓邮件，无法撤销。")
+            Text(L("将同时清除本地和邮箱服务器上的废纸篓邮件，无法撤销。", en: "Messages will be permanently deleted both locally and on the mail server. This cannot be undone.", ja: "ローカルおよびサーバー上のゴミ箱のメールが完全に削除されます。元に戻せません。"))
         }
-        .alert("保存为侧边栏智能筛选", isPresented: $showingSaveSearchAlert) {
-            TextField("筛选名称（例如：电子发票）", text: $saveSearchNameInput)
-            Button("保存") {
+        .alert(L("保存为侧边栏智能筛选", en: "Save as Smart Filter", ja: "スマートフィルタとして保存"), isPresented: $showingSaveSearchAlert) {
+            TextField(L("筛选名称（例如：电子发票）", en: "Filter name (e.g. Invoices)", ja: "フィルタ名（例：請求書）"), text: $saveSearchNameInput)
+            Button(L("保存")) {
                 let name = saveSearchNameInput
                 Task { await viewModel.saveCurrentSearch(named: name) }
             }
-            Button("取消", role: .cancel) {}
+            Button(L("取消"), role: .cancel) {}
         } message: {
-            Text("搜索条件「\(viewModel.searchQuery)」将常驻左侧边栏，随时一键筛选。")
+            Text(L("搜索条件「\(viewModel.searchQuery)」将常驻左侧边栏，随时一键筛选。", en: "Search query “\(viewModel.searchQuery)” will be pinned in the sidebar for one-click access.", ja: "検索条件「\(viewModel.searchQuery)」をサイドバーに常駐させます。"))
         }
     }
 
@@ -732,7 +763,7 @@ private struct MessageCardRow: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(SpringPressButtonStyle(scale: 0.84))
-                    .help(message.isRead ? "标记为未读 (⌘⇧U)" : "标记为已读 (⌘⇧U)")
+                    .help(message.isRead ? L("标记为未读 (U)", en: "Mark as Unread (U)", ja: "未読にする (U)") : L("标记为已读 (U)", en: "Mark as Read (U)", ja: "既読にする (U)"))
 
                     Button(action: onToggleStar) {
                         Group {
@@ -752,7 +783,7 @@ private struct MessageCardRow: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(SpringPressButtonStyle(scale: 0.84))
-                    .help(message.isStarred ? "取消星标 (⌘⇧L)" : "添加星标 (⌘⇧L)")
+                    .help(message.isStarred ? L("取消星标 (S)", en: "Remove Star (S)", ja: "スターを解除 (S)") : L("添加星标 (S)", en: "Add Star (S)", ja: "スターを付ける (S)"))
                 }
                 .frame(width: 18)
                 .padding(.top, 1)
@@ -821,14 +852,14 @@ private struct MessageCardRow: View {
                         HStack(spacing: 2) {
                             if let onResumeDraft {
                                 Button(action: onResumeDraft) {
-                                    Text("编辑")
+                                    Text(L("编辑"))
                                         .font(.system(size: 10.5, weight: .semibold))
                                         .foregroundStyle(Color.accentColor)
                                         .padding(.horizontal, 5)
                                         .padding(.vertical, 1.5)
                                 }
                                 .buttonStyle(.plain)
-                                .help("继续编辑此草稿")
+                                .help(L("继续编辑此草稿", en: "Resume editing draft", ja: "下書きを編集"))
                             }
                             if showAvatar {
                                 AnimatedStarButton(isStarred: message.isStarred, size: 19, action: onToggleStar)
@@ -837,7 +868,7 @@ private struct MessageCardRow: View {
                                 SubtleIconButton(
                                     systemName: "archivebox",
                                     size: 19,
-                                    helpText: "归档邮件 (⌘E)",
+                                    helpText: L("归档邮件 (E)", en: "Archive (E)", ja: "アーカイブ (E)"),
                                     action: onArchive
                                 )
                             }
@@ -845,14 +876,14 @@ private struct MessageCardRow: View {
                                 SubtleIconButton(
                                     systemName: message.isRead ? "envelope.badge" : "envelope.open",
                                     size: 19,
-                                    helpText: message.isRead ? "标为未读 (⌘⇧U)" : "标为已读 (⌘⇧U)",
+                                    helpText: message.isRead ? L("标为未读 (U)", en: "Mark Unread (U)", ja: "未読にする (U)") : L("标为已读 (U)", en: "Mark Read (U)", ja: "既読にする (U)"),
                                     action: onToggleRead
                                 )
                             }
                             SubtleIconButton(
                                 systemName: "trash",
                                 size: 19,
-                                helpText: "删除邮件 (可 ⌘Z 撤销)",
+                                helpText: L("删除邮件 (可 ⌘Z 撤销)", en: "Delete (⌘Z to undo)", ja: "削除 (⌘Z で取消)"),
                                 action: onDelete
                             )
                         }
@@ -952,46 +983,46 @@ private struct MessageCardRow: View {
         }
         .contextMenu {
             if let onResumeDraft {
-                Button("继续编辑草稿", action: onResumeDraft)
+                Button(L("继续编辑草稿", en: "Resume Draft", ja: "下書きを編集"), action: onResumeDraft)
                 Divider()
             } else {
-                Button("在独立窗口打开", action: onOpenInNewWindow)
+                Button(L("在独立窗口打开", en: "Open in New Window", ja: "別ウィンドウで開く"), action: onOpenInNewWindow)
                 Divider()
             }
-            Button(message.isRead ? "标记为未读" : "标记为已读", action: onToggleRead)
-            Button(message.isStarred ? "取消星标" : "添加星标", action: onToggleStar)
-            Menu("标记颜色标签") {
+            Button(message.isRead ? L("标记为未读", en: "Mark as Unread", ja: "未読にする") : L("标记为已读", en: "Mark as Read", ja: "既読にする"), action: onToggleRead)
+            Button(message.isStarred ? L("取消星标", en: "Remove Star", ja: "スターを解除") : L("添加星标", en: "Add Star", ja: "スターを付ける"), action: onToggleStar)
+            Menu(L("标记颜色标签", en: "Color Label", ja: "カラーラベル")) {
                 ForEach(MailLabelColor.allCases) { label in
                     Button {
                         onSetLabel(message.colorLabel == label ? nil : label)
                     } label: {
                         Label(
-                            message.colorLabel == label ? "✓ \(label.displayName)" : label.displayName,
+                            message.colorLabel == label ? "✓ \(label.localizedName)" : label.localizedName,
                             systemImage: "tag.fill"
                         )
                     }
                 }
                 if message.colorLabel != nil {
                     Divider()
-                    Button("清除颜色标签") { onSetLabel(nil) }
+                    Button(L("清除颜色标签", en: "Clear Label", ja: "ラベルを解除")) { onSetLabel(nil) }
                 }
             }
-            Menu("稍后提醒 (Snooze)") {
+            Menu(L("稍后提醒 (Snooze)", en: "Snooze", ja: "スヌーズ")) {
                 ForEach(SnoozePreset.allCases) { preset in
-                    Button(preset.rawValue) {
+                    Button(preset.localizedTitle) {
                         onSnooze(preset.targetDate())
                     }
                 }
                 if message.snoozeUntil != nil {
                     Divider()
-                    Button("清除待办提醒") { onSnooze(nil) }
+                    Button(L("清除待办提醒", en: "Clear Reminder", ja: "リマインダーを解除")) { onSnooze(nil) }
                 }
             }
             if message.folderRole != .archive && message.folderRole != .trash {
-                Button("归档邮件", action: onArchive)
+                Button(L("归档邮件", en: "Archive", ja: "アーカイブ"), action: onArchive)
             }
             if !moveTargetFolders.isEmpty {
-                Menu("移动到文件夹") {
+                Menu(L("移动到文件夹", en: "Move to Folder", ja: "フォルダへ移動")) {
                     ForEach(moveTargetFolders) { folder in
                         Button {
                             onMoveToFolder(folder)
@@ -1001,21 +1032,21 @@ private struct MessageCardRow: View {
                     }
                 }
             }
-            Button("批量选择此邮件", action: onEnterBatchMode)
+            Button(L("批量选择此邮件", en: "Select for Batch Actions", ja: "複数選択に追加"), action: onEnterBatchMode)
             Divider()
-            Button("回复", action: onReply)
-            Button("转发", action: onForward)
-            Button("作为 .eml 附件转发", action: onForwardAsAttachment)
+            Button(L("回复"), action: onReply)
+            Button(L("转发"), action: onForward)
+            Button(L("作为 .eml 附件转发", en: "Forward as .eml Attachment", ja: ".eml 添付で転送"), action: onForwardAsAttachment)
             Divider()
-            Button("筛选此发件人的全部邮件", action: onFilterSender)
-            Button("复制发件人邮箱", action: onCopySender)
-            Button("导出为 .eml 文件", action: onExportEML)
+            Button(L("筛选此发件人的全部邮件", en: "Filter by This Sender", ja: "この差出人で絞り込む"), action: onFilterSender)
+            Button(L("复制发件人邮箱", en: "Copy Sender Address", ja: "差出人アドレスをコピー"), action: onCopySender)
+            Button(L("导出为 .eml 文件", en: "Export as .eml", ja: ".eml として書き出す"), action: onExportEML)
             Divider()
-            Menu("拉黑 / 拒收") {
-                Button("拒收此发件人", role: .destructive, action: onBlockSender)
-                Button("拒收整个发件域名", role: .destructive, action: onBlockDomain)
+            Menu(L("拉黑 / 拒收", en: "Block Sender", ja: "ブロック / 拒否")) {
+                Button(L("拒收此发件人", en: "Block This Sender", ja: "この差出人を拒否"), role: .destructive, action: onBlockSender)
+                Button(L("拒收整个发件域名", en: "Block Entire Domain", ja: "ドメイン全体を拒否"), role: .destructive, action: onBlockDomain)
             }
-            Button("删除邮件", role: .destructive, action: onDelete)
+            Button(L("删除邮件", en: "Delete Message", ja: "メールを削除"), role: .destructive, action: onDelete)
         }
     }
 }
@@ -1026,12 +1057,13 @@ private struct MessageListDisplayOptionsPopover: View {
     @Bindable var viewModel: MailViewModel
 
     var body: some View {
+        let _ = L10n.shared.resolved
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Label("列表展示选项", systemImage: "slider.horizontal.3")
+                Label(L("列表展示选项", en: "List Display Options", ja: "一覧の表示設定"), systemImage: "slider.horizontal.3")
                     .font(.system(size: 13, weight: .bold))
                 Spacer()
-                Button("恢复默认") {
+                Button(L("恢复默认")) {
                     withAnimation(.easeInOut(duration: 0.16)) {
                         viewModel.resetListDisplayOptions()
                     }
@@ -1045,12 +1077,12 @@ private struct MessageListDisplayOptionsPopover: View {
 
             // List Density
             VStack(alignment: .leading, spacing: 6) {
-                Text("列表密度")
+                Text(L("列表密度"))
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(.secondary)
-                Picker("列表密度", selection: $viewModel.listDensity) {
+                Picker(L("列表密度"), selection: $viewModel.listDensity) {
                     ForEach(ListDensity.allCases) { d in
-                        Text(d.rawValue).tag(d)
+                        Text(d.localizedTitle).tag(d)
                     }
                 }
                 .labelsHidden()
@@ -1059,14 +1091,14 @@ private struct MessageListDisplayOptionsPopover: View {
 
             // Preview Snippet Lines
             VStack(alignment: .leading, spacing: 6) {
-                Text("正文摘要行数")
+                Text(L("正文摘要行数", en: "Preview Lines", ja: "本文プレビュー行数"))
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(.secondary)
-                Picker("正文摘要行数", selection: $viewModel.listPreviewLines) {
-                    Text("关").tag(0)
-                    Text("1 行").tag(1)
-                    Text("2 行").tag(2)
-                    Text("3 行").tag(3)
+                Picker(L("正文摘要行数", en: "Preview Lines", ja: "本文プレビュー行数"), selection: $viewModel.listPreviewLines) {
+                    Text(L("关", en: "Off", ja: "オフ")).tag(0)
+                    Text(L("1 行", en: "1", ja: "1行")).tag(1)
+                    Text(L("2 行", en: "2", ja: "2行")).tag(2)
+                    Text(L("3 行", en: "3", ja: "3行")).tag(3)
                 }
                 .labelsHidden()
                 .pickerStyle(.segmented)
@@ -1074,25 +1106,25 @@ private struct MessageListDisplayOptionsPopover: View {
 
             // Primary Headline Order
             VStack(alignment: .leading, spacing: 6) {
-                Text("首行突出显示")
+                Text(L("首行突出显示", en: "Primary Line", ja: "1 行目の表示"))
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(.secondary)
-                Picker("首行突出显示", selection: $viewModel.listSubjectFirst) {
-                    Text("发件人优先").tag(false)
-                    Text("主题优先").tag(true)
+                Picker(L("首行突出显示", en: "Primary Line", ja: "1 行目の表示"), selection: $viewModel.listSubjectFirst) {
+                    Text(L("发件人优先", en: "Sender First", ja: "差出人優先")).tag(false)
+                    Text(L("主题优先", en: "Subject First", ja: "件名優先")).tag(true)
                 }
                 .labelsHidden()
                 .pickerStyle(.segmented)
             }
 
-            // Auto Mark Read Delay (Foxmail-style)
+            // Auto Mark Read Delay
             VStack(alignment: .leading, spacing: 6) {
-                Text("选中自动标已读")
+                Text(L("选中自动标已读", en: "Auto Mark as Read", ja: "選択時に自動で既読"))
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(.secondary)
-                Picker("选中自动标已读", selection: $viewModel.autoMarkReadDelay) {
+                Picker(L("选中自动标已读", en: "Auto Mark as Read", ja: "選択時に自動で既読"), selection: $viewModel.autoMarkReadDelay) {
                     ForEach(AutoMarkReadDelay.allCases) { mode in
-                        Text(mode.shortLabel).tag(mode)
+                        Text(mode.localizedShortLabel).tag(mode)
                     }
                 }
                 .labelsHidden()
@@ -1103,11 +1135,11 @@ private struct MessageListDisplayOptionsPopover: View {
 
             // Toggle Switches
             VStack(alignment: .leading, spacing: 9) {
-                optionRow("按日期分组（今天 / 昨天）", isOn: $viewModel.groupListByDate)
-                optionRow("按同主题会话折叠", isOn: $viewModel.groupByConversation)
-                optionRow("显示发件人头像（关=Foxmail 双按钮）", isOn: $viewModel.showListAvatars)
-                optionRow("显示验证码 / 快递快捷胶囊", isOn: $viewModel.showListSmartHighlights)
-                optionRow("统一收件箱显示邮箱角标", isOn: $viewModel.showListAccountBadge)
+                optionRow(L("按日期分组（今天 / 昨天）", en: "Group by Date (Today / Yesterday)", ja: "日付でグループ化（今日 / 昨日）"), isOn: $viewModel.groupListByDate)
+                optionRow(L("按同主题会话折叠", en: "Fold Conversation Threads", ja: "スレッドでまとめる"), isOn: $viewModel.groupByConversation)
+                optionRow(L("显示发件人头像（关=双按钮左槽）", en: "Show Sender Avatars", ja: "差出人アバターを表示"), isOn: $viewModel.showListAvatars)
+                optionRow(L("显示验证码 / 快递快捷胶囊", en: "Show Smart OTP / Tracking Pills", ja: "認証コード・追跡番号チップを表示"), isOn: $viewModel.showListSmartHighlights)
+                optionRow(L("统一收件箱显示邮箱角标", en: "Show Account Badge in Unified View", ja: "統合受信箱でアカウント名を表示"), isOn: $viewModel.showListAccountBadge)
             }
 
             if viewModel.unreadInCurrentList > 0 {
@@ -1115,7 +1147,7 @@ private struct MessageListDisplayOptionsPopover: View {
                 Button {
                     Task { await viewModel.markAllVisibleUnreadAsRead() }
                 } label: {
-                    Label("将当前 \(viewModel.unreadInCurrentList) 封未读全部标为已读", systemImage: "envelope.open")
+                    Label(L("将当前 \(viewModel.unreadInCurrentList) 封未读全部标为已读", en: "Mark All \(viewModel.unreadInCurrentList) Unread as Read", ja: "未読 \(viewModel.unreadInCurrentList) 件をすべて既読にする"), systemImage: "envelope.open")
                         .font(.system(size: 12, weight: .medium))
                         .frame(maxWidth: .infinity)
                 }
@@ -1124,7 +1156,7 @@ private struct MessageListDisplayOptionsPopover: View {
             }
         }
         .padding(16)
-        .frame(width: 282)
+        .frame(width: 288)
     }
 
     private func optionRow(_ title: String, isOn: Binding<Bool>) -> some View {

@@ -25,6 +25,10 @@ struct AnimatedStarButton: View {
     @State private var showBurst = false
 
     var body: some View {
+        let helpText: String = isStarred ? L("取消星标 (⌘⇧L)") : L("添加星标 (⌘⇧L)")
+        let iconColor: Color = isStarred ? .orange : (isHovered ? .primary : .secondary)
+        let bgColor: Color = isHovered ? UniTheme.hoverFill : .clear
+
         Button {
             if !isStarred {
                 triggerBurst()
@@ -33,30 +37,19 @@ struct AnimatedStarButton: View {
         } label: {
             ZStack {
                 if showBurst {
-                    ForEach(0..<6, id: \.self) { index in
-                        let angle = Double(index) * (Double.pi / 3.0)
-                        Circle()
-                            .fill(Color.orange)
-                            .frame(width: 3.5, height: 3.5)
-                            .offset(
-                                x: cos(angle) * (6 + burstPhase * 11),
-                                y: sin(angle) * (6 + burstPhase * 11)
-                            )
-                            .opacity(Double(1.0 - burstPhase))
-                            .scaleEffect(1.0 - burstPhase * 0.4)
-                    }
+                    sparkleBurstLayer
                 }
 
                 Image(systemName: isStarred ? "star.fill" : "star")
                     .font(.system(size: size * 0.48, weight: .medium))
-                    .foregroundStyle(isStarred ? Color.orange : (isHovered ? Color.primary : Color.secondary))
+                    .foregroundStyle(iconColor)
                     .scaleEffect(isStarred && showBurst ? 1.24 : 1.0)
                     .animation(.spring(response: 0.24, dampingFraction: 0.5), value: isStarred)
             }
             .frame(width: size, height: size)
             .background(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(isHovered ? UniTheme.hoverFill : Color.clear)
+                    .fill(bgColor)
             )
         }
         .buttonStyle(SpringPressButtonStyle(scale: 0.88))
@@ -65,7 +58,25 @@ struct AnimatedStarButton: View {
                 isHovered = hovering
             }
         }
-        .help(isStarred ? L("取消星标 (⌘⇧L)") : L("添加星标 (⌘⇧L)"))
+        .help(helpText)
+    }
+
+    @ViewBuilder
+    private var sparkleBurstLayer: some View {
+        let radius: CGFloat = 6 + burstPhase * 11
+        let dotOpacity: Double = Double(1.0 - burstPhase)
+        let dotScale: CGFloat = 1.0 - burstPhase * 0.4
+        ForEach(0..<6, id: \.self) { index in
+            let angle: Double = Double(index) * (Double.pi / 3.0)
+            let dx: CGFloat = CGFloat(cos(angle)) * radius
+            let dy: CGFloat = CGFloat(sin(angle)) * radius
+            Circle()
+                .fill(Color.orange)
+                .frame(width: 3.5, height: 3.5)
+                .offset(x: dx, y: dy)
+                .opacity(dotOpacity)
+                .scaleEffect(dotScale)
+        }
     }
 
     private func triggerBurst() {

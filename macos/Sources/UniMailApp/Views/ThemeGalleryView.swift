@@ -102,15 +102,55 @@ struct ThemeGalleryView: View {
                 VStack(alignment: .leading, spacing: 24) {
                     // Quick Display & Language Preferences Strip
                     VStack(spacing: 12) {
-                        displayControlCard(title: L10n.shared.languageMenuTitle, icon: "globe") {
-                            Picker("", selection: Bindable(L10n.shared).preference) {
-                                ForEach(AppLanguage.allCases) { lang in
-                                    Text(lang.displayName).tag(lang)
+                        HStack(spacing: 14) {
+                            displayControlCard(title: L10n.shared.languageMenuTitle, icon: "globe") {
+                                Picker("", selection: Bindable(L10n.shared).preference) {
+                                    ForEach(AppLanguage.allCases) { lang in
+                                        Text(lang.displayName).tag(lang)
+                                    }
+                                }
+                                .labelsHidden()
+                                .pickerStyle(.segmented)
+                                .frame(maxWidth: 320)
+                            }
+
+                            displayControlCard(title: L("开机自动启动", en: "Launch at Login", ja: "自動起動"), icon: "power") {
+                                HStack(spacing: 10) {
+                                    Toggle(
+                                        L("静默驻留菜单栏", en: "Menu Bar", ja: "メニューバー"),
+                                        isOn: Bindable(LaunchAtLoginService.shared).launchMinimized
+                                    )
+                                    .toggleStyle(.checkbox)
+                                    .font(.system(size: 11.5))
+                                    .disabled(!LaunchAtLoginService.shared.isEnabled)
+
+                                    Toggle(
+                                        "",
+                                        isOn: Binding(
+                                            get: { LaunchAtLoginService.shared.isEnabled },
+                                            set: { newValue in
+                                                switch LaunchAtLoginService.shared.setEnabled(newValue) {
+                                                case .success(let nowEnabled):
+                                                    viewModel.showBanner(
+                                                        nowEnabled
+                                                            ? L("已开启开机自动启动", en: "Launch at Login enabled", ja: "ログイン時の自動起動を有効にしました")
+                                                            : L("已关闭开机自动启动", en: "Launch at Login disabled", ja: "ログイン時の自動起動を無効にしました"),
+                                                        isError: false
+                                                    )
+                                                case .failure(let err):
+                                                    viewModel.showBanner(
+                                                        L("设置开机启动失败：\(err.localizedDescription)", en: "Failed to update Launch at Login: \(err.localizedDescription)", ja: "自動起動の設定に失敗：\(err.localizedDescription)"),
+                                                        isError: true
+                                                    )
+                                                }
+                                            }
+                                        )
+                                    )
+                                    .labelsHidden()
+                                    .toggleStyle(.switch)
+                                    .controlSize(.small)
                                 }
                             }
-                            .labelsHidden()
-                            .pickerStyle(.segmented)
-                            .frame(maxWidth: 360)
                         }
 
                         HStack(spacing: 14) {

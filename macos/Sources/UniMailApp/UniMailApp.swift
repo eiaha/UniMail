@@ -35,7 +35,31 @@ struct UniMailApp: App {
         .windowStyle(.hiddenTitleBar)
         .commands {
             CommandGroup(after: .appInfo) {
-                Button(L("检查更新…")) {
+                Button {
+                let target = !LaunchAtLoginService.shared.isEnabled
+                switch LaunchAtLoginService.shared.setEnabled(target) {
+                case .success(let nowEnabled):
+                    viewModel.showBanner(
+                        nowEnabled
+                            ? L("已开启开机自动启动", en: "Launch at Login enabled", ja: "ログイン時の自動起動を有効にしました")
+                            : L("已关闭开机自动启动", en: "Launch at Login disabled", ja: "ログイン時の自動起動を無効にしました"),
+                        isError: false
+                    )
+                case .failure(let err):
+                    viewModel.showBanner(
+                        L("设置开机启动失败：\(err.localizedDescription)", en: "Failed to update Launch at Login: \(err.localizedDescription)", ja: "自動起動の設定に失敗：\(err.localizedDescription)"),
+                        isError: true
+                    )
+                }
+            } label: {
+                if LaunchAtLoginService.shared.isEnabled {
+                    Label(L("开机自动启动", en: "Launch at Login", ja: "ログイン時に自動起動"), systemImage: "checkmark")
+                } else {
+                    Text(L("开机自动启动", en: "Launch at Login", ja: "ログイン時に自動起動"))
+                }
+            }
+
+            Button(L("检查更新…")) {
                     Task {
                         await AppUpdateService.shared.checkForUpdates(manual: true)
                         if let msg = AppUpdateService.shared.statusMessage {
@@ -312,6 +336,30 @@ struct UniMailApp: App {
                 }
             }
 
+            Button {
+                let target = !LaunchAtLoginService.shared.isEnabled
+                switch LaunchAtLoginService.shared.setEnabled(target) {
+                case .success(let nowEnabled):
+                    viewModel.showBanner(
+                        nowEnabled
+                            ? L("已开启开机自动启动", en: "Launch at Login enabled", ja: "ログイン時の自動起動を有効にしました")
+                            : L("已关闭开机自动启动", en: "Launch at Login disabled", ja: "ログイン時の自動起動を無効にしました"),
+                        isError: false
+                    )
+                case .failure(let err):
+                    viewModel.showBanner(
+                        L("设置开机启动失败：\(err.localizedDescription)", en: "Failed to update Launch at Login: \(err.localizedDescription)", ja: "自動起動の設定に失敗：\(err.localizedDescription)"),
+                        isError: true
+                    )
+                }
+            } label: {
+                if LaunchAtLoginService.shared.isEnabled {
+                    Label(L("开机自动启动", en: "Launch at Login", ja: "ログイン時に自動起動"), systemImage: "checkmark")
+                } else {
+                    Text(L("开机自动启动", en: "Launch at Login", ja: "ログイン時に自動起動"))
+                }
+            }
+
             Button(L("检查更新…")) {
                 appDelegate.showMainWindow()
                 Task {
@@ -350,18 +398,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private weak var mainWindow: NSWindow?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        let startHidden = LaunchAtLoginService.shouldStartHiddenOnBoot()
         NSApplication.shared.setActivationPolicy(.regular)
-        NSApplication.shared.activate(ignoringOtherApps: true)
+        if !startHidden {
+            NSApplication.shared.activate(ignoringOtherApps: true)
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
-            self?.attachMainWindowDelegate()
+            self?.attachMainWindowDelegate(hideInitially: startHidden)
         }
     }
 
-    func attachMainWindowDelegate() {
-        if let win = NSApplication.shared.windows.first(where: { $0.canBecomeMain && $0.isVisible }) {
+    func attachMainWindowDelegate(hideInitially: Bool = false) {
+        if let win = NSApplication.shared.windows.first(where: { $0.canBecomeMain && ($0.isVisible || hideInitially) }) {
             mainWindow = win
             if win.delegate == nil {
                 win.delegate = self
+            }
+            if hideInitially {
+                win.orderOut(nil)
             }
         }
     }

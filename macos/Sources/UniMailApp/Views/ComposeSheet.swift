@@ -1388,6 +1388,41 @@ struct AccountsSettingsView: View {
                     Toggle(L("在程序坞图标显示未读红点角标"), isOn: $viewModel.showDockUnreadBadge)
                         .font(.system(size: 12))
                 }
+
+                Divider()
+
+                HStack(spacing: 20) {
+                    Toggle(
+                        L("开机自动启动 UniMail", en: "Launch UniMail at login", ja: "ログイン時に UniMail を自動起動"),
+                        isOn: Binding(
+                            get: { LaunchAtLoginService.shared.isEnabled },
+                            set: { newValue in
+                                switch LaunchAtLoginService.shared.setEnabled(newValue) {
+                                case .success(let nowEnabled):
+                                    viewModel.showBanner(
+                                        nowEnabled
+                                            ? L("已开启开机自动启动", en: "Launch at Login enabled", ja: "ログイン時の自動起動を有効にしました")
+                                            : L("已关闭开机自动启动", en: "Launch at Login disabled", ja: "ログイン時の自動起動を無効にしました"),
+                                        isError: false
+                                    )
+                                case .failure(let err):
+                                    viewModel.showBanner(
+                                        L("设置开机启动失败：\(err.localizedDescription)", en: "Failed to update Launch at Login: \(err.localizedDescription)", ja: "自動起動の設定に失敗：\(err.localizedDescription)"),
+                                        isError: true
+                                    )
+                                }
+                            }
+                        )
+                    )
+                    .font(.system(size: 12))
+
+                    Toggle(
+                        L("开机时静默驻留顶部菜单栏", en: "Start silently in Menu Bar", ja: "起動時はメニューバーに格納"),
+                        isOn: Bindable(LaunchAtLoginService.shared).launchMinimized
+                    )
+                    .font(.system(size: 12))
+                    .disabled(!LaunchAtLoginService.shared.isEnabled)
+                }
             }
             .surfaceCard(cornerRadius: 11, padding: 13)
 

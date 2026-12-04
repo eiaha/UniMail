@@ -179,8 +179,8 @@ func TestVaultSQLiteRulesAndMCP14Tools(t *testing.T) {
 }
 
 func TestUpdaterVersionComparison(t *testing.T) {
-	if models.AppVersion != "3.7.0" || models.AppBuild != 30 {
-		t.Fatalf("expected version 3.7.0 build 30, got %s build %d", models.AppVersion, models.AppBuild)
+	if models.AppVersion != "3.7.1" || models.AppBuild != 31 {
+		t.Fatalf("expected version 3.7.1 build 31, got %s build %d", models.AppVersion, models.AppBuild)
 	}
 	prefs := models.DefaultPreferences()
 	if prefs.Language != "system" {
@@ -189,16 +189,16 @@ func TestUpdaterVersionComparison(t *testing.T) {
 	if prefs.UndoSendDelay != 5 {
 		t.Fatalf("expected default UndoSendDelay to be 5, got %d", prefs.UndoSendDelay)
 	}
-	if !services.IsNewerVersion("3.7.1", 30, "3.7.0", 30) {
-		t.Fatal("expected 3.7.1 > 3.7.0")
+	if !services.IsNewerVersion("3.7.2", 31, "3.7.1", 31) {
+		t.Fatal("expected 3.7.2 > 3.7.1")
 	}
-	if !services.IsNewerVersion("3.7.0", 31, "3.7.0", 30) {
-		t.Fatal("expected build 31 > build 30")
+	if !services.IsNewerVersion("3.7.1", 32, "3.7.1", 31) {
+		t.Fatal("expected build 32 > build 31")
 	}
-	if services.IsNewerVersion("3.7.0", 30, "3.7.0", 30) {
+	if services.IsNewerVersion("3.7.1", 31, "3.7.1", 31) {
 		t.Fatal("expected same version & build not newer")
 	}
-	if services.IsNewerVersion("3.6.9", 99, "3.7.0", 30) {
+	if services.IsNewerVersion("3.7.0", 99, "3.7.1", 31) {
 		t.Fatal("expected older version not newer")
 	}
 }

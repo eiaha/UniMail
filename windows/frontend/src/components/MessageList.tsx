@@ -19,6 +19,10 @@ interface MessageListProps {
   accounts: MailAccount[];
   folders: MailFolder[];
   selectedId: string | null;
+  multiMode: boolean;
+  checkedIds: string[];
+  selectionAnchorId: string | null;
+  visibleIdsRef: React.MutableRefObject<string[]>;
   searchText: string;
   filter: 'all' | 'unread' | 'starred' | 'attachments';
   accountFilterId: string;
@@ -30,6 +34,7 @@ interface MessageListProps {
   onFilterChange: (f: 'all' | 'unread' | 'starred' | 'attachments') => void;
   onAccountFilterChange: (id: string) => void;
   onSelectMessage: (msg: MailMessage) => void;
+  onSelectionChange: (next: { multiMode: boolean; checkedIds: string[]; anchorId?: string | null; selectedId?: string | null }) => void;
   onOpenStandalone: (msg: MailMessage) => void;
   onResumeDraft: (msg: MailMessage) => void;
   onReply: (msg: MailMessage, replyAll: boolean) => void;
@@ -39,7 +44,7 @@ interface MessageListProps {
   onArchive: (msg: MailMessage) => void;
   onDelete: (msg: MailMessage) => void;
   onMoveMessage: (msg: MailMessage, folderId: string, role: string) => void;
-  onBatchAction: (ids: string[], action: 'read' | 'star' | 'archive' | 'delete') => void;
+  onBatchAction: (ids: string[], action: 'read' | 'unread' | 'star' | 'archive' | 'delete') => void;
   onEmptyTrash: () => void;
   onLoadOlder: () => void;
   onCopyHighlight: (val: string, label: string) => void;
@@ -73,6 +78,10 @@ export const MessageList: React.FC<MessageListProps> = ({
   accounts,
   folders,
   selectedId,
+  multiMode,
+  checkedIds,
+  selectionAnchorId,
+  visibleIdsRef,
   searchText,
   filter,
   accountFilterId,
@@ -84,6 +93,7 @@ export const MessageList: React.FC<MessageListProps> = ({
   onFilterChange,
   onAccountFilterChange,
   onSelectMessage,
+  onSelectionChange,
   onOpenStandalone,
   onResumeDraft,
   onReply,
@@ -102,8 +112,6 @@ export const MessageList: React.FC<MessageListProps> = ({
   const { t, tr, locale } = useI18n();
   const [showOptions, setShowOptions] = useState(false);
   const [ascending, setAscending] = useState(false);
-  const [multiMode, setMultiMode] = useState(false);
-  const [checkedIds, setCheckedIds] = useState<string[]>([]);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
 
@@ -164,17 +172,81 @@ export const MessageList: React.FC<MessageListProps> = ({
     return Array.from(map.entries()).map(([label, items]) => ({ label, items }));
   }, [displayedMessages, prefs.listDateGrouping, locale]);
 
+  // Keep visual top-to-bottom order synced for Shift+Click & Shift+Arrow range selection
+  const orderedIds = useMemo(() => grouped.flatMap((g) => g.items.map((m) => m.id)), [grouped]);
+  visibleIdsRef.current = orderedIds;
+
   const hasActiveFilter = Boolean(searchText.trim() || filter !== 'all' || accountFilterId);
 
-  const toggleCheck = (id: string) => {
-    setCheckedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  const toggleCheck = (id: string, shiftKey = false) => {
+    if (shiftKey) {
+      const anchor = selectionAnchorId || selectedId || orderedIds[0];
+      const aIdx = anchor ? orderedIds.indexOf(anchor) : -1;
+      const bIdx = orderedIds.indexOf(id);
+      if (aIdx >= 0 && bIdx >= 0) {
+        const lo = Math.min(aIdx, bIdx);
+        const hi = Math.max(aIdx, bIdx);
+        const range = orderedIds.slice(lo, hi + 1);
+        onSelectionChange({ multiMode: true, checkedIds: range, anchorId: anchor, selectedId: id });
+        return;
+      }
+    }
+    const next = checkedIds.includes(id) ? checkedIds.filter((x) => x !== id) : [...checkedIds, id];
+    onSelectionChange({ multiMode: true, checkedIds: next, anchorId: id });
   };
 
-  const runBatch = (act: 'read' | 'star' | 'archive' | 'delete') => {
+  const handleRowClick = (msg: MailMessage, e: React.MouseEvent) => {
+    if (e.shiftKey) {
+      e.preventDefault();
+      window.getSelection()?.removeAllRanges();
+      const anchor = selectionAnchorId || selectedId || orderedIds[0];
+      const aIdx = anchor ? orderedIds.indexOf(anchor) : -1;
+      const bIdx = orderedIds.indexOf(msg.id);
+      if (aIdx >= 0 && bIdx >= 0) {
+        const lo = Math.min(aIdx, bIdx);
+        const hi = Math.max(aIdx, bIdx);
+        const range = orderedIds.slice(lo, hi + 1);
+        const nextChecked =
+          e.ctrlKey || e.metaKey
+            ? Array.from(new Set([...checkedIds, ...range]))
+            : range;
+        onSelectionChange({ multiMode: true, checkedIds: nextChecked, anchorId: anchor, selectedId: msg.id });
+      } else {
+        onSelectionChange({ multiMode: true, checkedIds: [msg.id], anchorId: msg.id, selectedId: msg.id });
+      }
+      return;
+    }
+
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      const base =
+        !multiMode && selectedId && selectedId !== msg.id && checkedIds.length === 0
+          ? [selectedId]
+          : checkedIds;
+      const exists = base.includes(msg.id);
+      const next = exists ? base.filter((x) => x !== msg.id) : [...base, msg.id];
+      onSelectionChange({
+        multiMode: next.length > 0,
+        checkedIds: next,
+        anchorId: msg.id,
+        selectedId: msg.id,
+      });
+      return;
+    }
+
+    if (multiMode) {
+      toggleCheck(msg.id, false);
+      return;
+    }
+
+    onSelectionChange({ multiMode: false, checkedIds: [], anchorId: msg.id });
+    onSelectMessage(msg);
+  };
+
+  const runBatch = (act: 'read' | 'unread' | 'star' | 'archive' | 'delete') => {
     if (checkedIds.length === 0) return;
     onBatchAction(checkedIds, act);
-    setCheckedIds([]);
-    setMultiMode(false);
+    onSelectionChange({ multiMode: false, checkedIds: [] });
   };
 
   const handleCopy = (hl: SmartHighlight, e: React.MouseEvent) => {
@@ -187,6 +259,59 @@ export const MessageList: React.FC<MessageListProps> = ({
   const openRowContextMenu = (msg: MailMessage, e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
+
+    // If right-clicking inside a multi-selection of 2+ emails, offer direct batch actions
+    if (checkedIds.length > 1 && checkedIds.includes(msg.id)) {
+      const cnt = checkedIds.length;
+      const batchItems: ContextMenuItem[] = [
+        {
+          id: 'batch-read',
+          label: tr(`将已选 ${cnt} 封标为已读`, `Mark ${cnt} Selected as Read`, `選択した ${cnt} 件を既読にする`),
+          icon: <MailOpen size={13} />,
+          onClick: () => runBatch('read'),
+        },
+        {
+          id: 'batch-unread',
+          label: tr(`将已选 ${cnt} 封标为未读`, `Mark ${cnt} Selected as Unread`, `選択した ${cnt} 件を未読にする`),
+          icon: <Mail size={13} />,
+          onClick: () => runBatch('unread'),
+        },
+        {
+          id: 'batch-star',
+          label: tr(`给已选 ${cnt} 封加星标`, `Star ${cnt} Selected`, `選択した ${cnt} 件にスター`),
+          icon: <Star size={13} color="#f59e0b" />,
+          shortcut: 'S',
+          onClick: () => runBatch('star'),
+        },
+        {
+          id: 'batch-archive',
+          label: tr(`归档已选 ${cnt} 封邮件`, `Archive ${cnt} Selected`, `選択した ${cnt} 件をアーカイブ`),
+          icon: <Archive size={13} />,
+          shortcut: 'E',
+          onClick: () => runBatch('archive'),
+        },
+        { id: 'batch-div', divider: true },
+        {
+          id: 'batch-delete',
+          label: tr(`删除已选 ${cnt} 封邮件`, `Delete ${cnt} Selected`, `選択した ${cnt} 件を削除`),
+          icon: <Trash2 size={13} />,
+          shortcut: 'Del',
+          danger: true,
+          onClick: () => runBatch('delete'),
+        },
+        { id: 'batch-div2', divider: true },
+        {
+          id: 'batch-clear',
+          label: tr('取消多选', 'Clear Selection', '選択を解除'),
+          icon: <X size={13} />,
+          shortcut: 'Esc',
+          onClick: () => onSelectionChange({ multiMode: false, checkedIds: [] }),
+        },
+      ];
+      setCtxMenu({ x: e.clientX, y: e.clientY, items: batchItems });
+      return;
+    }
+
     const accFolders = folders.filter((f) => f.accountId === msg.accountId && f.id !== msg.folderId);
     const moveSubItems: ContextMenuItem[] = accFolders.map((f) => ({
       id: `mv-${f.id}`,
@@ -320,10 +445,9 @@ export const MessageList: React.FC<MessageListProps> = ({
             type="button"
             className="btn-icon"
             style={{ color: multiMode ? 'var(--accent)' : undefined }}
-            title={t('批量多选')}
+            title={tr('批量多选（也支持按住 Shift / Ctrl 点击）', 'Multi-select (or Shift/Ctrl+Click)', '複数選択（Shift / Ctrl クリック対応）')}
             onClick={() => {
-              setMultiMode((v) => !v);
-              setCheckedIds([]);
+              onSelectionChange({ multiMode: !multiMode, checkedIds: [] });
             }}
           >
             <CheckSquare size={14} />
@@ -517,8 +641,8 @@ export const MessageList: React.FC<MessageListProps> = ({
         )}
 
         {/* Batch Action Strip when Multi-Select Active */}
-        {multiMode && (
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '4px 6px', borderRadius: 7, background: 'var(--accent-soft)', fontSize: 11.5 }}>
+        {(multiMode || checkedIds.length > 0) && (
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '5px 8px', borderRadius: 7, background: 'var(--accent-soft)', fontSize: 11.5 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               <span style={{ fontWeight: 600, color: 'var(--accent)' }}>
                 {tr(`已选 ${checkedIds.length} 封`, `${checkedIds.length} selected`, `${checkedIds.length} 件選択中`)}
@@ -527,21 +651,29 @@ export const MessageList: React.FC<MessageListProps> = ({
                 type="button"
                 style={{ border: 'none', background: 'transparent', fontSize: 11, color: 'var(--ink-2)', textDecoration: 'underline' }}
                 onClick={() =>
-                  setCheckedIds(
-                    checkedIds.length === displayedMessages.length ? [] : displayedMessages.map((m) => m.id),
-                  )
+                  onSelectionChange({
+                    multiMode: true,
+                    checkedIds: checkedIds.length === orderedIds.length ? [] : orderedIds,
+                  })
                 }
               >
-                {checkedIds.length === displayedMessages.length
+                {checkedIds.length === orderedIds.length
                   ? tr('取消全选', 'None', '解除')
                   : tr('全选', 'All', '全選択')}
               </button>
+              <button
+                type="button"
+                style={{ border: 'none', background: 'transparent', fontSize: 11, color: 'var(--ink-3)' }}
+                onClick={() => onSelectionChange({ multiMode: false, checkedIds: [] })}
+              >
+                {tr('退出', 'Done', '終了')}
+              </button>
             </div>
-            <div style={{ display: 'flex', gap: 4 }}>
+            <div style={{ display: 'flex', gap: 3 }}>
               <button type="button" className="btn-icon" style={{ width: 24, height: 24 }} title={t('批量已读')} onClick={() => runBatch('read')}><MailOpen size={13} /></button>
               <button type="button" className="btn-icon" style={{ width: 24, height: 24 }} title={t('批量星标')} onClick={() => runBatch('star')}><Star size={13} /></button>
               <button type="button" className="btn-icon" style={{ width: 24, height: 24 }} title={t('批量归档')} onClick={() => runBatch('archive')}><Archive size={13} /></button>
-              <button type="button" className="btn-icon btn-danger" style={{ width: 24, height: 24 }} title={t('批量删除')} onClick={() => runBatch('delete')}><Trash2 size={13} /></button>
+              <button type="button" className="btn-icon btn-danger" style={{ width: 24, height: 24 }} title={tr('批量删除 (Del)', 'Delete Selected (Del)', '一括削除 (Del)')} onClick={() => runBatch('delete')}><Trash2 size={13} /></button>
             </div>
           </div>
         )}
@@ -588,7 +720,8 @@ export const MessageList: React.FC<MessageListProps> = ({
               {g.items.map((msg) => {
                 const acc = accountMap[msg.accountId];
                 const accColor = acc ? ACCOUNT_COLOR_HEX[acc.color] ?? '#0071e3' : '#0071e3';
-                const isSelected = selectedId === msg.id;
+                const isChecked = checkedIds.includes(msg.id);
+                const isSelected = isChecked || (!multiMode && selectedId === msg.id);
                 const senderName = msg.from.name || msg.from.address || t('未知发件人');
                 const primaryLine = prefs.listTitleFirst === 'subject' ? msg.subject : senderName;
                 const secondaryLine = prefs.listTitleFirst === 'subject' ? senderName : msg.subject;
@@ -605,13 +738,17 @@ export const MessageList: React.FC<MessageListProps> = ({
                     style={
                       isSelected
                         ? {
-                            background: `${accColor}18`,
-                            borderColor: `${accColor}42`,
+                            background: `${accColor}1c`,
+                            borderColor: `${accColor}48`,
                           }
                         : undefined
                     }
-                    onClick={() => (multiMode ? toggleCheck(msg.id) : onSelectMessage(msg))}
-                    onDoubleClick={() => (msg.folderRole === 'drafts' ? onResumeDraft(msg) : onOpenStandalone(msg))}
+                    onClick={(e) => handleRowClick(msg, e)}
+                    onDoubleClick={(e) => {
+                      if (e.shiftKey || e.ctrlKey || e.metaKey || multiMode) return;
+                      if (msg.folderRole === 'drafts') onResumeDraft(msg);
+                      else onOpenStandalone(msg);
+                    }}
                     onContextMenu={(e) => openRowContextMenu(msg, e)}
                   >
                     {/* Floating Trailing Hover Quick-Actions (outside multi-select) */}
@@ -671,9 +808,12 @@ export const MessageList: React.FC<MessageListProps> = ({
                       {multiMode ? (
                         <input
                           type="checkbox"
-                          checked={checkedIds.includes(msg.id)}
-                          onChange={() => toggleCheck(msg.id)}
-                          onClick={(e) => e.stopPropagation()}
+                          checked={isChecked}
+                          onChange={() => {}}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleCheck(msg.id, e.shiftKey);
+                          }}
                         />
                       ) : (
                         <>

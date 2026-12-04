@@ -40,6 +40,10 @@ export const App: React.FC = () => {
   const [nav, setNav] = useState<SidebarNavTarget>({ kind: 'mailbox', view: 'unifiedInbox' });
   const [messages, setMessages] = useState<MailMessage[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [multiMode, setMultiMode] = useState(false);
+  const [checkedIds, setCheckedIds] = useState<string[]>([]);
+  const [selectionAnchorId, setSelectionAnchorId] = useState<string | null>(null);
+  const visibleIdsRef = useRef<string[]>([]);
   const [detail, setDetail] = useState<MessageDetailResult | null>(null);
   const [searchText, setSearchText] = useState('');
   const [filter, setFilter] = useState<'all' | 'unread' | 'starred' | 'attachments'>('all');
@@ -477,15 +481,21 @@ export const App: React.FC = () => {
     [refreshMessages, refreshBootstrap, showToast, t, tr],
   );
 
-  const handleBatchAction = async (ids: string[], action: 'read' | 'star' | 'archive' | 'delete') => {
-    const n = await api.batchAction(ids, action);
-    await refreshMessages();
-    await refreshBootstrap();
-    showToast(
-      tr(`已批量处理 ${n} 封邮件`, `Updated ${n} email${n === 1 ? '' : 's'}`, `${n} 件を一括処理しました`),
-      action === 'archive' || action === 'delete',
-    );
-  };
+  const handleBatchAction = useCallback(
+    async (ids: string[], action: 'read' | 'unread' | 'star' | 'archive' | 'delete') => {
+      if (ids.length === 0) return;
+      const n = await api.batchAction(ids, action);
+      setCheckedIds([]);
+      setMultiMode(false);
+      await refreshMessages();
+      await refreshBootstrap();
+      showToast(
+        tr(`已批量处理 ${n} 封邮件`, `Updated ${n} email${n === 1 ? '' : 's'}`, `${n} 件を一括処理しました`),
+        action === 'archive' || action === 'delete',
+      );
+    },
+    [refreshMessages, refreshBootstrap, showToast, tr],
+  );
 
   const handleUndo = useCallback(async () => {
     const label = await api.undoLastAction();
@@ -707,10 +717,25 @@ export const App: React.FC = () => {
         if (showAddAccount) { setShowAddAccount(false); return; }
         if (standaloneId) { setStandaloneId(null); return; }
         if (composeInit) { setComposeInit(null); return; }
+        if (multiMode || checkedIds.length > 0) {
+          setMultiMode(false);
+          setCheckedIds([]);
+          return;
+        }
         if (searchText) {
           setSearchText('');
           (document.getElementById('unimail-search-input') as HTMLInputElement | null)?.blur();
           return;
+        }
+        return;
+      }
+
+      if (mod && e.key.toLowerCase() === 'a' && !inInput && !composeInit && !showAddAccount && !editingAccount && !showPalette && !standaloneId && nav.kind !== 'tool') {
+        const ordered = visibleIdsRef.current.length > 0 ? visibleIdsRef.current : messages.map((m) => m.id);
+        if (ordered.length > 0) {
+          e.preventDefault();
+          setMultiMode(true);
+          setCheckedIds(ordered);
         }
         return;
       }
@@ -751,8 +776,26 @@ export const App: React.FC = () => {
       }
       if (showShortcuts) return;
 
-      const curIdx = messages.findIndex((m) => m.id === selectedId);
-      const curMsg = curIdx >= 0 ? messages[curIdx] : detail?.message;
+      const orderedIds = visibleIdsRef.current.length > 0 ? visibleIdsRef.current : messages.map((m) => m.id);
+      const curIdx = selectedId ? orderedIds.indexOf(selectedId) : -1;
+      const curMsg = messages.find((m) => m.id === selectedId) ?? detail?.message;
+
+      // Shift + ArrowUp / ArrowDown extends contiguous range selection
+      if (!mod && !e.altKey && e.shiftKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp') && orderedIds.length > 0) {
+        e.preventDefault();
+        const delta = e.key === 'ArrowDown' ? 1 : -1;
+        const anchor = selectionAnchorId || selectedId || orderedIds[0];
+        const aIdx = orderedIds.indexOf(anchor);
+        const startIdx = curIdx >= 0 ? curIdx : Math.max(0, aIdx);
+        const targetIdx = Math.max(0, Math.min(orderedIds.length - 1, startIdx + delta));
+        const lo = Math.min(aIdx >= 0 ? aIdx : targetIdx, targetIdx);
+        const hi = Math.max(aIdx >= 0 ? aIdx : targetIdx, targetIdx);
+        setSelectionAnchorId(anchor);
+        setMultiMode(true);
+        setCheckedIds(orderedIds.slice(lo, hi + 1));
+        setSelectedId(orderedIds[targetIdx]);
+        return;
+      }
 
       // Single-key power shortcuts (no Ctrl/Meta/Alt)
       if (!mod && !e.altKey) {
@@ -761,20 +804,64 @@ export const App: React.FC = () => {
           document.getElementById('unimail-search-input')?.focus();
           return;
         }
-        if ((e.key === 'j' || e.key === 'ArrowDown') && messages.length > 0) {
+        if ((e.key === 'j' || e.key === 'ArrowDown') && orderedIds.length > 0) {
           e.preventDefault();
-          setSelectedId(messages[Math.min(messages.length - 1, curIdx + 1)].id);
+          const nextId = orderedIds[Math.min(orderedIds.length - 1, curIdx + 1)];
+          setMultiMode(false);
+          setCheckedIds([]);
+          setSelectionAnchorId(nextId);
+          setSelectedId(nextId);
           return;
         }
-        if ((e.key === 'k' || e.key === 'ArrowUp') && messages.length > 0) {
+        if ((e.key === 'k' || e.key === 'ArrowUp') && orderedIds.length > 0) {
           e.preventDefault();
-          setSelectedId(messages[Math.max(0, curIdx - 1)].id);
+          const prevId = orderedIds[Math.max(0, curIdx - 1)];
+          setMultiMode(false);
+          setCheckedIds([]);
+          setSelectionAnchorId(prevId);
+          setSelectedId(prevId);
           return;
         }
         if (e.key === 'c' && !e.shiftKey) {
           e.preventDefault();
           openComposeNew();
           return;
+        }
+        if (e.key === 'Delete' || e.key === 'Backspace') {
+          if (checkedIds.length > 0) {
+            e.preventDefault();
+            void handleBatchAction(checkedIds, 'delete');
+            return;
+          }
+          if (curMsg) {
+            e.preventDefault();
+            void handleDelete(curMsg);
+            return;
+          }
+        }
+        if (e.key === 'e' && !e.shiftKey) {
+          if (checkedIds.length > 0) {
+            e.preventDefault();
+            void handleBatchAction(checkedIds, 'archive');
+            return;
+          }
+          if (curMsg) {
+            e.preventDefault();
+            void handleArchive(curMsg);
+            return;
+          }
+        }
+        if (e.key === 's' && !e.shiftKey) {
+          if (checkedIds.length > 0) {
+            e.preventDefault();
+            void handleBatchAction(checkedIds, 'star');
+            return;
+          }
+          if (curMsg) {
+            e.preventDefault();
+            void handleToggleStar(curMsg);
+            return;
+          }
         }
         if (curMsg) {
           if (e.key === 'r' && !e.shiftKey) {
@@ -792,16 +879,6 @@ export const App: React.FC = () => {
             void openForward(curMsg);
             return;
           }
-          if (e.key === 'e' && !e.shiftKey) {
-            e.preventDefault();
-            void handleArchive(curMsg);
-            return;
-          }
-          if (e.key === 's' && !e.shiftKey) {
-            e.preventDefault();
-            void handleToggleStar(curMsg);
-            return;
-          }
           if (e.key === 'u' && !e.shiftKey) {
             e.preventDefault();
             void handleToggleRead(curMsg);
@@ -812,26 +889,28 @@ export const App: React.FC = () => {
             setStandaloneId(curMsg.id);
             return;
           }
-          if (e.key === 'Delete' || e.key === 'Backspace') {
-            e.preventDefault();
-            void handleDelete(curMsg);
-            return;
-          }
         }
       }
 
       // Modifier-combo shortcuts
-      if (mod && curMsg) {
+      if (mod) {
         if (e.key.toLowerCase() === 'e' && !e.shiftKey) {
-          e.preventDefault();
-          void handleArchive(curMsg);
-        } else if (e.shiftKey && e.key.toLowerCase() === 'r') {
+          if (checkedIds.length > 0) {
+            e.preventDefault();
+            void handleBatchAction(checkedIds, 'archive');
+            return;
+          }
+          if (curMsg) {
+            e.preventDefault();
+            void handleArchive(curMsg);
+          }
+        } else if (curMsg && e.shiftKey && e.key.toLowerCase() === 'r') {
           e.preventDefault();
           void openReply(curMsg, false);
-        } else if (e.shiftKey && e.key.toLowerCase() === 'f') {
+        } else if (curMsg && e.shiftKey && e.key.toLowerCase() === 'f') {
           e.preventDefault();
           void openForward(curMsg);
-        } else if (e.shiftKey && e.key.toLowerCase() === 'o') {
+        } else if (curMsg && e.shiftKey && e.key.toLowerCase() === 'o') {
           e.preventDefault();
           setStandaloneId(curMsg.id);
         }
@@ -841,9 +920,10 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     locked, messages, selectedId, detail, composeInit, showAddAccount, editingAccount,
-    showPalette, showShortcuts, showLangMenu, standaloneId, searchText,
+    showPalette, showShortcuts, showLangMenu, standaloneId, searchText, nav.kind,
+    multiMode, checkedIds, selectionAnchorId,
     openComposeNew, handleSyncAll, handleUndo, openReply, openForward,
-    handleArchive, handleDelete, handleToggleStar, handleToggleRead,
+    handleArchive, handleDelete, handleToggleStar, handleToggleRead, handleBatchAction,
   ]);
 
   if (!boot) {
@@ -1142,6 +1222,9 @@ export const App: React.FC = () => {
               onSelectNav={(next) => {
                 setNav(next);
                 setFocusMode(false);
+                setMultiMode(false);
+                setCheckedIds([]);
+                setSelectionAnchorId(null);
               }}
               onAddAccount={() => setShowAddAccount(true)}
               onEditAccount={openEditAccount}
@@ -1203,6 +1286,10 @@ export const App: React.FC = () => {
                   accounts={boot.accounts}
                   folders={boot.folders}
                   selectedId={selectedId}
+                  multiMode={multiMode}
+                  checkedIds={checkedIds}
+                  selectionAnchorId={selectionAnchorId}
+                  visibleIdsRef={visibleIdsRef}
                   searchText={searchText}
                   filter={filter}
                   accountFilterId={accountFilterId}
@@ -1216,7 +1303,16 @@ export const App: React.FC = () => {
                   onSearchChange={setSearchText}
                   onFilterChange={setFilter}
                   onAccountFilterChange={setAccountFilterId}
-                  onSelectMessage={(m) => setSelectedId(m.id)}
+                  onSelectMessage={(m) => {
+                    setSelectedId(m.id);
+                    setSelectionAnchorId(m.id);
+                  }}
+                  onSelectionChange={(next) => {
+                    setMultiMode(next.multiMode);
+                    setCheckedIds(next.checkedIds);
+                    if (next.anchorId !== undefined) setSelectionAnchorId(next.anchorId);
+                    if (next.selectedId !== undefined) setSelectedId(next.selectedId);
+                  }}
                   onOpenStandalone={(m) => setStandaloneId(m.id)}
                   onResumeDraft={(m) => void handleResumeDraft(m)}
                   onReply={(m, all) => void openReply(m, all)}

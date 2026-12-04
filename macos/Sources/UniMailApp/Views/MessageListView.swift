@@ -531,6 +531,9 @@ struct MessageListView: View {
         let acc = viewModel.account(for: msg.accountId)
         let isSelected = (viewModel.selectedMessageId == msg.id)
         let isChecked = viewModel.checkedMessageIds.contains(msg.id)
+        let bulkSelectedCount = (viewModel.isSelectionMode && isChecked && viewModel.checkedMessageIds.count > 1)
+            ? viewModel.checkedMessageIds.count
+            : 0
         let nextSelected = (index + 1 < sectionItems.count)
             && (viewModel.selectedMessageId == sectionItems[index + 1].id)
         let moveFolders = (viewModel.foldersByAccount[msg.accountId] ?? []).filter { $0.id != msg.folderId }
@@ -545,31 +548,59 @@ struct MessageListView: View {
                 isSelected: isSelected,
                 isSelectionMode: viewModel.isSelectionMode,
                 isChecked: isChecked,
+                bulkSelectedCount: bulkSelectedCount,
                 showAccountOrigin: viewModel.isUnifiedView && viewModel.showListAccountBadge,
                 density: viewModel.listDensity,
                 previewLines: viewModel.listPreviewLines,
                 showAvatar: viewModel.showListAvatars,
                 subjectFirst: viewModel.listSubjectFirst,
                 vibe: viewModel.visualVibe,
-                onSelect: {
-                    if viewModel.isSelectionMode {
-                        viewModel.toggleChecked(messageId: msg.id)
-                    } else {
-                        Task { await viewModel.selectMessage(id: msg.id, autoMarkRead: true) }
-                    }
+                onSelect: { modifiers in
+                    viewModel.handleMessageClick(msg, modifiers: modifiers)
                 },
                 onOpenInNewWindow: {
                     viewModel.openMessageInStandaloneWindow(msg)
                 },
-                onToggleCheck: { viewModel.toggleChecked(messageId: msg.id) },
-                onToggleRead: { Task { await viewModel.toggleRead(msg) } },
-                onToggleStar: { Task { await viewModel.toggleStarred(msg) } },
+                onToggleCheck: {
+                    let mods = NSApp.currentEvent?.modifierFlags ?? []
+                    if mods.contains(.shift) {
+                        viewModel.handleMessageClick(msg, modifiers: mods)
+                    } else {
+                        viewModel.toggleChecked(messageId: msg.id)
+                    }
+                },
+                onToggleRead: {
+                    if bulkSelectedCount > 1 {
+                        Task { await viewModel.batchMarkChecked(isRead: !msg.isRead) }
+                    } else {
+                        Task { await viewModel.toggleRead(msg) }
+                    }
+                },
+                onToggleStar: {
+                    if bulkSelectedCount > 1 {
+                        Task { await viewModel.batchStarChecked(isStarred: !msg.isStarred) }
+                    } else {
+                        Task { await viewModel.toggleStarred(msg) }
+                    }
+                },
                 onSetLabel: { label in Task { await viewModel.setLabel(label, for: msg) } },
                 onSnooze: { until in Task { await viewModel.snoozeMessage(msg, until: until) } },
-                onArchive: { Task { await viewModel.archiveMessage(msg) } },
+                onArchive: {
+                    if bulkSelectedCount > 1 {
+                        Task { await viewModel.batchArchiveChecked() }
+                    } else {
+                        Task { await viewModel.archiveMessage(msg) }
+                    }
+                },
                 moveTargetFolders: moveFolders,
                 onMoveToFolder: { dest in Task { await viewModel.moveMessage(msg, to: dest) } },
-                onDelete: { Task { await viewModel.deleteMessage(msg) } },
+                onDelete: {
+                    if bulkSelectedCount > 1 {
+                        Task { await viewModel.batchDeleteChecked() }
+                    } else {
+                        Task { await viewModel.deleteMessage(msg) }
+                    }
+                },
                 onReply: { viewModel.openReply(to: msg, replyAll: false) },
                 onForward: { viewModel.openForward(of: msg) },
                 onForwardAsAttachment: { viewModel.openForwardAsAttachment(of: msg) },
@@ -671,13 +702,14 @@ private struct MessageCardRow: View {
     let isSelected: Bool
     let isSelectionMode: Bool
     let isChecked: Bool
+    let bulkSelectedCount: Int
     let showAccountOrigin: Bool
     let density: ListDensity
     let previewLines: Int
     let showAvatar: Bool
     let subjectFirst: Bool
     let vibe: VisualVibe
-    let onSelect: () -> Void
+    let onSelect: (NSEvent.ModifierFlags) -> Void
     let onOpenInNewWindow: () -> Void
     let onToggleCheck: () -> Void
     let onToggleRead: () -> Void
@@ -962,8 +994,14 @@ private struct MessageCardRow: View {
             .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.accentColor.opacity(0.45), lineWidth: 1))
         }
         .onTapGesture {
+            let modifiers = NSApp.currentEvent?.modifierFlags ?? []
+            if modifiers.contains(.shift) || modifiers.contains(.command) {
+                lastTapTime = .distantPast
+                onSelect(modifiers)
+                return
+            }
             if isSelectionMode {
-                onSelect()
+                onSelect(modifiers)
                 return
             }
             let now = Date()
@@ -973,7 +1011,7 @@ private struct MessageCardRow: View {
                 onOpenInNewWindow()
             } else {
                 lastTapTime = now
-                onSelect()
+                onSelect(modifiers)
             }
         }
         .onHover { hovering in
@@ -1046,7 +1084,13 @@ private struct MessageCardRow: View {
                 Button(L("拒收此发件人", en: "Block This Sender", ja: "この差出人を拒否"), role: .destructive, action: onBlockSender)
                 Button(L("拒收整个发件域名", en: "Block Entire Domain", ja: "ドメイン全体を拒否"), role: .destructive, action: onBlockDomain)
             }
-            Button(L("删除邮件", en: "Delete Message", ja: "メールを削除"), role: .destructive, action: onDelete)
+            Button(
+                bulkSelectedCount > 1
+                    ? L("删除已选 \(bulkSelectedCount) 封邮件", en: "Delete \(bulkSelectedCount) Selected", ja: "選択した \(bulkSelectedCount) 件を削除")
+                    : L("删除邮件", en: "Delete Message", ja: "メールを削除"),
+                role: .destructive,
+                action: onDelete
+            )
         }
     }
 }

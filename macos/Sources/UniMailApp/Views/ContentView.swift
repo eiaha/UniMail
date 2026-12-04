@@ -848,9 +848,7 @@ private struct KeyboardListMonitor: NSViewRepresentable {
         }
 
         private func handleKeyDown(_ event: NSEvent) -> NSEvent? {
-            // Never act when Command/Option/Control is held
-            let nonShiftFlags = event.modifierFlags.intersection([.command, .option, .control])
-            guard nonShiftFlags.isEmpty else { return event }
+            let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
 
             // Only act when the main UniMail window is active, has no sheet, and is showing the mail 3-column workspace
             guard let keyWindow = NSApp.keyWindow,
@@ -882,16 +880,43 @@ private struct KeyboardListMonitor: NSViewRepresentable {
                 }
             }
 
+            // ⌘A selects all visible emails in the list
+            if flags == .command, event.charactersIgnoringModifiers?.lowercased() == "a" {
+                viewModel.selectAllVisibleMessages()
+                return nil
+            }
+
+            // Never act when Command/Option/Control is held beyond ⌘A above
+            let nonShiftFlags = event.modifierFlags.intersection([.command, .option, .control])
+            guard nonShiftFlags.isEmpty else { return event }
+
             // `?` (which naturally carries Shift on most keyboard layouts) opens Keyboard Shortcut Guide
             if event.characters == "?" {
                 viewModel.showingShortcutGuide = true
                 return nil
             }
 
-            // All other single-key shortcuts require no Shift modifier
-            guard !event.modifierFlags.contains(.shift) else { return event }
+            // Shift + ArrowUp / ArrowDown extends contiguous multi-selection range
+            if event.modifierFlags.contains(.shift) {
+                switch event.keyCode {
+                case 125: // Shift + Down arrow
+                    viewModel.extendSelectionByKeyboard(offset: 1)
+                    return nil
+                case 126: // Shift + Up arrow
+                    viewModel.extendSelectionByKeyboard(offset: -1)
+                    return nil
+                default:
+                    return event
+                }
+            }
 
             switch event.keyCode {
+            case 53: // Escape -> clear multi-selection
+                if viewModel.isSelectionMode || !viewModel.checkedMessageIds.isEmpty {
+                    viewModel.clearCheckedMessages()
+                    return nil
+                }
+                return event
             case 125: // Down arrow
                 Task { @MainActor in
                     await self.viewModel.selectAdjacentMessage(offset: 1)
@@ -908,7 +933,13 @@ private struct KeyboardListMonitor: NSViewRepresentable {
                     return nil
                 }
                 return event
-            case 51: // Backspace / Delete -> delete selected email (undoable via ⌘Z)
+            case 51, 117: // Backspace / Forward Delete -> batch delete if multi-selected, else delete selected
+                if viewModel.isSelectionMode && !viewModel.checkedMessageIds.isEmpty {
+                    Task { @MainActor in
+                        await self.viewModel.batchDeleteChecked()
+                    }
+                    return nil
+                }
                 if let msg = viewModel.selectedMessageDetail {
                     Task { @MainActor in
                         await self.viewModel.deleteMessage(msg)
@@ -937,6 +968,12 @@ private struct KeyboardListMonitor: NSViewRepresentable {
                 }
                 return nil
             case "e":
+                if viewModel.isSelectionMode && !viewModel.checkedMessageIds.isEmpty {
+                    Task { @MainActor in
+                        await self.viewModel.batchArchiveChecked()
+                    }
+                    return nil
+                }
                 if let msg = viewModel.selectedMessageDetail {
                     Task { @MainActor in
                         await self.viewModel.archiveMessage(msg)
@@ -945,6 +982,12 @@ private struct KeyboardListMonitor: NSViewRepresentable {
                 }
                 return event
             case "s":
+                if viewModel.isSelectionMode && !viewModel.checkedMessageIds.isEmpty {
+                    Task { @MainActor in
+                        await self.viewModel.batchStarChecked(isStarred: true)
+                    }
+                    return nil
+                }
                 if let msg = viewModel.selectedMessageDetail {
                     Task { @MainActor in
                         await self.viewModel.toggleStarred(msg)

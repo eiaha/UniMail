@@ -689,6 +689,7 @@ final class MailViewModel {
     // Batch Selection State
     var isSelectionMode: Bool = false
     var checkedMessageIds: Set<String> = []
+    var selectionAnchorId: String? = nil
 
     // Undo Buffer (supports single/batch Delete AND single/batch Archive with genuine cancellable remote IMAP delay!)
     private enum UndoableAction {
@@ -1763,10 +1764,16 @@ final class MailViewModel {
 
     // MARK: - Batch Selection & Bulk Actions
 
+    /// Exact visual top-to-bottom order currently displayed in the message list (handles date/unread grouping).
+    var orderedListMessages: [MailMessage] {
+        groupListByDate ? groupedMessages.flatMap(\.items) : visibleMessages
+    }
+
     func toggleSelectionMode() {
         isSelectionMode.toggle()
         if !isSelectionMode {
             checkedMessageIds.removeAll()
+            selectionAnchorId = selectedMessageId
         }
     }
 
@@ -1776,14 +1783,98 @@ final class MailViewModel {
         } else {
             checkedMessageIds.insert(messageId)
         }
+        selectionAnchorId = messageId
+    }
+
+    /// Native desktop Shift+Click (range) and Cmd+Click (toggle) multi-selection handler.
+    func handleMessageClick(_ msg: MailMessage, modifiers: NSEvent.ModifierFlags) {
+        let ordered = orderedListMessages
+
+        if modifiers.contains(.shift) {
+            let anchorId = selectionAnchorId ?? selectedMessageId ?? ordered.first?.id
+            if let anchorId,
+               let aIdx = ordered.firstIndex(where: { $0.id == anchorId }),
+               let bIdx = ordered.firstIndex(where: { $0.id == msg.id }) {
+                let lo = min(aIdx, bIdx)
+                let hi = max(aIdx, bIdx)
+                let rangeIds = Set(ordered[lo...hi].map(\.id))
+                isSelectionMode = true
+                if modifiers.contains(.command) {
+                    checkedMessageIds.formUnion(rangeIds)
+                } else {
+                    checkedMessageIds = rangeIds
+                }
+                selectionAnchorId = anchorId
+                selectedMessageId = msg.id
+                return
+            }
+            isSelectionMode = true
+            checkedMessageIds.insert(msg.id)
+            selectionAnchorId = msg.id
+            selectedMessageId = msg.id
+            return
+        }
+
+        if modifiers.contains(.command) {
+            if !isSelectionMode {
+                isSelectionMode = true
+                if let currentId = selectedMessageId, currentId != msg.id {
+                    checkedMessageIds.insert(currentId)
+                }
+            }
+            if checkedMessageIds.contains(msg.id) {
+                checkedMessageIds.remove(msg.id)
+                if checkedMessageIds.isEmpty {
+                    isSelectionMode = false
+                }
+            } else {
+                checkedMessageIds.insert(msg.id)
+            }
+            selectionAnchorId = msg.id
+            selectedMessageId = msg.id
+            return
+        }
+
+        if isSelectionMode {
+            toggleChecked(messageId: msg.id)
+            return
+        }
+
+        checkedMessageIds.removeAll()
+        selectionAnchorId = msg.id
+        Task { await selectMessage(id: msg.id, autoMarkRead: true) }
+    }
+
+    /// Keyboard Shift+Up / Shift+Down contiguous range selection.
+    func extendSelectionByKeyboard(offset: Int) {
+        let ordered = orderedListMessages
+        guard !ordered.isEmpty else { return }
+
+        let anchorId = selectionAnchorId ?? selectedMessageId ?? ordered[0].id
+        let cursorId = selectedMessageId ?? anchorId
+        guard let curIdx = ordered.firstIndex(where: { $0.id == cursorId }),
+              let anchorIdx = ordered.firstIndex(where: { $0.id == anchorId }) else {
+            return
+        }
+        let targetIdx = max(0, min(ordered.count - 1, curIdx + offset))
+        let lo = min(anchorIdx, targetIdx)
+        let hi = max(anchorIdx, targetIdx)
+
+        selectionAnchorId = anchorId
+        isSelectionMode = true
+        checkedMessageIds = Set(ordered[lo...hi].map(\.id))
+        selectedMessageId = ordered[targetIdx].id
+        keyboardScrollTrigger += 1
     }
 
     func selectAllVisibleMessages() {
+        isSelectionMode = true
         checkedMessageIds = Set(visibleMessages.map(\.id))
     }
 
     func clearCheckedMessages() {
         checkedMessageIds.removeAll()
+        isSelectionMode = false
     }
 
     private func accountsAndFoldersMaps() -> ([UUID: MailAccount], [String: MailFolder]) {
@@ -1960,15 +2051,24 @@ final class MailViewModel {
     }
 
     func selectAdjacentMessage(offset: Int) async {
-        guard !visibleMessages.isEmpty else { return }
+        let ordered = orderedListMessages
+        guard !ordered.isEmpty else { return }
+        if isSelectionMode {
+            isSelectionMode = false
+            checkedMessageIds.removeAll()
+        }
         guard let currentId = selectedMessageId,
-              let idx = visibleMessages.firstIndex(where: { $0.id == currentId }) else {
-            await selectMessage(id: visibleMessages.first?.id, autoMarkRead: true)
+              let idx = ordered.firstIndex(where: { $0.id == currentId }) else {
+            let firstId = ordered.first?.id
+            selectionAnchorId = firstId
+            await selectMessage(id: firstId, autoMarkRead: true)
             return
         }
-        let targetIdx = max(0, min(visibleMessages.count - 1, idx + offset))
+        let targetIdx = max(0, min(ordered.count - 1, idx + offset))
         guard targetIdx != idx else { return }
-        await selectMessage(id: visibleMessages[targetIdx].id, autoMarkRead: true)
+        let targetId = ordered[targetIdx].id
+        selectionAnchorId = targetId
+        await selectMessage(id: targetId, autoMarkRead: true)
         keyboardScrollTrigger += 1
     }
 

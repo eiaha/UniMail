@@ -9,8 +9,8 @@ import (
 )
 
 const (
-	AppVersion = "3.7.1"
-	AppBuild   = 31
+	AppVersion = "3.8.0"
+	AppBuild   = 33
 )
 
 type SecurityMode string

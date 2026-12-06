@@ -170,7 +170,7 @@ func (e *SyncEngine) SyncAccount(ctx context.Context, acc models.MailAccount) (i
 	newCount := 0
 	latestSubject := ""
 
-	// Prioritize INBOX first so new mail appears immediately within 1-2s, then secondary folders
+	// Prioritize INBOX first so new mail appears immediately within 1-2s, then standard + custom folders
 	ordered := make([]models.MailFolder, 0, len(folders))
 	for _, f := range folders {
 		if f.Role == models.RoleInbox {
@@ -182,7 +182,15 @@ func (e *SyncEngine) SyncAccount(ctx context.Context, acc models.MailAccount) (i
 			ordered = append(ordered, f)
 		}
 	}
+	customCount := 0
+	for _, f := range folders {
+		if f.Role == models.RoleCustom && customCount < 12 {
+			ordered = append(ordered, f)
+			customCount++
+		}
+	}
 
+	reconciledTotal := 0
 	for _, f := range ordered {
 		if ctx.Err() != nil {
 			break
@@ -191,15 +199,23 @@ func (e *SyncEngine) SyncAccount(ctx context.Context, acc models.MailAccount) (i
 			continue
 		}
 		uids, err := cli.UIDSearchAll()
-		if err != nil || len(uids) == 0 {
+		if err != nil {
 			continue
 		}
+		liveUIDs := make(map[uint32]bool, len(uids))
+		for _, u := range uids {
+			liveUIDs[u] = true
+		}
+
 		highest := e.store.HighestUID(f.ID)
 		var toFetch []uint32
 		if highest == 0 {
 			limit := 36
 			if f.Role != models.RoleInbox {
-				limit = 24
+				limit = 20
+			}
+			if f.Role == models.RoleCustom {
+				limit = 15
 			}
 			start := len(uids) - limit
 			if start < 0 {
@@ -213,35 +229,156 @@ func (e *SyncEngine) SyncAccount(ctx context.Context, acc models.MailAccount) (i
 				}
 			}
 		}
-		if len(toFetch) == 0 {
-			continue
+
+		if len(toFetch) > 0 {
+			// Reverse order so newest emails arrive in the VERY FIRST chunk (instant gratification!)
+			for i, j := 0, len(toFetch)-1; i < j; i, j = i+1, j-1 {
+				toFetch[i], toFetch[j] = toFetch[j], toFetch[i]
+			}
+			const chunkSize = 12
+			for start := 0; start < len(toFetch); start += chunkSize {
+				if ctx.Err() != nil {
+					break
+				}
+				end := start + chunkSize
+				if end > len(toFetch) {
+					end = len(toFetch)
+				}
+				rawMsgs, err := cli.UIDFetchMessages(toFetch[start:end])
+				if err != nil {
+					continue
+				}
+				var batch []models.MailMessage
+				for _, rm := range rawMsgs {
+					msgID := fmt.Sprintf("%s::%d", f.ID, rm.UID)
+					parsed := protocols.ParseRawMessage(msgID, rm.Raw)
+					msg := models.MailMessage{
+						ID:              msgID,
+						AccountID:       acc.ID,
+						FolderID:        f.ID,
+						FolderRole:      f.Role,
+						UID:             rm.UID,
+						MessageIDHeader: parsed.MessageIDHeader,
+						InReplyTo:       parsed.InReplyTo,
+						References:      parsed.References,
+						Subject:         parsed.Subject,
+						From:            parsed.From,
+						To:              parsed.To,
+						Cc:              parsed.Cc,
+						Date:            parsed.Date,
+						Snippet:         parsed.Snippet,
+						TextBody:        parsed.TextBody,
+						HTMLBody:        parsed.HTMLBody,
+						IsRead:          rm.IsRead,
+						IsStarred:       rm.IsStarred,
+						HasAttachments:  len(parsed.Attachments) > 0,
+						IsBodyLoaded:    true,
+						Size:            rm.Size,
+						Attachments:     parsed.Attachments,
+					}
+					if f.Role == models.RoleInbox {
+						e.applyRulesToIncoming(&msg, rules, folders)
+						if latestSubject == "" {
+							latestSubject = msg.Subject
+						}
+					}
+					batch = append(batch, msg)
+				}
+				if len(batch) > 0 {
+					if err := e.store.UpsertMessages(batch); err == nil {
+						newCount += len(batch)
+						e.emit("mail:synced", map[string]any{"accountId": acc.ID, "newCount": len(batch)})
+					}
+				}
+			}
 		}
-		// Reverse order so newest emails arrive in the VERY FIRST chunk (instant gratification!)
-		for i, j := 0, len(toFetch)-1; i < j; i, j = i+1, j-1 {
-			toFetch[i], toFetch[j] = toFetch[j], toFetch[i]
+
+		// Bidirectional reconciliation: mirror remote deletions & \Seen/\Flagged changes from phone/Mac/webmail
+		if highest > 0 {
+			flagWindowStart := len(uids) - 100
+			if flagWindowStart < 0 {
+				flagWindowStart = 0
+			}
+			flagMap := make(map[uint32][2]bool)
+			if len(uids) > 0 {
+				if remoteFlags, fErr := cli.UIDFetchFlags(uids[flagWindowStart:]); fErr == nil {
+					for u, fl := range remoteFlags {
+						flagMap[u] = [2]bool{fl.IsRead, fl.IsStarred}
+					}
+				}
+			}
+			if ch, rErr := e.store.ReconcileFolderState(f.ID, liveUIDs, flagMap); rErr == nil && ch > 0 {
+				reconciledTotal += ch
+			}
 		}
-		const chunkSize = 12
-		for start := 0; start < len(toFetch); start += chunkSize {
-			if ctx.Err() != nil {
-				break
+	}
+
+	now := time.Now()
+	acc.LastSyncDate = &now
+	acc.LastError = ""
+	_ = e.store.UpsertAccount(acc)
+	e.emit("mail:sync-status", map[string]any{"accountId": acc.ID, "status": "done", "error": ""})
+	e.emit("mail:synced", map[string]any{"accountId": acc.ID, "newCount": newCount, "reconciled": reconciledTotal})
+	if newCount > 0 {
+		e.emit("mail:new-arrivals", map[string]any{
+			"accountName":   acc.DisplayName,
+			"accountEmail":  acc.EmailAddress,
+			"count":         newCount,
+			"latestSubject": latestSubject,
+		})
+	}
+	return newCount, nil
+}
+
+// SyncSingleFolder performs an on-demand sync & flag reconciliation for a specific folder (e.g. custom IMAP folders).
+func (e *SyncEngine) SyncSingleFolder(ctx context.Context, acc models.MailAccount, folder models.MailFolder) (int, error) {
+	if acc.IsDemo {
+		return 0, nil
+	}
+	cli, err := e.connectIMAP(ctx, acc)
+	if err != nil {
+		return 0, err
+	}
+	defer cli.Close()
+	if err := cli.Select(folder.IMAPName); err != nil {
+		return 0, err
+	}
+	uids, err := cli.UIDSearchAll()
+	if err != nil {
+		return 0, err
+	}
+	liveUIDs := make(map[uint32]bool, len(uids))
+	for _, u := range uids {
+		liveUIDs[u] = true
+	}
+	highest := e.store.HighestUID(folder.ID)
+	var toFetch []uint32
+	if highest == 0 {
+		start := len(uids) - 30
+		if start < 0 {
+			start = 0
+		}
+		toFetch = uids[start:]
+	} else {
+		for _, u := range uids {
+			if u > highest {
+				toFetch = append(toFetch, u)
 			}
-			end := start + chunkSize
-			if end > len(toFetch) {
-				end = len(toFetch)
-			}
-			rawMsgs, err := cli.UIDFetchMessages(toFetch[start:end])
-			if err != nil {
-				continue
-			}
+		}
+	}
+	fetched := 0
+	if len(toFetch) > 0 {
+		rawMsgs, err := cli.UIDFetchMessages(toFetch)
+		if err == nil {
 			var batch []models.MailMessage
 			for _, rm := range rawMsgs {
-				msgID := fmt.Sprintf("%s::%d", f.ID, rm.UID)
+				msgID := fmt.Sprintf("%s::%d", folder.ID, rm.UID)
 				parsed := protocols.ParseRawMessage(msgID, rm.Raw)
-				msg := models.MailMessage{
+				batch = append(batch, models.MailMessage{
 					ID:              msgID,
 					AccountID:       acc.ID,
-					FolderID:        f.ID,
-					FolderRole:      f.Role,
+					FolderID:        folder.ID,
+					FolderRole:      folder.Role,
 					UID:             rm.UID,
 					MessageIDHeader: parsed.MessageIDHeader,
 					InReplyTo:       parsed.InReplyTo,
@@ -260,38 +397,32 @@ func (e *SyncEngine) SyncAccount(ctx context.Context, acc models.MailAccount) (i
 					IsBodyLoaded:    true,
 					Size:            rm.Size,
 					Attachments:     parsed.Attachments,
-				}
-				if f.Role == models.RoleInbox {
-					e.applyRulesToIncoming(&msg, rules, folders)
-					if latestSubject == "" {
-						latestSubject = msg.Subject
-					}
-				}
-				batch = append(batch, msg)
+				})
 			}
-			if len(batch) > 0 {
-				if err := e.store.UpsertMessages(batch); err == nil {
-					newCount += len(batch)
-					e.emit("mail:synced", map[string]any{"accountId": acc.ID, "newCount": len(batch)})
-				}
+			if len(batch) > 0 && e.store.UpsertMessages(batch) == nil {
+				fetched = len(batch)
 			}
 		}
 	}
-
-	now := time.Now()
-	acc.LastSyncDate = &now
-	acc.LastError = ""
-	_ = e.store.UpsertAccount(acc)
-	e.emit("mail:sync-status", map[string]any{"accountId": acc.ID, "status": "ok", "error": ""})
-	e.emit("mail:synced", map[string]any{"accountId": acc.ID, "newCount": newCount})
-	if newCount > 0 {
-		e.emit("mail:new-arrivals", map[string]any{
-			"accountName":   acc.DisplayName,
-			"count":         newCount,
-			"latestSubject": latestSubject,
-		})
+	if highest > 0 {
+		flagWindowStart := len(uids) - 100
+		if flagWindowStart < 0 {
+			flagWindowStart = 0
+		}
+		flagMap := make(map[uint32][2]bool)
+		if len(uids) > 0 {
+			if remoteFlags, fErr := cli.UIDFetchFlags(uids[flagWindowStart:]); fErr == nil {
+				for u, fl := range remoteFlags {
+					flagMap[u] = [2]bool{fl.IsRead, fl.IsStarred}
+				}
+			}
+		}
+		_, _ = e.store.ReconcileFolderState(folder.ID, liveUIDs, flagMap)
 	}
-	return newCount, nil
+	if fetched > 0 {
+		e.emit("mail:synced", map[string]any{"accountId": acc.ID, "newCount": fetched})
+	}
+	return fetched, nil
 }
 
 // LoadOlderMessages fetches the next 30 older messages below the folder's current LowestUID.
@@ -750,6 +881,169 @@ func (e *SyncEngine) SyncFlagRemote(msg models.MailMessage, flag string, add boo
 			_ = cli.Close()
 		}
 	}()
+}
+
+func (e *SyncEngine) PushRemoteMove(msgs []models.MailMessage, targetFolderID string, targetRole models.FolderRole) {
+	if len(msgs) == 0 {
+		return
+	}
+	accounts, err := e.store.FetchAccounts()
+	if err != nil {
+		return
+	}
+	folders, _ := e.store.FetchFolders()
+	accMap := make(map[string]models.MailAccount, len(accounts))
+	for _, a := range accounts {
+		accMap[a.ID] = a
+	}
+	folderMap := make(map[string]models.MailFolder, len(folders))
+	for _, f := range folders {
+		folderMap[f.ID] = f
+	}
+
+	type groupKey struct {
+		accountID string
+		folderID  string
+	}
+	groups := make(map[groupKey][]uint32)
+	for _, m := range msgs {
+		if m.UID == 0 || strings.Contains(m.ID, "::local-") || strings.Contains(m.ID, "::draft-") {
+			continue
+		}
+		acc, ok := accMap[m.AccountID]
+		if !ok || acc.IsDemo {
+			continue
+		}
+		k := groupKey{accountID: m.AccountID, folderID: m.FolderID}
+		groups[k] = append(groups[k], m.UID)
+	}
+
+	for k, uids := range groups {
+		acc := accMap[k.accountID]
+		srcMailbox := "INBOX"
+		if sf, ok := folderMap[k.folderID]; ok && sf.IMAPName != "" {
+			srcMailbox = sf.IMAPName
+		}
+		destMailbox := ""
+		if targetFolderID != "" {
+			if tf, ok := folderMap[targetFolderID]; ok && tf.AccountID == acc.ID && tf.IMAPName != "" {
+				destMailbox = tf.IMAPName
+			}
+		}
+		if destMailbox == "" && targetRole != "" {
+			if tf := findFolderByRole(folders, acc.ID, targetRole); tf != nil && tf.IMAPName != "" {
+				destMailbox = tf.IMAPName
+			}
+		}
+		if destMailbox == "" || strings.EqualFold(srcMailbox, destMailbox) {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+		if cli, err := e.connectIMAP(ctx, acc); err == nil {
+			if cli.Select(srcMailbox) == nil {
+				_ = cli.UIDBatchMoveOrCopyDelete(uids, destMailbox)
+			}
+			_ = cli.Close()
+		}
+		cancel()
+	}
+}
+
+func (e *SyncEngine) PushRemoteDelete(msgs []models.MailMessage) {
+	if len(msgs) == 0 {
+		return
+	}
+	accounts, err := e.store.FetchAccounts()
+	if err != nil {
+		return
+	}
+	folders, _ := e.store.FetchFolders()
+	accMap := make(map[string]models.MailAccount, len(accounts))
+	for _, a := range accounts {
+		accMap[a.ID] = a
+	}
+	folderMap := make(map[string]models.MailFolder, len(folders))
+	for _, f := range folders {
+		folderMap[f.ID] = f
+	}
+
+	type groupKey struct {
+		accountID  string
+		folderID   string
+		folderRole models.FolderRole
+	}
+	groups := make(map[groupKey][]uint32)
+	for _, m := range msgs {
+		if m.UID == 0 || strings.Contains(m.ID, "::local-") || strings.Contains(m.ID, "::draft-") {
+			continue
+		}
+		acc, ok := accMap[m.AccountID]
+		if !ok || acc.IsDemo {
+			continue
+		}
+		k := groupKey{accountID: m.AccountID, folderID: m.FolderID, folderRole: m.FolderRole}
+		groups[k] = append(groups[k], m.UID)
+	}
+
+	for k, uids := range groups {
+		acc := accMap[k.accountID]
+		srcMailbox := "INBOX"
+		if sf, ok := folderMap[k.folderID]; ok && sf.IMAPName != "" {
+			srcMailbox = sf.IMAPName
+		}
+		trashFolder := findFolderByRole(folders, acc.ID, models.RoleTrash)
+		permanent := k.folderRole == models.RoleTrash || trashFolder == nil || strings.EqualFold(srcMailbox, trashFolder.IMAPName)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+		if cli, err := e.connectIMAP(ctx, acc); err == nil {
+			if cli.Select(srcMailbox) == nil {
+				if permanent {
+					_ = cli.UIDDeletePermanent(uids)
+				} else {
+					if err := cli.UIDBatchMoveOrCopyDelete(uids, trashFolder.IMAPName); err != nil {
+						_ = cli.UIDDeletePermanent(uids)
+					}
+				}
+			}
+			_ = cli.Close()
+		}
+		cancel()
+	}
+}
+
+func (e *SyncEngine) PushRemoteEmptyTrash(accountID string) {
+	accounts, err := e.store.FetchAccounts()
+	if err != nil {
+		return
+	}
+	folders, _ := e.store.FetchFolders()
+	for _, acc := range accounts {
+		if acc.IsDemo || !acc.IsEnabled {
+			continue
+		}
+		if accountID != "" && acc.ID != accountID {
+			continue
+		}
+		var targets []string
+		for _, f := range folders {
+			if f.AccountID == acc.ID && (f.Role == models.RoleTrash || f.Role == models.RoleJunk) && f.IMAPName != "" {
+				targets = append(targets, f.IMAPName)
+			}
+		}
+		if len(targets) == 0 {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+		if cli, err := e.connectIMAP(ctx, acc); err == nil {
+			for _, mb := range targets {
+				if cli.Select(mb) == nil {
+					_ = cli.ExpungeAll()
+				}
+			}
+			_ = cli.Close()
+		}
+		cancel()
+	}
 }
 
 func findFolderByRole(folders []models.MailFolder, accountID string, role models.FolderRole) *models.MailFolder {

@@ -374,6 +374,52 @@ func (c *IMAPClient) UIDFetchMessages(uids []uint32) ([]IMAPRawMessage, error) {
 	}
 }
 
+type IMAPFlags struct {
+	IsRead    bool
+	IsStarred bool
+}
+
+func formatUIDSet(uids []uint32) string {
+	parts := make([]string, len(uids))
+	for i, u := range uids {
+		parts[i] = strconv.FormatUint(uint64(u), 10)
+	}
+	return strings.Join(parts, ",")
+}
+
+// UIDFetchFlags fetches lightweight \Seen and \Flagged state for a list of UIDs without downloading bodies.
+func (c *IMAPClient) UIDFetchFlags(uids []uint32) (map[uint32]IMAPFlags, error) {
+	out := make(map[uint32]IMAPFlags, len(uids))
+	if len(uids) == 0 {
+		return out, nil
+	}
+	lines, err := c.cmd(fmt.Sprintf("UID FETCH %s (UID FLAGS)", formatUIDSet(uids)))
+	if err != nil {
+		return out, err
+	}
+	for _, l := range lines {
+		if !strings.HasPrefix(l, "* ") || !strings.Contains(strings.ToUpper(l), "FETCH") {
+			continue
+		}
+		mu := reFetchUID.FindStringSubmatch(l)
+		if len(mu) != 2 {
+			continue
+		}
+		v, err := strconv.ParseUint(mu[1], 10, 32)
+		if err != nil || v == 0 {
+			continue
+		}
+		var fl IMAPFlags
+		if mf := reFetchFlags.FindStringSubmatch(l); len(mf) == 2 {
+			low := strings.ToLower(mf[1])
+			fl.IsRead = strings.Contains(low, `\seen`)
+			fl.IsStarred = strings.Contains(low, `\flagged`)
+		}
+		out[uint32(v)] = fl
+	}
+	return out, nil
+}
+
 func (c *IMAPClient) UIDStoreFlag(uid uint32, flag string, add bool) error {
 	op := "+FLAGS.SILENT"
 	if !add {
@@ -384,14 +430,42 @@ func (c *IMAPClient) UIDStoreFlag(uid uint32, flag string, add bool) error {
 }
 
 func (c *IMAPClient) UIDMoveOrCopyDelete(uid uint32, destMailbox string) error {
-	if _, err := c.cmd(fmt.Sprintf("UID COPY %d %s", uid, quoteIMAP(destMailbox))); err != nil {
+	return c.UIDBatchMoveOrCopyDelete([]uint32{uid}, destMailbox)
+}
+
+func (c *IMAPClient) UIDBatchMoveOrCopyDelete(uids []uint32, destMailbox string) error {
+	if len(uids) == 0 {
+		return nil
+	}
+	set := formatUIDSet(uids)
+	if _, err := c.cmd(fmt.Sprintf("UID COPY %s %s", set, quoteIMAP(destMailbox))); err != nil {
 		return err
 	}
-	if err := c.UIDStoreFlag(uid, `\Deleted`, true); err != nil {
+	if _, err := c.cmd(fmt.Sprintf(`UID STORE %s +FLAGS.SILENT (\Deleted)`, set)); err != nil {
 		return err
 	}
 	_, err := c.cmd("EXPUNGE")
 	return err
+}
+
+func (c *IMAPClient) UIDDeletePermanent(uids []uint32) error {
+	if len(uids) == 0 {
+		return nil
+	}
+	set := formatUIDSet(uids)
+	if _, err := c.cmd(fmt.Sprintf(`UID STORE %s +FLAGS.SILENT (\Deleted)`, set)); err != nil {
+		return err
+	}
+	_, err := c.cmd("EXPUNGE")
+	return err
+}
+
+func (c *IMAPClient) ExpungeAll() error {
+	uids, err := c.UIDSearchAll()
+	if err != nil || len(uids) == 0 {
+		return err
+	}
+	return c.UIDDeletePermanent(uids)
 }
 
 func (c *IMAPClient) Append(mailbox string, flags string, raw []byte) error {

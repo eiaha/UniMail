@@ -80,6 +80,8 @@ export const api = {
     invoke<number>('MarkAllRead', view, accountId, folderId),
   loadOlderMessages: (accountId: string, folderId: string) =>
     invoke<number>('LoadOlderMessages', accountId, folderId),
+  syncFolder: (accountId: string, folderId: string) =>
+    invoke<number>('SyncFolder', accountId, folderId),
 
   syncAllAccounts: () => invoke<number>('SyncAllAccounts'),
   syncAccount: (accountId: string) => invoke<number>('SyncAccount', accountId),

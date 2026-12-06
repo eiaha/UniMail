@@ -24,17 +24,75 @@ import (
 )
 
 type App struct {
-	ctx          context.Context
-	dataDir      string
-	store        *store.MailStore
-	vault        *security.Vault
-	engine       *services.SyncEngine
-	mu           sync.Mutex
-	undoStack    []undoEntry
-	syncTicker   *time.Ticker
-	syncStop     chan struct{}
-	forceQuit    bool
-	windowHidden bool
+	ctx                context.Context
+	dataDir            string
+	store              *store.MailStore
+	vault              *security.Vault
+	engine             *services.SyncEngine
+	mu                 sync.Mutex
+	undoStack          []undoEntry
+	syncTicker         *time.Ticker
+	syncStop           chan struct{}
+	forceQuit          bool
+	windowHidden       bool
+	remoteMu           sync.Mutex
+	pendingRemoteTimer *time.Timer
+	pendingRemoteFn    func()
+}
+
+func (a *App) scheduleUndoableRemoteMutation(fn func()) {
+	a.remoteMu.Lock()
+	var prev func()
+	if a.pendingRemoteTimer != nil {
+		if a.pendingRemoteTimer.Stop() {
+			prev = a.pendingRemoteFn
+		}
+		a.pendingRemoteTimer = nil
+		a.pendingRemoteFn = nil
+	}
+	a.pendingRemoteFn = fn
+	a.pendingRemoteTimer = time.AfterFunc(5*time.Second, func() {
+		a.remoteMu.Lock()
+		run := a.pendingRemoteFn
+		a.pendingRemoteTimer = nil
+		a.pendingRemoteFn = nil
+		a.remoteMu.Unlock()
+		if run != nil {
+			run()
+		}
+	})
+	a.remoteMu.Unlock()
+	if prev != nil {
+		go prev()
+	}
+}
+
+func (a *App) cancelPendingRemoteMutation() bool {
+	a.remoteMu.Lock()
+	defer a.remoteMu.Unlock()
+	if a.pendingRemoteTimer != nil {
+		stopped := a.pendingRemoteTimer.Stop()
+		a.pendingRemoteTimer = nil
+		a.pendingRemoteFn = nil
+		return stopped
+	}
+	return false
+}
+
+func (a *App) flushPendingRemoteMutation() {
+	a.remoteMu.Lock()
+	var run func()
+	if a.pendingRemoteTimer != nil {
+		if a.pendingRemoteTimer.Stop() {
+			run = a.pendingRemoteFn
+		}
+		a.pendingRemoteTimer = nil
+		a.pendingRemoteFn = nil
+	}
+	a.remoteMu.Unlock()
+	if run != nil {
+		run()
+	}
 }
 
 type undoEntry struct {
@@ -142,7 +200,10 @@ func (a *App) openDataDir(dir string) error {
 			if m, ok := payload.(map[string]any); ok {
 				count, _ := m["count"].(int)
 				subj, _ := m["latestSubject"].(string)
-				acct, _ := m["accountEmail"].(string)
+				acct, _ := m["accountName"].(string)
+				if acct == "" {
+					acct, _ = m["accountEmail"].(string)
+				}
 				a.mu.Lock()
 				hidden := a.windowHidden
 				a.mu.Unlock()
@@ -284,6 +345,7 @@ func (a *App) QuitApplication() {
 }
 
 func (a *App) shutdown(ctx context.Context) {
+	a.flushPendingRemoteMutation()
 	stopSystemTray()
 	if a.syncStop != nil {
 		close(a.syncStop)
@@ -525,7 +587,41 @@ func (a *App) DeleteFolder(accountID, folderID string) error {
 func (a *App) EmptyTrash(accountID string) (int, error) {
 	n, err := a.store.EmptyTrash(accountID)
 	a.refreshTrayUnread()
+	if err == nil && a.engine != nil {
+		go a.engine.PushRemoteEmptyTrash(accountID)
+	}
 	return n, err
+}
+
+func (a *App) SyncFolder(accountID, folderID string) (int, error) {
+	accs, err := a.store.FetchAccounts()
+	if err != nil {
+		return 0, err
+	}
+	folders, err := a.store.FetchFolders()
+	if err != nil {
+		return 0, err
+	}
+	var targetAcc *models.MailAccount
+	for i := range accs {
+		if accs[i].ID == accountID {
+			targetAcc = &accs[i]
+			break
+		}
+	}
+	var targetFolder *models.MailFolder
+	for i := range folders {
+		if folders[i].ID == folderID {
+			targetFolder = &folders[i]
+			break
+		}
+	}
+	if targetAcc == nil || targetFolder == nil {
+		return 0, fmt.Errorf("folder not found")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	return a.engine.SyncSingleFolder(ctx, *targetAcc, *targetFolder)
 }
 
 func (a *App) MarkAllRead(view, accountID, folderID string) (int, error) {
@@ -763,7 +859,8 @@ func (a *App) ArchiveMessage(messageID string) error {
 	if err != nil || msg == nil {
 		return err
 	}
-	a.pushUndo("撤销归档「"+msg.Subject+"」", []models.MailMessage{*msg})
+	snap := *msg
+	a.pushUndo("撤销归档「"+msg.Subject+"」", []models.MailMessage{snap})
 	folders, _ := a.store.FetchFolders()
 	destID := msg.AccountID + "::Archive"
 	for _, f := range folders {
@@ -772,7 +869,14 @@ func (a *App) ArchiveMessage(messageID string) error {
 			break
 		}
 	}
-	return a.store.MoveMessageFolder(messageID, destID, models.RoleArchive)
+	if err := a.store.MoveMessageFolder(messageID, destID, models.RoleArchive); err != nil {
+		return err
+	}
+	a.refreshTrayUnread()
+	a.scheduleUndoableRemoteMutation(func() {
+		a.engine.PushRemoteMove([]models.MailMessage{snap}, destID, models.RoleArchive)
+	})
+	return nil
 }
 
 func (a *App) DeleteMessage(messageID string) error {
@@ -780,10 +884,16 @@ func (a *App) DeleteMessage(messageID string) error {
 	if err != nil || msg == nil {
 		return err
 	}
+	snap := *msg
 	if msg.FolderRole == models.RoleTrash {
-		return a.store.DeleteMessageHard(messageID)
+		if err := a.store.DeleteMessageHard(messageID); err != nil {
+			return err
+		}
+		a.refreshTrayUnread()
+		go a.engine.PushRemoteDelete([]models.MailMessage{snap})
+		return nil
 	}
-	a.pushUndo("撤销删除「"+msg.Subject+"」", []models.MailMessage{*msg})
+	a.pushUndo("撤销删除「"+msg.Subject+"」", []models.MailMessage{snap})
 	folders, _ := a.store.FetchFolders()
 	destID := msg.AccountID + "::Trash"
 	for _, f := range folders {
@@ -792,7 +902,14 @@ func (a *App) DeleteMessage(messageID string) error {
 			break
 		}
 	}
-	return a.store.MoveMessageFolder(messageID, destID, models.RoleTrash)
+	if err := a.store.MoveMessageFolder(messageID, destID, models.RoleTrash); err != nil {
+		return err
+	}
+	a.refreshTrayUnread()
+	a.scheduleUndoableRemoteMutation(func() {
+		a.engine.PushRemoteDelete([]models.MailMessage{snap})
+	})
+	return nil
 }
 
 func (a *App) MoveMessage(messageID, targetFolderID, targetRole string) error {
@@ -800,11 +917,20 @@ func (a *App) MoveMessage(messageID, targetFolderID, targetRole string) error {
 	if err != nil || msg == nil {
 		return err
 	}
-	a.pushUndo("撤销移动「"+msg.Subject+"」", []models.MailMessage{*msg})
-	return a.store.MoveMessageFolder(messageID, targetFolderID, models.FolderRole(targetRole))
+	snap := *msg
+	a.pushUndo("撤销移动「"+msg.Subject+"」", []models.MailMessage{snap})
+	if err := a.store.MoveMessageFolder(messageID, targetFolderID, models.FolderRole(targetRole)); err != nil {
+		return err
+	}
+	a.refreshTrayUnread()
+	a.scheduleUndoableRemoteMutation(func() {
+		a.engine.PushRemoteMove([]models.MailMessage{snap}, targetFolderID, models.FolderRole(targetRole))
+	})
+	return nil
 }
 
 func (a *App) UndoLastAction() (string, error) {
+	a.cancelPendingRemoteMutation()
 	a.mu.Lock()
 	if len(a.undoStack) == 0 {
 		a.mu.Unlock()
@@ -816,6 +942,7 @@ func (a *App) UndoLastAction() (string, error) {
 	if err := a.store.UpsertMessages(last.Snapshots); err != nil {
 		return "", err
 	}
+	a.refreshTrayUnread()
 	return "已" + last.Description, nil
 }
 
@@ -1053,6 +1180,18 @@ func (a *App) BatchAction(messageIDs []string, action string) (int, error) {
 			}
 		}
 		count++
+	}
+	a.refreshTrayUnread()
+	if action == "archive" && len(snaps) > 0 {
+		batchSnaps := append([]models.MailMessage(nil), snaps...)
+		a.scheduleUndoableRemoteMutation(func() {
+			a.engine.PushRemoteMove(batchSnaps, "", models.RoleArchive)
+		})
+	} else if action == "delete" && len(snaps) > 0 {
+		batchSnaps := append([]models.MailMessage(nil), snaps...)
+		a.scheduleUndoableRemoteMutation(func() {
+			a.engine.PushRemoteDelete(batchSnaps)
+		})
 	}
 	return count, nil
 }

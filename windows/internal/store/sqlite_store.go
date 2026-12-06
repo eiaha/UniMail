@@ -490,9 +490,40 @@ func (s *MailStore) QueryMessages(q MessageQuery) ([]models.MailMessage, error) 
 		where = append(where, "(snooze_until > 0 OR label != '' OR note != '') AND folder_role != 'trash'")
 	}
 	if strings.TrimSpace(q.SearchText) != "" {
-		like := "%" + strings.TrimSpace(q.SearchText) + "%"
-		where = append(where, "(subject LIKE ? OR from_name LIKE ? OR from_address LIKE ? OR snippet LIKE ? OR text_body LIKE ? OR label LIKE ? OR note LIKE ?)")
-		args = append(args, like, like, like, like, like, like, like)
+		tokens := strings.Fields(strings.TrimSpace(q.SearchText))
+		for _, tok := range tokens {
+			low := strings.ToLower(tok)
+			switch {
+			case low == "is:unread":
+				where = append(where, "is_read = 0")
+			case low == "is:read":
+				where = append(where, "is_read = 1")
+			case low == "is:starred" || low == "is:flagged":
+				where = append(where, "is_starred = 1")
+			case low == "has:attachment" || low == "has:attachments":
+				where = append(where, "has_attachments = 1")
+			case strings.HasPrefix(low, "from:") && len(tok) > 5:
+				like := "%" + tok[5:] + "%"
+				where = append(where, "(from_name LIKE ? OR from_address LIKE ?)")
+				args = append(args, like, like)
+			case strings.HasPrefix(low, "to:") && len(tok) > 3:
+				like := "%" + tok[3:] + "%"
+				where = append(where, "(to_json LIKE ? OR cc_json LIKE ?)")
+				args = append(args, like, like)
+			case strings.HasPrefix(low, "subject:") && len(tok) > 8:
+				like := "%" + tok[8:] + "%"
+				where = append(where, "subject LIKE ?")
+				args = append(args, like)
+			case strings.HasPrefix(low, "label:") && len(tok) > 6:
+				like := "%" + tok[6:] + "%"
+				where = append(where, "label LIKE ?")
+				args = append(args, like)
+			default:
+				like := "%" + tok + "%"
+				where = append(where, "(subject LIKE ? OR from_name LIKE ? OR from_address LIKE ? OR snippet LIKE ? OR text_body LIKE ? OR label LIKE ? OR note LIKE ?)")
+				args = append(args, like, like, like, like, like, like, like)
+			}
+		}
 	}
 
 	limit := q.Limit
@@ -989,6 +1020,70 @@ func (s *MailStore) LowestUID(folderID string) uint32 {
 	var uid uint32
 	_ = s.db.QueryRow(`SELECT COALESCE(MIN(uid), 0) FROM messages WHERE folder_id = ? AND uid > 0`, folderID).Scan(&uid)
 	return uid
+}
+
+// ReconcileFolderState aligns local synced messages in a folder with remote IMAP truth:
+// 1. Deletes local UID-backed messages that no longer exist on the IMAP server (e.g., deleted/moved on phone or Mac).
+// 2. Updates local is_read / is_starred flags to match remote \Seen / \Flagged state.
+func (s *MailStore) ReconcileFolderState(folderID string, liveRemoteUIDs map[uint32]bool, remoteFlags map[uint32][2]bool) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	rows, err := s.db.Query(`
+		SELECT id, uid, is_read, is_starred
+		FROM messages
+		WHERE folder_id = ? AND uid > 0 AND id NOT LIKE '%::local-%' AND id NOT LIKE '%::draft-%'
+	`, folderID)
+	if err != nil {
+		return 0, err
+	}
+	type localRow struct {
+		id        string
+		uid       uint32
+		isRead    bool
+		isStarred bool
+	}
+	var locals []localRow
+	for rows.Next() {
+		var r localRow
+		var rd, st int
+		if scanErr := rows.Scan(&r.id, &r.uid, &rd, &st); scanErr == nil {
+			r.isRead = rd != 0
+			r.isStarred = st != 0
+			locals = append(locals, r)
+		}
+	}
+	rows.Close()
+
+	if len(locals) == 0 {
+		return 0, nil
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	changed := 0
+	for _, r := range locals {
+		if liveRemoteUIDs != nil && !liveRemoteUIDs[r.uid] {
+			if _, err := tx.Exec(`DELETE FROM messages WHERE id = ?`, r.id); err == nil {
+				changed++
+			}
+			continue
+		}
+		if fl, ok := remoteFlags[r.uid]; ok {
+			if fl[0] != r.isRead || fl[1] != r.isStarred {
+				if _, err := tx.Exec(`UPDATE messages SET is_read = ?, is_starred = ? WHERE id = ?`, boolToInt(fl[0]), boolToInt(fl[1]), r.id); err == nil {
+					changed++
+				}
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		_ = tx.Rollback()
+		return 0, err
+	}
+	return changed, nil
 }
 
 func (s *MailStore) DeleteFolder(folderID string) error {

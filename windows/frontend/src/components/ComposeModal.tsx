@@ -363,6 +363,35 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
     }
   };
 
+  // Safe Close: if user has unsaved content, auto-save draft before closing so nothing is ever lost
+  const handleSafeClose = async () => {
+    const { html, plain } = readEditorContent();
+    const cleanedPlain = plain.replace(/^--\s*$/gm, '').trim();
+    const hasContent = Boolean(dirtyTick > 0 && (subject.trim() || cleanedPlain.length > 0 || to.length > 0));
+    const sig = `${accountId}|${subject}|${to.map((x) => x.address).join(',')}|${html}`;
+    if (hasContent && sig !== lastSavedSignature.current) {
+      try {
+        const { fullPlain, fullHtml } = await buildBodies(html, plain);
+        await api.saveDraft({
+          accountId,
+          to,
+          cc,
+          bcc,
+          subject: subject || t('(无主题草稿)'),
+          textBody: fullPlain,
+          htmlBody: fullHtml,
+          inReplyTo: init.inReplyTo,
+          references: init.references,
+          draftMessageId: draftId,
+        });
+        onSent(tr('关闭前已自动保存到草稿箱', 'Draft auto-saved before closing', '閉じる前に下書きを自動保存しました'));
+      } catch {
+        // ignore
+      }
+    }
+    onClose();
+  };
+
   const handleSend = async (bypassAttachmentWarn = false) => {
     if (to.length === 0) {
       setErrMsg(t('请至少填写一位有效收件人'));
@@ -452,6 +481,10 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
           if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
             e.preventDefault();
             void handleSend();
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            void handleSafeClose();
           }
         }}
       >
@@ -504,7 +537,10 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
             <button type="button" className="btn btn-primary" disabled={sending} onClick={() => void handleSend()}>
               <Send size={13} /> {sending ? t('发送中…') : t('发送 (Ctrl+Enter)')}
             </button>
-            <button type="button" className="btn-icon" onClick={onClose} title={t('关闭')}>
+            <button type="button" className="btn-icon btn-danger" onClick={onClose} title={tr('舍弃不保存', 'Discard without saving', '保存せず破棄')}>
+              <Trash2 size={14} />
+            </button>
+            <button type="button" className="btn-icon" onClick={() => void handleSafeClose()} title={tr('关闭（未保存内容将自动存草稿）', 'Close (auto-saves draft)', '閉じる（下書き自動保存）')}>
               <X size={16} />
             </button>
           </div>

@@ -1225,6 +1225,12 @@ export const App: React.FC = () => {
                 setMultiMode(false);
                 setCheckedIds([]);
                 setSelectionAnchorId(null);
+                if (next.kind === 'folder') {
+                  const acc = boot.accounts.find((a) => a.id === next.accountId);
+                  if (acc && !acc.isDemo) {
+                    void api.syncFolder(next.accountId, next.folderId).catch(() => {});
+                  }
+                }
               }}
               onAddAccount={() => setShowAddAccount(true)}
               onEditAccount={openEditAccount}
@@ -1436,15 +1442,18 @@ export const App: React.FC = () => {
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                   {[
+                    ['Ctrl+A', tr('全选当前列表邮件', 'Select all visible emails', '一覧のメールを全選択')],
+                    ['Shift+Click / ↑↓', tr('连续区间多选邮件', 'Range multi-select emails', '範囲複数選択')],
+                    ['Ctrl+Click', tr('自由点选 / 取消勾选', 'Toggle multi-select item', '個別複数選択')],
                     ['Ctrl+K', t('呼出全局命令面板')],
                     ['Ctrl+N', t('撰写新邮件')],
                     ['Ctrl+F', t('聚焦搜索框')],
                     ['Ctrl+Alt+F', t('当前邮件正文内查找')],
                     ['Ctrl+R', t('立即同步全部邮箱')],
-                    ['Ctrl+E', t('归档当前邮件')],
+                    ['Ctrl+E', t('归档当前 / 已选邮件')],
                     ['Ctrl+Z', t('撤销删除 / 归档')],
                     ['Ctrl+Shift+O', t('在独立窗口打开邮件')],
-                    ['Del', t('删除当前邮件')],
+                    ['Del', tr('删除当前 / 批量删除已选邮件', 'Delete selected email(s)', '選択メールを削除')],
                   ].map(([k, desc]) => (
                     <div key={k} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, fontSize: 12.5 }}>
                       <span style={{ color: 'var(--ink-2)' }}>{desc}</span>

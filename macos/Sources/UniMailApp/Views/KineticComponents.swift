@@ -555,12 +555,14 @@ struct ShortcutGuideOverlay: View {
             ("C", L("撰写新邮件", en: "Compose New Message", ja: "新規メールを作成")),
             ("/", L("聚焦搜索框", en: "Focus Search Box", ja: "検索ボックスにフォーカス")),
             ("?", L("打开快捷键速查指南", en: "Open Shortcut Guide", ja: "ショートカット一覧を表示")),
-            ("↩ / ⌫", L("独立窗口打开 / 删除", en: "Open Window / Delete", ja: "別ウィンドウ / 削除"))
+            ("↩ / ⌫", L("独立窗口打开 / 删除所选", en: "Open Window / Delete Selected", ja: "別ウィンドウ / 選択を削除"))
         ]
     }
 
     private var modifierShortcuts: [(keys: String, title: String)] {
         [
+            ("⇧ 点击 / ↑↓", L("连续区间多选邮件", en: "Range Multi-Select", ja: "範囲複数選択")),
+            ("⌘ 点击 / ⌘ A", L("点选多封 / 全选当前列表", en: "Toggle Multi-Select / Select All", ja: "個別選択 / 全選択")),
             ("⌘ 1 ~ 6", L("收件箱 / 未读 / 星标 / 已发送 / 草稿 / 待办", en: "Inbox / Unread / Starred / Sent / Drafts / Todo", ja: "受信 / 未読 / スター / 送信済 / 下書 / ToDo")),
             ("⌘ K", L("唤出快捷命令与邮件跳转", en: "Command Palette", ja: "コマンドパレット")),
             ("⌘ N", L("打开独立多账号写信窗口", en: "Compose New Window", ja: "新規作成ウィンドウ")),

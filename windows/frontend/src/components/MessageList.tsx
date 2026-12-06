@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Search, SlidersHorizontal, Star, Paperclip, MailOpen, Mail,
   ArrowUpDown, CheckSquare, Archive, Trash2, Copy, Check, X,
@@ -113,7 +113,21 @@ export const MessageList: React.FC<MessageListProps> = ({
   const [showOptions, setShowOptions] = useState(false);
   const [ascending, setAscending] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [searchFocused, setSearchFocused] = useState(false);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
+  const listScrollRef = useRef<HTMLDivElement>(null);
+
+  // Auto-scroll active message row into view on keyboard ↑/↓, j/k, Shift+↑/↓ navigation
+  useEffect(() => {
+    if (!selectedId || !listScrollRef.current) return;
+    const rows = listScrollRef.current.querySelectorAll<HTMLElement>('[data-msg-id]');
+    for (const el of Array.from(rows)) {
+      if (el.dataset.msgId === selectedId) {
+        el.scrollIntoView({ block: 'nearest' });
+        break;
+      }
+    }
+  }, [selectedId]);
 
   const accountMap = useMemo(() => {
     const m: Record<string, MailAccount> = {};
@@ -426,8 +440,10 @@ export const MessageList: React.FC<MessageListProps> = ({
             <input
               id="unimail-search-input"
               type="text"
-              placeholder={t('搜索邮件... (Ctrl+F)')}
+              placeholder={tr('搜索邮件… 支持 from: / subject: / is:unread', 'Search mail… (from:, subject:, is:unread)', 'メール検索… (from: / subject: / is:unread)')}
               value={searchText}
+              onFocus={() => setSearchFocused(true)}
+              onBlur={() => setTimeout(() => setSearchFocused(false), 140)}
               onChange={(e) => onSearchChange(e.target.value)}
             />
             {searchText && (
@@ -563,6 +579,37 @@ export const MessageList: React.FC<MessageListProps> = ({
             </div>
           )}
         </div>
+
+        {/* Smart Search Operator Helper Chips when search field is focused & empty */}
+        {searchFocused && !searchText && (
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 5, flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', gap: 4 }}>
+              {(
+                [
+                  [t('未读'), 'is:unread '],
+                  [t('含附件'), 'has:attachment '],
+                  [t('星标'), 'is:starred '],
+                ] as const
+              ).map(([lbl, tok]) => (
+                <button
+                  key={tok}
+                  type="button"
+                  className="filter-chip"
+                  style={{ padding: '2px 7px', fontSize: 10.8, border: '1px solid var(--hairline)' }}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    onSearchChange(tok);
+                  }}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+            <span style={{ fontSize: 10, color: 'var(--ink-3)', fontFamily: 'ui-monospace, Consolas, monospace' }}>
+              from: / subject:
+            </span>
+          </div>
+        )}
 
         {/* Clean macOS Flat Underline Filter Bar */}
         <div className="filter-row">
@@ -707,7 +754,7 @@ export const MessageList: React.FC<MessageListProps> = ({
         )}
       </div>
 
-      <div className="list-scroll">
+      <div className="list-scroll" ref={listScrollRef}>
         {displayedMessages.length === 0 ? (
           <div style={{ textAlign: 'center', padding: '56px 18px', color: 'var(--ink-3)' }}>
             <Mail size={30} style={{ opacity: 0.35, marginBottom: 8 }} />
@@ -729,6 +776,7 @@ export const MessageList: React.FC<MessageListProps> = ({
                 return (
                   <div
                     key={msg.id}
+                    data-msg-id={msg.id}
                     draggable
                     onDragStart={(e) => {
                       e.dataTransfer.setData('text/unimail-message-id', msg.id);

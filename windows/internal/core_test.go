@@ -176,11 +176,73 @@ func TestVaultSQLiteRulesAndMCP14Tools(t *testing.T) {
 	if _, err := st.EmptyTrash(""); err != nil {
 		t.Fatal(err)
 	}
+
+	// 6. Verify v3.8.0 smart search operators & bidirectional folder state reconciliation
+	reconcileFolder := models.MailFolder{
+		ID:          accs[0].ID + "::SyncCheck",
+		AccountID:   accs[0].ID,
+		IMAPName:    "SyncCheck",
+		DisplayName: "SyncCheck",
+		Role:        models.RoleCustom,
+	}
+	if err := st.UpsertFolders([]models.MailFolder{reconcileFolder}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertMessages([]models.MailMessage{
+		{
+			ID:             reconcileFolder.ID + "::101",
+			AccountID:      accs[0].ID,
+			FolderID:       reconcileFolder.ID,
+			FolderRole:     models.RoleCustom,
+			UID:            101,
+			Subject:        "Invoice Q4 Report",
+			From:           models.EmailAddress{Name: "Billing", Address: "billing@acme.test"},
+			Date:           time.Now(),
+			IsRead:         false,
+			IsStarred:      false,
+			HasAttachments: true,
+			IsBodyLoaded:   true,
+		},
+		{
+			ID:           reconcileFolder.ID + "::102",
+			AccountID:    accs[0].ID,
+			FolderID:     reconcileFolder.ID,
+			FolderRole:   models.RoleCustom,
+			UID:          102,
+			Subject:      "Deleted Remotely",
+			From:         models.EmailAddress{Name: "Bot", Address: "bot@acme.test"},
+			Date:         time.Now(),
+			IsRead:       false,
+			IsBodyLoaded: true,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	found, err := st.QueryMessages(store.MessageQuery{
+		FolderID:   reconcileFolder.ID,
+		SearchText: "from:billing@acme.test subject:Invoice is:unread has:attachment",
+	})
+	if err != nil || len(found) != 1 || found[0].UID != 101 {
+		t.Fatalf("expected smart search operator match UID 101, got %d err=%v", len(found), err)
+	}
+	// Remote server deleted UID 102 and marked UID 101 read+starred
+	changed, err := st.ReconcileFolderState(
+		reconcileFolder.ID,
+		map[uint32]bool{101: true},
+		map[uint32][2]bool{101: {true, true}},
+	)
+	if err != nil || changed != 2 {
+		t.Fatalf("expected 2 reconciled changes (1 delete + 1 flag sync), got %d err=%v", changed, err)
+	}
+	after, _ := st.QueryMessages(store.MessageQuery{FolderID: reconcileFolder.ID})
+	if len(after) != 1 || !after[0].IsRead || !after[0].IsStarred {
+		t.Fatalf("expected 1 read+starred message after reconciliation, got %+v", after)
+	}
 }
 
 func TestUpdaterVersionComparison(t *testing.T) {
-	if models.AppVersion != "3.7.1" || models.AppBuild != 31 {
-		t.Fatalf("expected version 3.7.1 build 31, got %s build %d", models.AppVersion, models.AppBuild)
+	if models.AppVersion != "3.8.0" || models.AppBuild != 33 {
+		t.Fatalf("expected version 3.8.0 build 33, got %s build %d", models.AppVersion, models.AppBuild)
 	}
 	prefs := models.DefaultPreferences()
 	if prefs.Language != "system" {
@@ -189,16 +251,16 @@ func TestUpdaterVersionComparison(t *testing.T) {
 	if prefs.UndoSendDelay != 5 {
 		t.Fatalf("expected default UndoSendDelay to be 5, got %d", prefs.UndoSendDelay)
 	}
-	if !services.IsNewerVersion("3.7.2", 31, "3.7.1", 31) {
-		t.Fatal("expected 3.7.2 > 3.7.1")
+	if !services.IsNewerVersion("3.8.1", 33, "3.8.0", 33) {
+		t.Fatal("expected 3.8.1 > 3.8.0")
 	}
-	if !services.IsNewerVersion("3.7.1", 32, "3.7.1", 31) {
-		t.Fatal("expected build 32 > build 31")
+	if !services.IsNewerVersion("3.8.0", 34, "3.8.0", 33) {
+		t.Fatal("expected build 34 > build 33")
 	}
-	if services.IsNewerVersion("3.7.1", 31, "3.7.1", 31) {
+	if services.IsNewerVersion("3.8.0", 33, "3.8.0", 33) {
 		t.Fatal("expected same version & build not newer")
 	}
-	if services.IsNewerVersion("3.7.0", 99, "3.7.1", 31) {
+	if services.IsNewerVersion("3.7.9", 99, "3.8.0", 33) {
 		t.Fatal("expected older version not newer")
 	}
 }

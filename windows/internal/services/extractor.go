@@ -58,13 +58,70 @@ var (
 	reTrackerImg  = regexp.MustCompile(`(?is)<img\b[^>]*(?:width\s*=\s*["']?1["']?[^>]*height\s*=\s*["']?1["']?|height\s*=\s*["']?1["']?[^>]*width\s*=\s*["']?1["']?|mailtrack|open\.php|pixel\.|track\.|sendgrid\.net/wf/open|list-manage\.com/track|hubspotlinks|ct\.sendgrid)[^>]*>`)
 	reRemoteImg   = regexp.MustCompile(`(?i)(<img\b[^>]*\bsrc\s*=\s*["'])(https?://[^"']+)(["'])`)
 	reCIDRef      = regexp.MustCompile(`(?i)cid:([^"'\s>)]+)`)
+	reAnchorHref  = regexp.MustCompile(`(?is)<a\b[^>]*\bhref\s*=\s*["'](https?://[^"'\s]+)["'][^>]*>([\s\S]*?)</a>`)
+	reHTMLTags    = regexp.MustCompile(`<[^>]+>`)
+	rePlainURL    = regexp.MustCompile(`https?://[^\s<>"'()]+`)
+	reUnsubWord   = regexp.MustCompile(`(?i)(unsubscribe|opt[\s-]?out|manage\s+subscription|email\s+preferences|退订|取消订阅|退訂|停止接收|配信停止|購読解除)`)
 )
 
+// ExtractUnsubscribeURL finds a safe http(s) unsubscribe link from HTML anchor tags or plain-text footers.
+func ExtractUnsubscribeURL(htmlBody, textBody string) string {
+	cleanURL := func(raw string) string {
+		u := strings.TrimSpace(strings.ReplaceAll(raw, "&amp;", "&"))
+		u = strings.TrimRight(u, ".,;)>]")
+		lower := strings.ToLower(u)
+		if (!strings.HasPrefix(lower, "https://") && !strings.HasPrefix(lower, "http://")) || len(u) > 1024 {
+			return ""
+		}
+		return u
+	}
+
+	if strings.TrimSpace(htmlBody) != "" {
+		// Scan anchor tags (prioritize explicit unsubscribe label text, then URL keyword)
+		matches := reAnchorHref.FindAllStringSubmatch(htmlBody, 250)
+		urlFallback := ""
+		for _, m := range matches {
+			if len(m) < 3 {
+				continue
+			}
+			href := cleanURL(m[1])
+			if href == "" {
+				continue
+			}
+			label := strings.TrimSpace(reHTMLTags.ReplaceAllString(m[2], " "))
+			if reUnsubWord.MatchString(label) {
+				return href
+			}
+			if urlFallback == "" && reUnsubWord.MatchString(href) {
+				urlFallback = href
+			}
+		}
+		if urlFallback != "" {
+			return urlFallback
+		}
+	}
+
+	if strings.TrimSpace(textBody) != "" {
+		for _, line := range strings.Split(textBody, "\n") {
+			if !reUnsubWord.MatchString(line) {
+				continue
+			}
+			if u := rePlainURL.FindString(line); u != "" {
+				if cleaned := cleanURL(u); cleaned != "" {
+					return cleaned
+				}
+			}
+		}
+	}
+	return ""
+}
+
 // PrepareReaderHTML resolves inline cid: images, strips scripts, blocks tracking pixels, and optionally blocks remote images.
-func PrepareReaderHTML(msg models.MailMessage, blockTrackers, blockRemoteImages bool) (string, int) {
+// Returns (preparedHTML, blockedTrackerCount, blockedRemoteImageCount).
+func PrepareReaderHTML(msg models.MailMessage, blockTrackers, blockRemoteImages bool) (string, int, int) {
 	htmlStr := msg.HTMLBody
 	if strings.TrimSpace(htmlStr) == "" {
-		return "", 0
+		return "", 0, 0
 	}
 	htmlStr = reScriptTag.ReplaceAllString(htmlStr, "")
 
@@ -101,8 +158,11 @@ func PrepareReaderHTML(msg models.MailMessage, blockTrackers, blockRemoteImages 
 		blockedCount = len(matches)
 		htmlStr = reTrackerImg.ReplaceAllString(htmlStr, "")
 	}
+	blockedRemoteCount := 0
 	if blockRemoteImages {
+		matches := reRemoteImg.FindAllString(htmlStr, -1)
+		blockedRemoteCount = len(matches)
 		htmlStr = reRemoteImg.ReplaceAllString(htmlStr, `${1}data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==${3}`)
 	}
-	return htmlStr, blockedCount
+	return htmlStr, blockedCount, blockedRemoteCount
 }

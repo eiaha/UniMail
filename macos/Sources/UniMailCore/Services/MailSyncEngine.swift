@@ -160,7 +160,7 @@ public actor MailSyncEngine {
     // MARK: - Account Sync
 
     @discardableResult
-    public func syncAccount(_ account: MailAccount, maxMessagesPerFolder: Int = 200) async throws -> SyncAccountOutcome {
+    public func syncAccount(_ account: MailAccount, maxMessagesPerFolder: Int = 500) async throws -> SyncAccountOutcome {
         if account.isDemo {
             var updated = account
             updated.lastSyncDate = Date()
@@ -211,8 +211,10 @@ public actor MailSyncEngine {
             }
             try await store.upsertFolders(syncedFolders)
 
-            let priorityRoles: Set<FolderRole> = [.inbox, .sent, .drafts, .archive, .trash]
-            let targetFolders = syncedFolders.filter { priorityRoles.contains($0.role) }
+            let priorityRoles: Set<FolderRole> = [.inbox, .sent, .drafts, .archive, .trash, .junk]
+            let primaryFolders = syncedFolders.filter { priorityRoles.contains($0.role) }
+            let customFolders = Array(syncedFolders.filter { !priorityRoles.contains($0.role) }.prefix(80))
+            let targetFolders = primaryFolders + customFolders
 
             for var folder in targetFolders {
                 do {
@@ -241,7 +243,15 @@ public actor MailSyncEngine {
 
                     let allUIDs = try await client.searchAllUIDs(afterUID: 0)
                     let existingUIDs = (try? await store.existingMessageUIDs(inFolderId: folder.id)) ?? []
-                    let targetWindow = folder.role == .inbox ? maxMessagesPerFolder : min(maxMessagesPerFolder, 80)
+                    let targetWindow: Int
+                    switch folder.role {
+                    case .inbox:
+                        targetWindow = maxMessagesPerFolder
+                    case .sent, .drafts, .archive, .trash, .junk:
+                        targetWindow = min(maxMessagesPerFolder, 300)
+                    default:
+                        targetWindow = min(maxMessagesPerFolder, 200)
+                    }
                     let windowUIDs = Array(allUIDs.suffix(targetWindow))
                     let prevHighest = folder.highestUID
                     let recentUIDs = windowUIDs.filter { !existingUIDs.contains($0) }

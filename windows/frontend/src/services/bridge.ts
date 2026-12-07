@@ -1,6 +1,7 @@
 import {
   AppPreferences,
   AttachmentCatalogItem,
+  AttachmentPreviewResult,
   BootstrapPayload,
   ContactSummary,
   CorrespondenceResult,
@@ -94,6 +95,8 @@ export const api = {
     filter: string;
   }) => invoke<MailMessage[]>('QueryMessages', req),
   getMessageDetail: (messageId: string) => invoke<MessageDetailResult | null>('GetMessageDetail', messageId),
+  getMessageDetailWithImages: (messageId: string) =>
+    invoke<MessageDetailResult | null>('GetMessageDetailWithImages', messageId),
   getCorrespondence: (messageId: string) => invoke<CorrespondenceResult>('GetCorrespondence', messageId),
   buildQuotedReply: (messageId: string, style: 'reply' | 'forward') =>
     invoke<QuotedBuildResult>('BuildQuotedReply', messageId, style),
@@ -114,6 +117,8 @@ export const api = {
   saveDraft: (req: SendEmailRequest) => invoke<string>('SaveDraft', req),
 
   getAttachmentCatalog: () => invoke<AttachmentCatalogItem[]>('GetAttachmentCatalog'),
+  getAttachmentPreview: (attachmentId: string) =>
+    invoke<AttachmentPreviewResult | null>('GetAttachmentPreview', attachmentId),
   saveAttachmentToDisk: (attachmentId: string) => invoke<string>('SaveAttachmentToDisk', attachmentId),
   saveAllAttachments: (messageId: string) => invoke<number>('SaveAllAttachments', messageId),
   exportMessageEML: (messageId: string) => invoke<string>('ExportMessageEML', messageId),

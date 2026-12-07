@@ -71,6 +71,274 @@ function normalizeThreadSubj(s: string): string {
   return s.toLowerCase().replace(/^((re|fw|fwd|回复|转发)\s*[:：]\s*)+/i, '').trim();
 }
 
+interface RowHandlers {
+  onClick: (msg: MailMessage, e: React.MouseEvent) => void;
+  onDoubleClick: (msg: MailMessage, e: React.MouseEvent) => void;
+  onContextMenu: (msg: MailMessage, e: React.MouseEvent) => void;
+  onToggleCheck: (id: string, shiftKey: boolean) => void;
+  onResumeDraft: (msg: MailMessage) => void;
+  onToggleRead: (msg: MailMessage) => void;
+  onToggleStar: (msg: MailMessage) => void;
+  onArchive: (msg: MailMessage) => void;
+  onDelete: (msg: MailMessage) => void;
+  onCopyHighlight: (hl: SmartHighlight, e: React.MouseEvent) => void;
+}
+
+interface MessageRowProps {
+  msg: MailMessage;
+  accColor: string;
+  accTag: string;
+  isChecked: boolean;
+  isSelected: boolean;
+  multiMode: boolean;
+  density: AppPreferences['listDensity'];
+  titleFirst: AppPreferences['listTitleFirst'];
+  showAvatars: boolean;
+  showAccountBadges: boolean;
+  previewLines: number;
+  showHighlights: boolean;
+  timeLabel: string;
+  copiedHighlightId: string | null;
+  draftBadgeLabel: string;
+  editDraftLabel: string;
+  markUnreadLabel: string;
+  markReadLabel: string;
+  unstarLabel: string;
+  starLabel: string;
+  archiveLabel: string;
+  deleteLabel: string;
+  copiedLabel: string;
+  unknownSenderLabel: string;
+  handlersRef: React.MutableRefObject<RowHandlers>;
+}
+
+const MessageRow: React.FC<MessageRowProps> = React.memo(({
+  msg,
+  accColor,
+  accTag,
+  isChecked,
+  isSelected,
+  multiMode,
+  density,
+  titleFirst,
+  showAvatars,
+  showAccountBadges,
+  previewLines,
+  showHighlights,
+  timeLabel,
+  copiedHighlightId,
+  draftBadgeLabel,
+  editDraftLabel,
+  markUnreadLabel,
+  markReadLabel,
+  unstarLabel,
+  starLabel,
+  archiveLabel,
+  deleteLabel,
+  copiedLabel,
+  unknownSenderLabel,
+  handlersRef,
+}) => {
+  const senderName = msg.from.name || msg.from.address || unknownSenderLabel;
+  const primaryLine = titleFirst === 'subject' ? msg.subject : senderName;
+  const secondaryLine = titleFirst === 'subject' ? senderName : msg.subject;
+
+  return (
+    <div
+      data-msg-id={msg.id}
+      draggable
+      onDragStart={(e) => {
+        e.dataTransfer.setData('text/unimail-message-id', msg.id);
+        e.dataTransfer.effectAllowed = 'move';
+      }}
+      className={`msg-row density-${density} ${!msg.isRead ? 'unread' : ''}`}
+      style={
+        isSelected
+          ? {
+              background: `${accColor}1c`,
+              borderColor: `${accColor}48`,
+            }
+          : undefined
+      }
+      onClick={(e) => handlersRef.current.onClick(msg, e)}
+      onDoubleClick={(e) => handlersRef.current.onDoubleClick(msg, e)}
+      onContextMenu={(e) => handlersRef.current.onContextMenu(msg, e)}
+    >
+      {!multiMode && (
+        <div className="msg-row-quick-actions" onClick={(e) => e.stopPropagation()}>
+          {msg.folderRole === 'drafts' && (
+            <button
+              type="button"
+              className="msg-row-quick-btn"
+              title={editDraftLabel}
+              onClick={() => handlersRef.current.onResumeDraft(msg)}
+            >
+              <Edit3 size={12} />
+            </button>
+          )}
+          <button
+            type="button"
+            className="msg-row-quick-btn"
+            title={msg.isRead ? markUnreadLabel : markReadLabel}
+            onClick={() => handlersRef.current.onToggleRead(msg)}
+          >
+            {msg.isRead ? <Mail size={12} /> : <MailOpen size={12} />}
+          </button>
+          <button
+            type="button"
+            className="msg-row-quick-btn"
+            title={msg.isStarred ? unstarLabel : starLabel}
+            onClick={() => handlersRef.current.onToggleStar(msg)}
+          >
+            <Star
+              size={12}
+              fill={msg.isStarred ? '#f59e0b' : 'none'}
+              color={msg.isStarred ? '#f59e0b' : 'currentColor'}
+            />
+          </button>
+          <button
+            type="button"
+            className="msg-row-quick-btn"
+            title={archiveLabel}
+            onClick={() => handlersRef.current.onArchive(msg)}
+          >
+            <Archive size={12} />
+          </button>
+          <button
+            type="button"
+            className="msg-row-quick-btn danger"
+            title={deleteLabel}
+            onClick={() => handlersRef.current.onDelete(msg)}
+          >
+            <Trash2 size={12} />
+          </button>
+        </div>
+      )}
+
+      <div className="msg-gutter">
+        {multiMode ? (
+          <input
+            type="checkbox"
+            checked={isChecked}
+            onChange={() => {}}
+            onClick={(e) => {
+              e.stopPropagation();
+              handlersRef.current.onToggleCheck(msg.id, e.shiftKey);
+            }}
+          />
+        ) : (
+          <>
+            <button
+              type="button"
+              className={`gutter-btn ${!msg.isRead ? 'visible' : ''}`}
+              title={msg.isRead ? markUnreadLabel : markReadLabel}
+              onClick={(e) => {
+                e.stopPropagation();
+                handlersRef.current.onToggleRead(msg);
+              }}
+            >
+              {!msg.isRead ? (
+                <span className="unread-dot" style={{ background: accColor }} />
+              ) : (
+                <MailOpen size={11} style={{ color: 'var(--ink-3)' }} />
+              )}
+            </button>
+            <button
+              type="button"
+              className={`gutter-btn ${msg.isStarred ? 'visible' : ''}`}
+              title={msg.isStarred ? unstarLabel : starLabel}
+              onClick={(e) => {
+                e.stopPropagation();
+                handlersRef.current.onToggleStar(msg);
+              }}
+            >
+              <Star
+                size={12}
+                fill={msg.isStarred ? '#f59e0b' : 'none'}
+                color={msg.isStarred ? '#f59e0b' : 'var(--ink-3)'}
+              />
+            </button>
+          </>
+        )}
+      </div>
+
+      {showAvatars && (
+        <div
+          className="avatar-circle"
+          style={{ width: 28, height: 28, fontSize: 11, background: `${accColor}1f`, color: accColor, marginTop: 2 }}
+        >
+          {senderName.slice(0, 1).toUpperCase()}
+        </div>
+      )}
+
+      <div className="msg-body-col">
+        <div className="msg-top-line">
+          <span className="msg-sender">
+            {msg.folderRole === 'drafts' && (
+              <span style={{ color: '#e5484d', fontSize: 11, fontWeight: 700, marginRight: 5 }}>
+                [{draftBadgeLabel}]
+              </span>
+            )}
+            {primaryLine}
+          </span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+            {msg.hasAttachments && <Paperclip size={11} style={{ color: 'var(--ink-3)' }} />}
+            <span className="msg-time" style={!msg.isRead ? { color: accColor, fontWeight: 600 } : undefined}>
+              {timeLabel}
+            </span>
+          </div>
+        </div>
+
+        <div className="msg-subject-line">
+          <span className="msg-subject">{secondaryLine}</span>
+          {showAccountBadges && accTag && (
+            <span className="msg-provider-mini">
+              <span style={{ width: 4.5, height: 4.5, borderRadius: '50%', background: accColor, opacity: 0.85 }} />
+              <span>{accTag}</span>
+            </span>
+          )}
+        </div>
+
+        {previewLines > 0 && msg.snippet && (
+          <div className="msg-snippet" style={{ WebkitLineClamp: previewLines }}>
+            {msg.snippet}
+          </div>
+        )}
+
+        {showHighlights && msg.highlights && msg.highlights.length > 0 && (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
+            {msg.highlights.slice(0, 1).map((hl) => {
+              const isCopied = copiedHighlightId === hl.id;
+              const cls = isCopied
+                ? 'copied'
+                : hl.kind === 'verificationCode'
+                  ? 'otp'
+                  : hl.kind === 'trackingNumber'
+                    ? 'track'
+                    : 'amount';
+              return (
+                <button
+                  key={hl.id}
+                  type="button"
+                  className={`smart-pill ${cls}`}
+                  style={{ padding: '1px 7px', fontSize: 10.5 }}
+                  onClick={(e) => handlersRef.current.onCopyHighlight(hl, e)}
+                >
+                  {isCopied ? <Check size={9} /> : <Copy size={9} />}
+                  <span>{isCopied ? copiedLabel : hl.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+});
+
+const INITIAL_RENDER_WINDOW = 120;
+const RENDER_WINDOW_STEP = 120;
+
 export const MessageList: React.FC<MessageListProps> = React.memo(({
   width,
   title,
@@ -115,7 +383,13 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [searchFocused, setSearchFocused] = useState(false);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
+  const [renderLimit, setRenderLimit] = useState(INITIAL_RENDER_WINDOW);
   const listScrollRef = useRef<HTMLDivElement>(null);
+
+  // Reset progressive render window when switching mailbox/filter/search so initial paint is instant
+  useEffect(() => {
+    setRenderLimit(INITIAL_RENDER_WINDOW);
+  }, [title, filter, searchText, accountFilterId, ascending]);
 
   // Auto-scroll active message row into view on keyboard ↑/↓, j/k, Shift+↑/↓ navigation
   useEffect(() => {
@@ -203,6 +477,41 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
   // Keep visual top-to-bottom order synced for Shift+Click & Shift+Arrow range selection
   const orderedIds = useMemo(() => grouped.flatMap((g) => g.items.map((m) => m.id)), [grouped]);
   visibleIdsRef.current = orderedIds;
+
+  // Ensure keyboard selection beyond current progressive window expands immediately
+  useEffect(() => {
+    if (!selectedId) return;
+    const idx = orderedIds.indexOf(selectedId);
+    if (idx >= renderLimit) {
+      setRenderLimit(idx + 40);
+    }
+  }, [selectedId, orderedIds, renderLimit]);
+
+  // Slice grouped messages to progressive render window (120 rows at a time)
+  const visibleGroups = useMemo(() => {
+    if (displayedMessages.length <= renderLimit) return grouped;
+    const out: Array<{ label: string; items: MailMessage[] }> = [];
+    let remaining = renderLimit;
+    for (const g of grouped) {
+      if (remaining <= 0) break;
+      if (g.items.length <= remaining) {
+        out.push(g);
+        remaining -= g.items.length;
+      } else {
+        out.push({ label: g.label, items: g.items.slice(0, remaining) });
+        remaining = 0;
+      }
+    }
+    return out;
+  }, [grouped, displayedMessages.length, renderLimit]);
+
+  const handleListScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    if (renderLimit >= displayedMessages.length) return;
+    const el = e.currentTarget;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 360) {
+      setRenderLimit((prev) => Math.min(displayedMessages.length, prev + RENDER_WINDOW_STEP));
+    }
+  };
 
   const hasActiveFilter = Boolean(searchText.trim() || filter !== 'all' || accountFilterId);
 
@@ -444,6 +753,50 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
 
     setCtxMenu({ x: e.clientX, y: e.clientY, items });
   };
+
+  const rowHandlersRef = useRef<RowHandlers>({
+    onClick: handleRowClick,
+    onDoubleClick: (msg, e) => {
+      if (e.shiftKey || e.ctrlKey || e.metaKey || multiMode) return;
+      if (msg.folderRole === 'drafts') onResumeDraft(msg);
+      else onOpenStandalone(msg);
+    },
+    onContextMenu: openRowContextMenu,
+    onToggleCheck: toggleCheck,
+    onResumeDraft,
+    onToggleRead,
+    onToggleStar,
+    onArchive,
+    onDelete,
+    onCopyHighlight: handleCopy,
+  });
+  rowHandlersRef.current = {
+    onClick: handleRowClick,
+    onDoubleClick: (msg, e) => {
+      if (e.shiftKey || e.ctrlKey || e.metaKey || multiMode) return;
+      if (msg.folderRole === 'drafts') onResumeDraft(msg);
+      else onOpenStandalone(msg);
+    },
+    onContextMenu: openRowContextMenu,
+    onToggleCheck: toggleCheck,
+    onResumeDraft,
+    onToggleRead,
+    onToggleStar,
+    onArchive,
+    onDelete,
+    onCopyHighlight: handleCopy,
+  };
+
+  const draftBadgeLabel = tr('草稿', 'Draft', '下書き');
+  const editDraftLabel = tr('继续编辑草稿', 'Edit Draft', '下書きを編集');
+  const markUnreadLabel = t('标为未读');
+  const markReadLabel = t('标为已读');
+  const unstarLabel = t('取消星标');
+  const starLabel = t('加星标');
+  const archiveLabel = t('归档');
+  const deleteLabel = t('删除');
+  const copiedLabel = t('已复制');
+  const unknownSenderLabel = t('未知发件人');
 
   return (
     <section className="list-pane" aria-label={title} style={width ? { width } : undefined}>
@@ -783,226 +1136,75 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
         )}
       </div>
 
-      <div className="list-scroll" ref={listScrollRef}>
+      <div className="list-scroll" ref={listScrollRef} onScroll={handleListScroll}>
         {displayedMessages.length === 0 ? (
           <div style={{ textAlign: 'center', padding: '56px 18px', color: 'var(--ink-3)' }}>
             <Mail size={30} style={{ opacity: 0.35, marginBottom: 8 }} />
             <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--ink-2)' }}>{t('当前视图暂无邮件')}</div>
           </div>
         ) : (
-          grouped.map((g) => (
-            <div key={g.label || 'all'}>
-              {g.label && <div className="date-group-label">{g.label}</div>}
-              {g.items.map((msg) => {
-                const acc = accountMap[msg.accountId];
-                const accColor = acc ? ACCOUNT_COLOR_HEX[acc.color] ?? '#0071e3' : '#0071e3';
-                const isChecked = checkedSet.has(msg.id);
-                const isSelected = isChecked || (!multiMode && selectedId === msg.id);
-                const senderName = msg.from.name || msg.from.address || t('未知发件人');
-                const primaryLine = prefs.listTitleFirst === 'subject' ? msg.subject : senderName;
-                const secondaryLine = prefs.listTitleFirst === 'subject' ? senderName : msg.subject;
-
-                return (
-                  <div
-                    key={msg.id}
-                    data-msg-id={msg.id}
-                    draggable
-                    onDragStart={(e) => {
-                      e.dataTransfer.setData('text/unimail-message-id', msg.id);
-                      e.dataTransfer.effectAllowed = 'move';
-                    }}
-                    className={`msg-row density-${prefs.listDensity} ${!msg.isRead ? 'unread' : ''}`}
-                    style={
-                      isSelected
-                        ? {
-                            background: `${accColor}1c`,
-                            borderColor: `${accColor}48`,
-                          }
-                        : undefined
-                    }
-                    onClick={(e) => handleRowClick(msg, e)}
-                    onDoubleClick={(e) => {
-                      if (e.shiftKey || e.ctrlKey || e.metaKey || multiMode) return;
-                      if (msg.folderRole === 'drafts') onResumeDraft(msg);
-                      else onOpenStandalone(msg);
-                    }}
-                    onContextMenu={(e) => openRowContextMenu(msg, e)}
-                  >
-                    {/* Floating Trailing Hover Quick-Actions (outside multi-select) */}
-                    {!multiMode && (
-                      <div className="msg-row-quick-actions" onClick={(e) => e.stopPropagation()}>
-                        {msg.folderRole === 'drafts' && (
-                          <button
-                            type="button"
-                            className="msg-row-quick-btn"
-                            title={tr('继续编辑草稿', 'Edit Draft', '下書きを編集')}
-                            onClick={() => onResumeDraft(msg)}
-                          >
-                            <Edit3 size={12} />
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          className="msg-row-quick-btn"
-                          title={msg.isRead ? t('标为未读') : t('标为已读')}
-                          onClick={() => onToggleRead(msg)}
-                        >
-                          {msg.isRead ? <Mail size={12} /> : <MailOpen size={12} />}
-                        </button>
-                        <button
-                          type="button"
-                          className="msg-row-quick-btn"
-                          title={msg.isStarred ? t('取消星标') : t('加星标')}
-                          onClick={() => onToggleStar(msg)}
-                        >
-                          <Star
-                            size={12}
-                            fill={msg.isStarred ? '#f59e0b' : 'none'}
-                            color={msg.isStarred ? '#f59e0b' : 'currentColor'}
-                          />
-                        </button>
-                        <button
-                          type="button"
-                          className="msg-row-quick-btn"
-                          title={t('归档')}
-                          onClick={() => onArchive(msg)}
-                        >
-                          <Archive size={12} />
-                        </button>
-                        <button
-                          type="button"
-                          className="msg-row-quick-btn danger"
-                          title={t('删除')}
-                          onClick={() => onDelete(msg)}
-                        >
-                          <Trash2 size={12} />
-                        </button>
-                      </div>
-                    )}
-
-                    {/* Quiet 2-button left gutter matching macOS */}
-                    <div className="msg-gutter">
-                      {multiMode ? (
-                        <input
-                          type="checkbox"
-                          checked={isChecked}
-                          onChange={() => {}}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            toggleCheck(msg.id, e.shiftKey);
-                          }}
-                        />
-                      ) : (
-                        <>
-                          <button
-                            type="button"
-                            className={`gutter-btn ${!msg.isRead ? 'visible' : ''}`}
-                            title={msg.isRead ? t('标为未读') : t('标为已读')}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onToggleRead(msg);
-                            }}
-                          >
-                            {!msg.isRead ? (
-                              <span className="unread-dot" style={{ background: accColor }} />
-                            ) : (
-                              <MailOpen size={11} style={{ color: 'var(--ink-3)' }} />
-                            )}
-                          </button>
-                          <button
-                            type="button"
-                            className={`gutter-btn ${msg.isStarred ? 'visible' : ''}`}
-                            title={msg.isStarred ? t('取消星标') : t('加星标')}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onToggleStar(msg);
-                            }}
-                          >
-                            <Star
-                              size={12}
-                              fill={msg.isStarred ? '#f59e0b' : 'none'}
-                              color={msg.isStarred ? '#f59e0b' : 'var(--ink-3)'}
-                            />
-                          </button>
-                        </>
-                      )}
-                    </div>
-
-                    {prefs.showListAvatars && (
-                      <div
-                        className="avatar-circle"
-                        style={{ width: 28, height: 28, fontSize: 11, background: `${accColor}1f`, color: accColor, marginTop: 2 }}
-                      >
-                        {senderName.slice(0, 1).toUpperCase()}
-                      </div>
-                    )}
-
-                    <div className="msg-body-col">
-                      <div className="msg-top-line">
-                        <span className="msg-sender">
-                          {msg.folderRole === 'drafts' && (
-                            <span style={{ color: '#e5484d', fontSize: 11, fontWeight: 700, marginRight: 5 }}>
-                              [{tr('草稿', 'Draft', '下書き')}]
-                            </span>
-                          )}
-                          {primaryLine}
-                        </span>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
-                          {msg.hasAttachments && <Paperclip size={11} style={{ color: 'var(--ink-3)' }} />}
-                          <span className="msg-time" style={!msg.isRead ? { color: accColor, fontWeight: 600 } : undefined}>
-                            {formatShortTime(msg.date)}
-                          </span>
-                        </div>
-                      </div>
-
-                      <div className="msg-subject-line">
-                        <span className="msg-subject">{secondaryLine}</span>
-                        {prefs.showAccountBadges && acc && (
-                          <span className="msg-provider-mini">
-                            <span style={{ width: 4.5, height: 4.5, borderRadius: '50%', background: accColor, opacity: 0.85 }} />
-                            <span>{shortAccountTag(acc)}</span>
-                          </span>
-                        )}
-                      </div>
-
-                      {prefs.listPreviewLines > 0 && msg.snippet && (
-                        <div className="msg-snippet" style={{ WebkitLineClamp: prefs.listPreviewLines }}>
-                          {msg.snippet}
-                        </div>
-                      )}
-
-                      {prefs.showListHighlights && msg.highlights && msg.highlights.length > 0 && (
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
-                          {msg.highlights.slice(0, 1).map((hl) => {
-                            const cls =
-                              copiedId === hl.id
-                                ? 'copied'
-                                : hl.kind === 'verificationCode'
-                                  ? 'otp'
-                                  : hl.kind === 'trackingNumber'
-                                    ? 'track'
-                                    : 'amount';
-                            return (
-                              <button
-                                key={hl.id}
-                                type="button"
-                                className={`smart-pill ${cls}`}
-                                style={{ padding: '1px 7px', fontSize: 10.5 }}
-                                onClick={(e) => handleCopy(hl, e)}
-                              >
-                                {copiedId === hl.id ? <Check size={9} /> : <Copy size={9} />}
-                                <span>{copiedId === hl.id ? t('已复制') : hl.label}</span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          ))
+          <>
+            {visibleGroups.map((g) => (
+              <div key={g.label || 'all'}>
+                {g.label && <div className="date-group-label">{g.label}</div>}
+                {g.items.map((msg) => {
+                  const acc = accountMap[msg.accountId];
+                  const accColor = acc ? ACCOUNT_COLOR_HEX[acc.color] ?? '#0071e3' : '#0071e3';
+                  const accTag = acc ? shortAccountTag(acc) : '';
+                  const isChecked = checkedSet.has(msg.id);
+                  const isSelected = isChecked || (!multiMode && selectedId === msg.id);
+                  const rowCopiedId =
+                    copiedId && msg.highlights?.some((h) => h.id === copiedId) ? copiedId : null;
+                  return (
+                    <MessageRow
+                      key={msg.id}
+                      msg={msg}
+                      accColor={accColor}
+                      accTag={accTag}
+                      isChecked={isChecked}
+                      isSelected={isSelected}
+                      multiMode={multiMode}
+                      density={prefs.listDensity}
+                      titleFirst={prefs.listTitleFirst}
+                      showAvatars={prefs.showListAvatars}
+                      showAccountBadges={prefs.showAccountBadges}
+                      previewLines={prefs.listPreviewLines}
+                      showHighlights={prefs.showListHighlights}
+                      timeLabel={formatShortTime(msg.date)}
+                      copiedHighlightId={rowCopiedId}
+                      draftBadgeLabel={draftBadgeLabel}
+                      editDraftLabel={editDraftLabel}
+                      markUnreadLabel={markUnreadLabel}
+                      markReadLabel={markReadLabel}
+                      unstarLabel={unstarLabel}
+                      starLabel={starLabel}
+                      archiveLabel={archiveLabel}
+                      deleteLabel={deleteLabel}
+                      copiedLabel={copiedLabel}
+                      unknownSenderLabel={unknownSenderLabel}
+                      handlersRef={rowHandlersRef}
+                    />
+                  );
+                })}
+              </div>
+            ))}
+            {renderLimit < displayedMessages.length && (
+              <div style={{ padding: '6px 8px 4px', textAlign: 'center' }}>
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ width: '100%', fontSize: 11.5, color: 'var(--ink-2)' }}
+                  onClick={() => setRenderLimit((prev) => Math.min(displayedMessages.length, prev + RENDER_WINDOW_STEP))}
+                >
+                  {tr(
+                    `显示更多（已渲染 ${renderLimit} / ${displayedMessages.length} 封）`,
+                    `Show more (${renderLimit} / ${displayedMessages.length})`,
+                    `さらに表示 (${renderLimit} / ${displayedMessages.length} 件)`,
+                  )}
+                </button>
+              </div>
+            )}
+          </>
         )}
 
         {canLoadOlder && (

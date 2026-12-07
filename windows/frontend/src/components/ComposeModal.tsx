@@ -1,11 +1,11 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   X, Send, Paperclip, FileCode2, Save, Trash2, Bold, Italic, Underline,
   Strikethrough, List, ListOrdered, Link2, Quote, Table2, RemoveFormatting,
-  Palette, AlertTriangle, UploadCloud, Check,
+  Palette, AlertTriangle, UploadCloud, Check, Star,
 } from 'lucide-react';
 import {
-  ComposeDraftInit, EmailAddress, MailAccount, MailTemplate, OutgoingAttachment, SendEmailRequest,
+  ComposeDraftInit, ContactSummary, EmailAddress, MailAccount, MailTemplate, OutgoingAttachment, SendEmailRequest,
 } from '../types/mail';
 import { api } from '../services/bridge';
 import { useI18n } from '../i18n';
@@ -14,6 +14,7 @@ interface ComposeModalProps {
   init: ComposeDraftInit;
   accounts: MailAccount[];
   templates: MailTemplate[];
+  contacts?: ContactSummary[];
   undoSendDelay: number;
   onClose: () => void;
   onSent: (msg: string) => void;
@@ -35,10 +36,43 @@ function plainToInitialHTML(text: string): string {
 const TokenInput: React.FC<{
   label: string;
   tokens: EmailAddress[];
+  contacts: ContactSummary[];
   onChange: (next: EmailAddress[]) => void;
   placeholder?: string;
-}> = ({ label, tokens, onChange, placeholder }) => {
+}> = ({ label, tokens, contacts, onChange, placeholder }) => {
   const [draft, setDraft] = useState('');
+  const [focused, setFocused] = useState(false);
+  const [activeIdx, setActiveIdx] = useState(0);
+
+  const suggestions = useMemo(() => {
+    const q = draft.trim().toLowerCase();
+    if (!focused || !q || contacts.length === 0) return [];
+    const existing = new Set(tokens.map((t) => t.address.toLowerCase()));
+    return contacts
+      .filter((c) => {
+        const addr = c.address.toLowerCase();
+        if (existing.has(addr)) return false;
+        return addr.includes(q) || (c.name || '').toLowerCase().includes(q);
+      })
+      .sort((a, b) => {
+        if (a.isVip !== b.isVip) return a.isVip ? -1 : 1;
+        return b.messageCount - a.messageCount;
+      })
+      .slice(0, 7);
+  }, [draft, focused, contacts, tokens]);
+
+  useEffect(() => {
+    setActiveIdx(0);
+  }, [draft]);
+
+  const pickContact = (c: ContactSummary) => {
+    const exists = tokens.some((t) => t.address.toLowerCase() === c.address.toLowerCase());
+    if (!exists) {
+      onChange([...tokens, { name: c.name || '', address: c.address }]);
+    }
+    setDraft('');
+    setActiveIdx(0);
+  };
 
   const commit = (raw: string) => {
     const parts = raw
@@ -58,7 +92,7 @@ const TokenInput: React.FC<{
   };
 
   return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 14px', borderBottom: '1px solid var(--hairline)' }}>
+    <div style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 8, padding: '6px 14px', borderBottom: '1px solid var(--hairline)' }}>
       <span style={{ width: 54, fontSize: 12.5, color: 'var(--ink-3)', flexShrink: 0 }}>{label}</span>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, flex: 1, alignItems: 'center' }}>
         {tokens.map((t) => {
@@ -94,9 +128,36 @@ const TokenInput: React.FC<{
           value={draft}
           placeholder={tokens.length === 0 ? placeholder : ''}
           style={{ border: 'none', outline: 'none', background: 'transparent', color: 'var(--ink)', fontSize: 13, flex: 1, minWidth: 140 }}
+          onFocus={() => setFocused(true)}
           onChange={(e) => setDraft(e.target.value)}
-          onBlur={() => commit(draft)}
+          onBlur={() => {
+            setFocused(false);
+            commit(draft);
+          }}
           onKeyDown={(e) => {
+            if (suggestions.length > 0) {
+              if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                setActiveIdx((i) => (i + 1) % suggestions.length);
+                return;
+              }
+              if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                setActiveIdx((i) => (i - 1 + suggestions.length) % suggestions.length);
+                return;
+              }
+              if (e.key === 'Enter' || e.key === 'Tab') {
+                e.preventDefault();
+                pickContact(suggestions[activeIdx] ?? suggestions[0]);
+                return;
+              }
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                e.stopPropagation();
+                setFocused(false);
+                return;
+              }
+            }
             if (e.key === 'Enter' || e.key === ',' || e.key === 'Tab') {
               if (draft.trim()) {
                 e.preventDefault();
@@ -108,6 +169,46 @@ const TokenInput: React.FC<{
           }}
         />
       </div>
+
+      {suggestions.length > 0 && (
+        <div className="compose-autocomplete">
+          {suggestions.map((c, idx) => (
+            <button
+              key={c.address}
+              type="button"
+              className={`compose-ac-item ${idx === activeIdx ? 'active' : ''}`}
+              onMouseDown={(e) => {
+                e.preventDefault();
+                pickContact(c);
+              }}
+              onMouseEnter={() => setActiveIdx(idx)}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
+                <div
+                  className="avatar-circle"
+                  style={{ width: 22, height: 22, fontSize: 10.5, background: 'var(--accent-soft)', color: 'var(--accent)' }}
+                >
+                  {(c.name || c.address).slice(0, 1).toUpperCase()}
+                </div>
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: 4 }}>
+                    <span>{c.name || c.address}</span>
+                    {c.isVip && <Star size={10} fill="#f59e0b" color="#f59e0b" />}
+                  </div>
+                  {c.name && (
+                    <div style={{ fontSize: 11, color: 'var(--ink-3)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {c.address}
+                    </div>
+                  )}
+                </div>
+              </div>
+              <span style={{ fontSize: 10.5, color: 'var(--ink-3)', flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}>
+                {c.messageCount}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 };
@@ -118,6 +219,7 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
   init,
   accounts,
   templates,
+  contacts = [],
   undoSendDelay,
   onClose,
   onSent,
@@ -577,7 +679,7 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
         {/* Recipients & Subject */}
         <div>
           <div style={{ position: 'relative' }}>
-            <TokenInput label={t('收件人')} tokens={to} onChange={(v) => { setTo(v); markDirty(); }} placeholder={t('输入邮箱地址后按回车或逗号确认')} />
+            <TokenInput label={t('收件人')} tokens={to} contacts={contacts} onChange={(v) => { setTo(v); markDirty(); }} placeholder={t('输入姓名或邮箱地址，回车确认')} />
             {!showCcBcc && (
               <button
                 type="button"
@@ -590,8 +692,8 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
           </div>
           {showCcBcc && (
             <>
-              <TokenInput label={t('抄送')} tokens={cc} onChange={(v) => { setCc(v); markDirty(); }} placeholder={t('抄送邮箱...')} />
-              <TokenInput label={t('密送')} tokens={bcc} onChange={(v) => { setBcc(v); markDirty(); }} placeholder={t('密送邮箱...')} />
+              <TokenInput label={t('抄送')} tokens={cc} contacts={contacts} onChange={(v) => { setCc(v); markDirty(); }} placeholder={t('抄送邮箱...')} />
+              <TokenInput label={t('密送')} tokens={bcc} contacts={contacts} onChange={(v) => { setBcc(v); markDirty(); }} placeholder={t('密送邮箱...')} />
             </>
           )}
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '7px 14px', borderBottom: '1px solid var(--hairline)' }}>

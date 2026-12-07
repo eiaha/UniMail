@@ -240,9 +240,34 @@ func TestVaultSQLiteRulesAndMCP14Tools(t *testing.T) {
 	}
 }
 
+func TestUnsubscribeAndRemoteImageBlocking(t *testing.T) {
+	html := `<html><body><p>Welcome!</p><img src="https://cdn.example.com/banner.png"><img width="1" height="1" src="https://track.example.com/pixel.gif"><a href="https://news.example.com/optout?u=1&amp;t=2">点击退订邮件</a></body></html>`
+	u := services.ExtractUnsubscribeURL(html, "")
+	if u != "https://news.example.com/optout?u=1&t=2" {
+		t.Fatalf("unexpected unsubscribe url: %q", u)
+	}
+	uText := services.ExtractUnsubscribeURL("", "To unsubscribe visit https://example.org/unsubscribe/abc.")
+	if uText != "https://example.org/unsubscribe/abc" {
+		t.Fatalf("unexpected plain-text unsubscribe url: %q", uText)
+	}
+
+	msg := models.MailMessage{HTMLBody: html}
+	outBlocked, trackers, remoteImgs := services.PrepareReaderHTML(msg, true, true)
+	if trackers != 1 || remoteImgs != 1 {
+		t.Fatalf("expected 1 tracker & 1 remote image blocked, got trackers=%d remote=%d", trackers, remoteImgs)
+	}
+	if strings.Contains(outBlocked, "cdn.example.com/banner.png") {
+		t.Fatalf("expected remote image src to be replaced when blockRemoteImages=true")
+	}
+	outAllowed, _, remoteImgs2 := services.PrepareReaderHTML(msg, true, false)
+	if remoteImgs2 != 0 || !strings.Contains(outAllowed, "cdn.example.com/banner.png") {
+		t.Fatalf("expected remote image allowed when blockRemoteImages=false")
+	}
+}
+
 func TestUpdaterVersionComparison(t *testing.T) {
-	if models.AppVersion != "3.8.7" || models.AppBuild != 40 {
-		t.Fatalf("expected version 3.8.7 build 40, got %s build %d", models.AppVersion, models.AppBuild)
+	if models.AppVersion != "3.9.0" || models.AppBuild != 41 {
+		t.Fatalf("expected version 3.9.0 build 41, got %s build %d", models.AppVersion, models.AppBuild)
 	}
 	prefs := models.DefaultPreferences()
 	if prefs.Language != "system" {
@@ -251,16 +276,16 @@ func TestUpdaterVersionComparison(t *testing.T) {
 	if prefs.UndoSendDelay != 5 {
 		t.Fatalf("expected default UndoSendDelay to be 5, got %d", prefs.UndoSendDelay)
 	}
-	if !services.IsNewerVersion("3.8.8", 40, "3.8.7", 40) {
-		t.Fatal("expected 3.8.8 > 3.8.7")
+	if !services.IsNewerVersion("3.9.1", 41, "3.9.0", 41) {
+		t.Fatal("expected 3.9.1 > 3.9.0")
 	}
-	if !services.IsNewerVersion("3.8.7", 41, "3.8.7", 40) {
-		t.Fatal("expected build 41 > build 40")
+	if !services.IsNewerVersion("3.9.0", 42, "3.9.0", 41) {
+		t.Fatal("expected build 42 > build 41")
 	}
-	if services.IsNewerVersion("3.8.7", 40, "3.8.7", 40) {
+	if services.IsNewerVersion("3.9.0", 41, "3.9.0", 41) {
 		t.Fatal("expected same version & build not newer")
 	}
-	if services.IsNewerVersion("3.8.6", 99, "3.8.7", 40) {
+	if services.IsNewerVersion("3.8.7", 99, "3.9.0", 41) {
 		t.Fatal("expected older version not newer")
 	}
 }

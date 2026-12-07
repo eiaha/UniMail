@@ -761,11 +761,13 @@ func (a *App) QueryMessages(req MessageListRequest) ([]models.MailMessage, error
 }
 
 type MessageDetailResult struct {
-	Message             models.MailMessage `json:"message"`
-	PreparedHTML        string             `json:"preparedHtml"`
-	BlockedTrackerCount int                `json:"blockedTrackerCount"`
-	SameSubjectCount    int                `json:"sameSubjectCount"`
-	SameSenderCount     int                `json:"sameSenderCount"`
+	Message                 models.MailMessage `json:"message"`
+	PreparedHTML            string             `json:"preparedHtml"`
+	BlockedTrackerCount     int                `json:"blockedTrackerCount"`
+	BlockedRemoteImageCount int                `json:"blockedRemoteImageCount"`
+	UnsubscribeURL          string             `json:"unsubscribeUrl,omitempty"`
+	SameSubjectCount        int                `json:"sameSubjectCount"`
+	SameSenderCount         int                `json:"sameSenderCount"`
 }
 
 func (a *App) ensureBodyLoaded(msg *models.MailMessage) *models.MailMessage {
@@ -780,7 +782,7 @@ func (a *App) ensureBodyLoaded(msg *models.MailMessage) *models.MailMessage {
 	return msg
 }
 
-func (a *App) GetMessageDetail(messageID string) (*MessageDetailResult, error) {
+func (a *App) getMessageDetailInternal(messageID string, allowRemoteImages bool) (*MessageDetailResult, error) {
 	msg, err := a.store.FetchMessageDetail(messageID)
 	if err != nil || msg == nil {
 		return nil, err
@@ -788,16 +790,29 @@ func (a *App) GetMessageDetail(messageID string) (*MessageDetailResult, error) {
 	msg = a.ensureBodyLoaded(msg)
 	prefs := a.store.LoadPreferences()
 	msg.Highlights = services.ExtractSmartHighlights(msg.Subject, msg.TextBody+"\n"+msg.Snippet)
-	preparedHTML, blocked := services.PrepareReaderHTML(*msg, prefs.BlockTrackers, prefs.BlockRemoteImages)
+	blockRemote := prefs.BlockRemoteImages && !allowRemoteImages
+	preparedHTML, blockedTrackers, blockedRemote := services.PrepareReaderHTML(*msg, prefs.BlockTrackers, blockRemote)
+	unsubURL := services.ExtractUnsubscribeURL(msg.HTMLBody, msg.TextBody)
 	sameSubjCount, sameSenderCount := a.store.CountCorrespondence(msg)
 
 	return &MessageDetailResult{
-		Message:             *msg,
-		PreparedHTML:        preparedHTML,
-		BlockedTrackerCount: blocked,
-		SameSubjectCount:    sameSubjCount,
-		SameSenderCount:     sameSenderCount,
+		Message:                 *msg,
+		PreparedHTML:            preparedHTML,
+		BlockedTrackerCount:     blockedTrackers,
+		BlockedRemoteImageCount: blockedRemote,
+		UnsubscribeURL:          unsubURL,
+		SameSubjectCount:        sameSubjCount,
+		SameSenderCount:         sameSenderCount,
 	}, nil
+}
+
+func (a *App) GetMessageDetail(messageID string) (*MessageDetailResult, error) {
+	return a.getMessageDetailInternal(messageID, false)
+}
+
+// GetMessageDetailWithImages loads the message detail allowing external images for this view without changing global prefs.
+func (a *App) GetMessageDetailWithImages(messageID string) (*MessageDetailResult, error) {
+	return a.getMessageDetailInternal(messageID, true)
 }
 
 type CorrespondenceResult struct {
@@ -1009,6 +1024,72 @@ func (a *App) ComposeFullHTML(userHTML, userPlain, quotedHTML string) string {
 
 func (a *App) GetAttachmentCatalog() ([]models.AttachmentCatalogItem, error) {
 	return a.store.FetchAttachmentCatalog()
+}
+
+type AttachmentPreviewResult struct {
+	ID          string `json:"id"`
+	Filename    string `json:"filename"`
+	MIMEType    string `json:"mimeType"`
+	Size        int    `json:"size"`
+	Kind        string `json:"kind"` // "image" | "text" | "unsupported"
+	DataURL     string `json:"dataUrl,omitempty"`
+	TextContent string `json:"textContent,omitempty"`
+}
+
+func (a *App) GetAttachmentPreview(attachmentID string) (*AttachmentPreviewResult, error) {
+	att, err := a.store.FetchAttachmentBytes(attachmentID)
+	if err != nil || att == nil {
+		return nil, err
+	}
+	ext := strings.ToLower(filepath.Ext(att.Filename))
+	mimeType := strings.ToLower(strings.TrimSpace(att.MIMEType))
+	res := &AttachmentPreviewResult{
+		ID:       att.ID,
+		Filename: att.Filename,
+		MIMEType: att.MIMEType,
+		Size:     len(att.RawData),
+		Kind:     "unsupported",
+	}
+
+	isImage := strings.HasPrefix(mimeType, "image/") ||
+		ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".gif" || ext == ".webp" || ext == ".bmp" || ext == ".svg"
+	if isImage && len(att.RawData) > 0 && len(att.RawData) <= 15*1024*1024 {
+		mt := mimeType
+		if mt == "" || !strings.HasPrefix(mt, "image/") {
+			switch ext {
+			case ".jpg", ".jpeg":
+				mt = "image/jpeg"
+			case ".gif":
+				mt = "image/gif"
+			case ".webp":
+				mt = "image/webp"
+			case ".svg":
+				mt = "image/svg+xml"
+			case ".bmp":
+				mt = "image/bmp"
+			default:
+				mt = "image/png"
+			}
+		}
+		res.Kind = "image"
+		res.MIMEType = mt
+		res.DataURL = fmt.Sprintf("data:%s;base64,%s", mt, base64.StdEncoding.EncodeToString(att.RawData))
+		return res, nil
+	}
+
+	isText := strings.HasPrefix(mimeType, "text/") ||
+		mimeType == "application/json" || mimeType == "application/xml" ||
+		ext == ".txt" || ext == ".md" || ext == ".json" || ext == ".csv" || ext == ".log" ||
+		ext == ".xml" || ext == ".yaml" || ext == ".yml" || ext == ".ini" || ext == ".conf" ||
+		ext == ".html" || ext == ".css" || ext == ".js" || ext == ".ts" || ext == ".tsx" ||
+		ext == ".go" || ext == ".py" || ext == ".swift" || ext == ".sql"
+	if isText && len(att.RawData) <= 512*1024 {
+		res.Kind = "text"
+		res.TextContent = string(att.RawData)
+		return res, nil
+	}
+
+	return res, nil
 }
 
 func (a *App) SaveAttachmentToDisk(attachmentID string) (string, error) {

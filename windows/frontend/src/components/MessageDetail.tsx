@@ -4,9 +4,10 @@ import {
   ExternalLink, Maximize2, Minimize2, FileText, Download, FileDown, Printer, ShieldCheck,
   Copy, Check, ChevronUp, ChevronDown, Send, Tag, StickyNote, Clock,
   MoreHorizontal, Search, X, ZoomIn, ZoomOut, Edit3, Paperclip,
+  Sun, Moon, MailX, Image as ImageIcon, Eye, Code2,
 } from 'lucide-react';
 import {
-  CorrespondenceResult, MailAccount, MailMessage, MessageDetailResult, SmartHighlight,
+  AttachmentPreviewResult, CorrespondenceResult, MailAccount, MailMessage, MessageDetailResult, SmartHighlight,
 } from '../types/mail';
 import { ACCOUNT_COLOR_HEX } from '../themes/themes';
 import { api } from '../services/bridge';
@@ -14,6 +15,8 @@ import { useI18n } from '../i18n';
 
 interface MessageDetailProps {
   detail: MessageDetailResult | null;
+  loadingDetail?: boolean;
+  previewHeader?: MailMessage | null;
   account?: MailAccount;
   isDark: boolean;
   focusMode: boolean;
@@ -30,6 +33,7 @@ interface MessageDetailProps {
   onSaveAttachment: (attachmentId: string) => void;
   onSaveAllAttachments?: (messageId: string) => void;
   onExportEML?: (messageId: string) => void;
+  onLoadRemoteImages?: (messageId: string) => void;
   onQuickReplySend: (msg: MailMessage, replyText: string) => Promise<void>;
   onUpdateMeta: (msgId: string, label: string, note: string, snoozeISO: string) => Promise<void>;
   onJumpToMessage: (msg: MailMessage) => void;
@@ -39,6 +43,8 @@ const ZOOM_STORAGE_KEY = 'unimail.readerZoom';
 
 export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
   detail,
+  loadingDetail,
+  previewHeader,
   account,
   isDark,
   focusMode,
@@ -55,6 +61,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
   onSaveAttachment,
   onSaveAllAttachments,
   onExportEML,
+  onLoadRemoteImages,
   onQuickReplySend,
   onUpdateMeta,
   onJumpToMessage,
@@ -72,6 +79,12 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
   const [metaSnooze, setMetaSnooze] = useState('');
   const [showFindBar, setShowFindBar] = useState(false);
   const [findText, setFindText] = useState('');
+  const [forceLightPaper, setForceLightPaper] = useState(false);
+  const [unsubConfirmUrl, setUnsubConfirmUrl] = useState<string | null>(null);
+  const [showTechHeaders, setShowTechHeaders] = useState(false);
+  const [previewAtt, setPreviewAtt] = useState<AttachmentPreviewResult | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewZoom, setPreviewZoom] = useState(100);
   const [iframeHeight, setIframeHeight] = useState(420);
   const [readerZoom, setReaderZoom] = useState<number>(() => {
     try {
@@ -103,6 +116,10 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
     setShowFindBar(false);
     setFindText('');
     setQuickReply('');
+    setForceLightPaper(false);
+    setUnsubConfirmUrl(null);
+    setShowTechHeaders(false);
+    setPreviewAtt(null);
     setIframeHeight(420);
     if (detail) {
       setMetaLabel(detail.message.label ?? '');
@@ -274,6 +291,70 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
     }
   };
 
+  const openAttachmentPreview = async (attachmentId: string) => {
+    if (previewLoading) return;
+    setPreviewLoading(true);
+    try {
+      const res = await api.getAttachmentPreview(attachmentId);
+      if (res && (res.kind === 'image' || res.kind === 'text')) {
+        setPreviewZoom(100);
+        setPreviewAtt(res);
+      } else {
+        onSaveAttachment(attachmentId);
+      }
+    } catch {
+      onSaveAttachment(attachmentId);
+    } finally {
+      setPreviewLoading(false);
+    }
+  };
+
+  if (loadingDetail && previewHeader && (!detail || detail.message.id !== previewHeader.id)) {
+    const pSender = previewHeader.from.name || previewHeader.from.address;
+    const pColor = account ? ACCOUNT_COLOR_HEX[account.color] ?? '#0071e3' : '#0071e3';
+    return (
+      <section className="detail-pane">
+        <div className="reader-toolbar">
+          <div style={{ fontSize: 12, color: 'var(--ink-3)' }}>
+            {tr('正在加载邮件正文…', 'Loading message body…', 'メール本文を読み込み中…')}
+          </div>
+        </div>
+        <div className="reader-scroll">
+          <h1 className="reader-subject">{previewHeader.subject}</h1>
+          <div className="reader-sender-card">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <div className="avatar-circle" style={{ background: `${pColor}1f`, color: pColor }}>
+                {pSender.slice(0, 1).toUpperCase()}
+              </div>
+              <div>
+                <div style={{ fontWeight: 600, fontSize: 13.5 }}>
+                  {pSender}{' '}
+                  <span style={{ fontWeight: 400, fontSize: 12, color: 'var(--ink-3)' }}>&lt;{previewHeader.from.address}&gt;</span>
+                </div>
+                <div style={{ fontSize: 12, color: 'var(--ink-3)' }}>
+                  {new Date(previewHeader.date).toLocaleString(locale)}
+                </div>
+              </div>
+            </div>
+          </div>
+          {previewHeader.snippet && (
+            <div style={{ fontSize: 13.5, color: 'var(--ink-2)', lineHeight: 1.7, marginBottom: 20 }}>
+              {previewHeader.snippet}
+            </div>
+          )}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 11, maxWidth: 680 }}>
+            <div className="skeleton-line" style={{ width: '92%' }} />
+            <div className="skeleton-line" style={{ width: '84%' }} />
+            <div className="skeleton-line" style={{ width: '76%' }} />
+            <div className="skeleton-line" style={{ width: '64%' }} />
+            <div className="skeleton-line" style={{ width: '88%', marginTop: 10 }} />
+            <div className="skeleton-line" style={{ width: '52%' }} />
+          </div>
+        </div>
+      </section>
+    );
+  }
+
   if (!detail) {
     return (
       <section className="detail-pane" style={{ alignItems: 'center', justifyContent: 'center', color: 'var(--ink-3)' }}>
@@ -317,8 +398,9 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
   };
 
   const hasExplicitBg = /bgcolor\s*=|background(?:-color)?\s*:\s*(?:#fff|white|rgb\(255)/i.test(detail.preparedHtml);
-  const textColor = isDark && !hasExplicitBg ? '#f3f4f8' : '#1d1d1f';
-  const bodyBg = hasExplicitBg ? '#ffffff' : 'transparent';
+  const useLightPaper = forceLightPaper || hasExplicitBg;
+  const textColor = isDark && !useLightPaper ? '#f3f4f8' : '#1d1d1f';
+  const bodyBg = useLightPaper ? '#ffffff' : 'transparent';
 
   let renderedHTML = detail.preparedHtml;
   if (showFindBar && findText.trim() && renderedHTML) {
@@ -332,12 +414,12 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
   const fontPx = ((14.5 * readerZoom) / 100).toFixed(1);
   const iframeDoc = renderedHTML
     ? `<!DOCTYPE html><html><head><meta charset="utf-8"><style>
-        html,body{margin:0;padding:${hasExplicitBg ? '14px' : '2px 0'};background:${bodyBg};color:${textColor};font-family:"Segoe UI Variable","Segoe UI","Microsoft YaHei UI",-apple-system,sans-serif;font-size:${fontPx}px;line-height:1.72;word-break:break-word;overflow-x:auto;overflow-y:hidden;}
+        html,body{margin:0;padding:${useLightPaper ? '14px' : '2px 0'};background:${bodyBg};color:${textColor};font-family:"Segoe UI Variable","Segoe UI","Microsoft YaHei UI",-apple-system,sans-serif;font-size:${fontPx}px;line-height:1.72;word-break:break-word;overflow-x:auto;overflow-y:hidden;}
         img{max-width:100%;height:auto;}
-        a{color:${isDark && !hasExplicitBg ? '#4fa8ff' : '#0071e3'};cursor:pointer;}
+        a{color:${isDark && !useLightPaper ? '#4fa8ff' : '#0071e3'};cursor:pointer;}
         table{border-collapse:collapse;}
-        blockquote{border-left:3px solid ${isDark && !hasExplicitBg ? 'rgba(255,255,255,0.22)' : '#d0d7de'};margin:8px 0;padding:2px 0 2px 12px;opacity:0.86;}
-        code{font-family:ui-monospace,Consolas,monospace;background:${isDark && !hasExplicitBg ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.06)'};padding:1px 5px;border-radius:4px;font-size:0.9em;}
+        blockquote{border-left:3px solid ${isDark && !useLightPaper ? 'rgba(255,255,255,0.22)' : '#d0d7de'};margin:8px 0;padding:2px 0 2px 12px;opacity:0.86;}
+        code{font-family:ui-monospace,Consolas,monospace;background:${isDark && !useLightPaper ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.06)'};padding:1px 5px;border-radius:4px;font-size:0.9em;}
       </style></head><body>${renderedHTML}</body></html>`
     : '';
 
@@ -385,6 +467,21 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
           <button type="button" className="btn-icon" onClick={() => setShowFindBar((v) => !v)} title={t('正文查找 (Ctrl+Alt+F)')}>
             <Search size={14} />
           </button>
+          {isDark && detail.preparedHtml && (
+            <button
+              type="button"
+              className="btn-icon"
+              style={forceLightPaper ? { color: '#f59e0b', background: 'rgba(245,158,11,0.14)' } : undefined}
+              onClick={() => setForceLightPaper((v) => !v)}
+              title={
+                forceLightPaper
+                  ? tr('切回深色正文阅读', 'Switch back to Dark Reading', 'ダーク表示に戻す')
+                  : tr('以浅色纸面阅读此邮件', 'Read on Light Paper', '白背景で読む')
+              }
+            >
+              {forceLightPaper ? <Moon size={14} /> : <Sun size={14} />}
+            </button>
+          )}
           <div style={{ width: 1, height: 16, background: 'var(--hairline)', margin: '0 3px' }} />
           <button type="button" className="btn-icon" onClick={() => adjustZoom(readerZoom - 10)} title={tr('缩小正文 (Ctrl+-)', 'Zoom Out (Ctrl+-)', '縮小 (Ctrl+-)')}>
             <ZoomOut size={14} />
@@ -403,6 +500,9 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
             <ZoomIn size={14} />
           </button>
           <div style={{ width: 1, height: 16, background: 'var(--hairline)', margin: '0 3px' }} />
+          <button type="button" className="btn-icon" onClick={() => setShowTechHeaders(true)} title={tr('查看邮件头与技术信息', 'View Message Headers & Info', 'ヘッダー情報を表示')}>
+            <Code2 size={14} />
+          </button>
           <button type="button" className="btn-icon" onClick={printCurrentEmail} title={tr('打印 / 导出 PDF (Ctrl+P)', 'Print / Save PDF (Ctrl+P)', '印刷 / PDF 保存 (Ctrl+P)')}>
             <Printer size={14} />
           </button>
@@ -471,8 +571,8 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
 
         <h1 className="reader-subject">{msg.subject}</h1>
 
-        {/* Smart Highlight Copy Pills & Privacy Shield */}
-        {((msg.highlights && msg.highlights.length > 0) || detail.blockedTrackerCount > 0 || msg.label || msg.note) && (
+        {/* Smart Highlight Copy Pills, Privacy Shield & 1-Click Unsubscribe */}
+        {((msg.highlights && msg.highlights.length > 0) || detail.blockedTrackerCount > 0 || detail.unsubscribeUrl || msg.label || msg.note) && (
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
             {msg.highlights?.map((hl) => {
               const cls =
@@ -504,6 +604,24 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
                 )}
               </span>
             )}
+            {detail.unsubscribeUrl && (
+              <button
+                type="button"
+                className="smart-pill"
+                style={{
+                  background: 'rgba(239,68,68,0.10)',
+                  color: '#dc2626',
+                  borderColor: 'rgba(239,68,68,0.28)',
+                  cursor: 'pointer',
+                  fontFamily: 'inherit',
+                }}
+                onClick={() => setUnsubConfirmUrl(detail.unsubscribeUrl!)}
+                title={detail.unsubscribeUrl}
+              >
+                <MailX size={12} />
+                <span>{tr('一键退订', 'Unsubscribe', '配信停止')}</span>
+              </button>
+            )}
             {msg.label && (
               <span className="acct-pill" style={{ background: 'rgba(139,92,246,0.14)', color: '#8b5cf6', padding: '3px 9px', fontSize: 11.5 }}>
                 {tr(`标签：${msg.label}`, `Label: ${msg.label}`, `ラベル：${msg.label}`)}
@@ -514,6 +632,44 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
                 {tr(`备注：${msg.note}`, `Note: ${msg.note}`, `メモ：${msg.note}`)}
               </span>
             )}
+          </div>
+        )}
+
+        {/* Per-Message Blocked Remote Images Bar */}
+        {(detail.blockedRemoteImageCount ?? 0) > 0 && onLoadRemoteImages && (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              padding: '7px 12px',
+              marginBottom: 12,
+              borderRadius: 9,
+              background: 'rgba(245,158,11,0.11)',
+              border: '1px solid rgba(245,158,11,0.26)',
+              fontSize: 12,
+              color: 'var(--ink)',
+            }}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+              <ImageIcon size={14} style={{ color: '#d97706', flexShrink: 0 }} />
+              <span>
+                {tr(
+                  `已拦截 ${detail.blockedRemoteImageCount} 张外部远程图片以保护隐私`,
+                  `Blocked ${detail.blockedRemoteImageCount} remote image${detail.blockedRemoteImageCount === 1 ? '' : 's'} to protect privacy`,
+                  `プライバシー保護のため外部画像 ${detail.blockedRemoteImageCount} 件をブロックしました`,
+                )}
+              </span>
+            </span>
+            <button
+              type="button"
+              className="btn"
+              style={{ padding: '3px 10px', fontSize: 11.5, flexShrink: 0 }}
+              onClick={() => onLoadRemoteImages(msg.id)}
+            >
+              {tr('仅本次显示图片', 'Load Images Once', '今回のみ表示')}
+            </button>
           </div>
         )}
 
@@ -558,18 +714,61 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
               </div>
             )}
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-              {regularAttachments.map((att) => (
-                <button key={att.id} type="button" className="att-card" onClick={() => onSaveAttachment(att.id)}>
-                  <FileText size={16} color={accColor} />
-                  <div>
-                    <div style={{ fontSize: 12.5, fontWeight: 600 }}>{att.filename}</div>
-                    <div style={{ fontSize: 11, color: 'var(--ink-3)' }}>
-                      {att.size < 1024 ? `${att.size} bytes` : `${(att.size / 1024).toFixed(1)} KB`}
-                    </div>
+              {regularAttachments.map((att) => {
+                const lowerName = att.filename.toLowerCase();
+                const isPreviewable =
+                  att.mimeType.startsWith('image/') ||
+                  att.mimeType.startsWith('text/') ||
+                  /\.(png|jpe?g|gif|webp|bmp|svg|txt|md|json|csv|log|xml|ya?ml)$/i.test(lowerName);
+                return (
+                  <div key={att.id} className="att-card" style={{ padding: '6px 8px 6px 11px' }}>
+                    <button
+                      type="button"
+                      style={{
+                        border: 'none',
+                        background: 'transparent',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 9,
+                        textAlign: 'left',
+                        padding: 0,
+                        color: 'inherit',
+                      }}
+                      title={
+                        isPreviewable
+                          ? tr('点击预览附件', 'Click to preview attachment', 'クリックしてプレビュー')
+                          : tr('点击保存附件', 'Click to save attachment', 'クリックして保存')
+                      }
+                      onClick={() => void (isPreviewable ? openAttachmentPreview(att.id) : onSaveAttachment(att.id))}
+                    >
+                      {att.mimeType.startsWith('image/') ? <ImageIcon size={16} color={accColor} /> : <FileText size={16} color={accColor} />}
+                      <div>
+                        <div style={{ fontSize: 12.5, fontWeight: 600 }}>{att.filename}</div>
+                        <div style={{ fontSize: 11, color: 'var(--ink-3)', display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <span>{att.size < 1024 ? `${att.size} bytes` : `${(att.size / 1024).toFixed(1)} KB`}</span>
+                          {isPreviewable && (
+                            <span style={{ color: 'var(--accent)', display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+                              <Eye size={10} /> {tr('预览', 'Preview', 'プレビュー')}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-icon"
+                      style={{ width: 24, height: 24 }}
+                      title={tr('保存到本地', 'Save to Disk', '保存')}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSaveAttachment(att.id);
+                      }}
+                    >
+                      <Download size={13.5} style={{ color: 'var(--ink-2)' }} />
+                    </button>
                   </div>
-                  <Download size={14} style={{ color: 'var(--ink-2)', marginLeft: 4 }} />
-                </button>
-              ))}
+                );
+              })}
             </div>
           </div>
         )}
@@ -583,7 +782,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
               className="reader-iframe"
               style={{
                 height: `${iframeHeight}px`,
-                borderRadius: hasExplicitBg ? 10 : 0,
+                borderRadius: useLightPaper ? 10 : 0,
               }}
               sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
               srcDoc={iframeDoc}
@@ -710,6 +909,214 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
           <span>{t('Ctrl+Enter 发送 · e 归档 · 双击独立窗口')}</span>
         </div>
       </div>
+
+      {/* 1-Click Unsubscribe Confirmation Modal */}
+      {unsubConfirmUrl && (
+        <div className="modal-backdrop" onClick={() => setUnsubConfirmUrl(null)}>
+          <div className="modal-window" style={{ width: 'min(420px, 92vw)', padding: '20px 22px' }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 15, fontWeight: 700, marginBottom: 8 }}>
+              <MailX size={17} color="#dc2626" />
+              <span>{tr('确认退订此邮件列表？', 'Unsubscribe from this mailing list?', 'このメールリストから配信停止しますか？')}</span>
+            </div>
+            <div style={{ fontSize: 12.5, color: 'var(--ink-2)', lineHeight: 1.6, marginBottom: 10 }}>
+              {tr(
+                '将在系统默认浏览器中打开该发件方提供的退订链接：',
+                'This will open the sender-provided unsubscribe page in your browser:',
+                'ブラウザで送信元の配信停止ページを開きます：',
+              )}
+            </div>
+            <div
+              style={{
+                fontSize: 11.5,
+                fontFamily: 'ui-monospace, Consolas, monospace',
+                background: 'var(--bg-list)',
+                border: '1px solid var(--hairline)',
+                borderRadius: 7,
+                padding: '7px 10px',
+                wordBreak: 'break-all',
+                color: 'var(--ink-2)',
+                maxHeight: 80,
+                overflowY: 'auto',
+                marginBottom: 16,
+              }}
+            >
+              {unsubConfirmUrl}
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <button type="button" className="btn" onClick={() => setUnsubConfirmUrl(null)}>{t('取消')}</button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                style={{ background: '#dc2626' }}
+                onClick={() => {
+                  const target = unsubConfirmUrl;
+                  setUnsubConfirmUrl(null);
+                  void api.openExternalURL(target).catch(() => window.open(target, '_blank', 'noopener,noreferrer'));
+                }}
+              >
+                {tr('打开退订页面', 'Open Unsubscribe Link', '配信停止を開く')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Inline Attachment Preview Lightbox Modal */}
+      {previewAtt && (
+        <div className="modal-backdrop" onClick={() => setPreviewAtt(null)}>
+          <div
+            className="modal-window"
+            style={{ width: 'min(920px, 94vw)', height: 'min(82vh, 760px)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="reader-toolbar" style={{ background: 'var(--bg-chrome)' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                {previewAtt.kind === 'image' ? <ImageIcon size={15} color="var(--accent)" /> : <FileText size={15} color="var(--accent)" />}
+                <strong style={{ fontSize: 13.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {previewAtt.filename}
+                </strong>
+                <span style={{ fontSize: 11.5, color: 'var(--ink-3)', flexShrink: 0 }}>
+                  {previewAtt.size < 1024 ? `${previewAtt.size} B` : `${(previewAtt.size / 1024).toFixed(1)} KB`}
+                </span>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+                {previewAtt.kind === 'image' && (
+                  <>
+                    <button type="button" className="btn-icon" onClick={() => setPreviewZoom((z) => Math.max(50, z - 25))} title={tr('缩小', 'Zoom Out', '縮小')}>
+                      <ZoomOut size={14} />
+                    </button>
+                    <button type="button" className="btn" style={{ padding: '2px 7px', fontSize: 11 }} onClick={() => setPreviewZoom(100)}>
+                      {previewZoom}%
+                    </button>
+                    <button type="button" className="btn-icon" onClick={() => setPreviewZoom((z) => Math.min(250, z + 25))} title={tr('放大', 'Zoom In', '拡大')}>
+                      <ZoomIn size={14} />
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  style={{ padding: '4px 11px', fontSize: 12 }}
+                  onClick={() => onSaveAttachment(previewAtt.id)}
+                >
+                  <Download size={13} /> {tr('保存到本地', 'Save', '保存')}
+                </button>
+                <button type="button" className="btn-icon" onClick={() => setPreviewAtt(null)}>
+                  <X size={15} />
+                </button>
+              </div>
+            </div>
+            <div
+              style={{
+                flex: 1,
+                overflow: 'auto',
+                padding: 20,
+                display: 'flex',
+                alignItems: previewAtt.kind === 'image' ? 'center' : 'flex-start',
+                justifyContent: previewAtt.kind === 'image' ? 'center' : 'flex-start',
+                background: previewAtt.kind === 'image' ? 'rgba(0,0,0,0.06)' : 'var(--bg-paper)',
+              }}
+            >
+              {previewAtt.kind === 'image' && previewAtt.dataUrl ? (
+                <img
+                  src={previewAtt.dataUrl}
+                  alt={previewAtt.filename}
+                  style={{
+                    maxWidth: previewZoom === 100 ? '100%' : 'none',
+                    maxHeight: previewZoom === 100 ? '100%' : 'none',
+                    width: previewZoom === 100 ? 'auto' : `${previewZoom}%`,
+                    objectFit: 'contain',
+                    borderRadius: 6,
+                    boxShadow: '0 8px 28px rgba(0,0,0,0.18)',
+                  }}
+                />
+              ) : (
+                <pre
+                  style={{
+                    margin: 0,
+                    width: '100%',
+                    whiteSpace: 'pre-wrap',
+                    wordBreak: 'break-word',
+                    fontFamily: 'ui-monospace, "Cascadia Code", Consolas, monospace',
+                    fontSize: 12.5,
+                    lineHeight: 1.65,
+                    color: 'var(--ink)',
+                    userSelect: 'text',
+                  }}
+                >
+                  {previewAtt.textContent}
+                </pre>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Technical Headers & Metadata Modal */}
+      {showTechHeaders && (
+        <div className="modal-backdrop" onClick={() => setShowTechHeaders(false)}>
+          <div className="modal-window" style={{ width: 'min(620px, 92vw)' }} onClick={(e) => e.stopPropagation()}>
+            <div className="reader-toolbar" style={{ background: 'var(--bg-chrome)' }}>
+              <strong style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 13.5 }}>
+                <Code2 size={15} style={{ color: 'var(--accent)' }} />
+                {tr('邮件技术信息与头字段', 'Message Headers & Technical Info', 'メールヘッダー情報')}
+              </strong>
+              <button type="button" className="btn-icon" onClick={() => setShowTechHeaders(false)}>
+                <X size={15} />
+              </button>
+            </div>
+            <div style={{ padding: 16, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <pre
+                style={{
+                  margin: 0,
+                  padding: 12,
+                  borderRadius: 9,
+                  background: 'var(--bg-list)',
+                  border: '1px solid var(--hairline)',
+                  fontFamily: 'ui-monospace, "Cascadia Code", Consolas, monospace',
+                  fontSize: 12,
+                  lineHeight: 1.65,
+                  whiteSpace: 'pre-wrap',
+                  wordBreak: 'break-all',
+                  userSelect: 'text',
+                  color: 'var(--ink)',
+                }}
+              >
+{[
+  `Subject: ${msg.subject}`,
+  `From: ${msg.from.name ? `${msg.from.name} <${msg.from.address}>` : msg.from.address}`,
+  `To: ${msg.to.map((r) => (r.name ? `${r.name} <${r.address}>` : r.address)).join(', ') || '-'}`,
+  msg.cc.length > 0 ? `Cc: ${msg.cc.map((r) => (r.name ? `${r.name} <${r.address}>` : r.address)).join(', ')}` : null,
+  `Date: ${msg.date}`,
+  `Message-ID: ${msg.messageIdHeader || '-'}`,
+  msg.inReplyTo ? `In-Reply-To: ${msg.inReplyTo}` : null,
+  msg.references ? `References: ${msg.references}` : null,
+  `Folder: ${msg.folderRole} (${msg.folderId})`,
+  `IMAP UID: ${msg.uid}`,
+  `Size: ${msg.size} bytes`,
+  `Body Loaded: ${msg.isBodyLoaded ? 'Yes' : 'Header-Only'}`,
+  detail.unsubscribeUrl ? `Unsubscribe-URL: ${detail.unsubscribeUrl}` : null,
+].filter(Boolean).join('\n')}
+              </pre>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => {
+                    const summary = `Subject: ${msg.subject}\nFrom: ${msg.from.address}\nDate: ${msg.date}\nMessage-ID: ${msg.messageIdHeader || '-'}\nIMAP UID: ${msg.uid}`;
+                    onCopyHighlight(summary, tr('邮件技术信息', 'Headers', 'ヘッダー情報'));
+                  }}
+                >
+                  <Copy size={13} /> {tr('复制头信息', 'Copy Headers', 'コピー')}
+                </button>
+                <button type="button" className="btn btn-primary" onClick={() => setShowTechHeaders(false)}>
+                  {t('完成')}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 });

@@ -5,7 +5,7 @@ import {
   Minus, Square, Copy as RestoreIcon, Send, CheckCircle2, AlertCircle,
 } from 'lucide-react';
 import {
-  AccountColor, AppLanguagePref, AppPreferences, BootstrapPayload, ComposeDraftInit, MailAccount, MailFolder, MailMessage,
+  AccountColor, AppLanguagePref, AppPreferences, BootstrapPayload, ComposeDraftInit, ContactSummary, MailAccount, MailFolder, MailMessage,
   MailTemplate, MessageDetailResult, SendEmailRequest, SidebarNavTarget, SyncAccountStatus, UpdateCheckResult, UpdateProgress, VisualVibeId,
 } from './types/mail';
 import { api } from './services/bridge';
@@ -45,6 +45,10 @@ export const App: React.FC = () => {
   const [selectionAnchorId, setSelectionAnchorId] = useState<string | null>(null);
   const visibleIdsRef = useRef<string[]>([]);
   const [detail, setDetail] = useState<MessageDetailResult | null>(null);
+  const [loadingDetail, setLoadingDetail] = useState(false);
+  const [contacts, setContacts] = useState<ContactSummary[]>([]);
+  const detailCacheRef = useRef<Map<string, MessageDetailResult>>(new Map());
+  const contactsLoadedRef = useRef(false);
   const [searchText, setSearchText] = useState('');
   const [filter, setFilter] = useState<'all' | 'unread' | 'starred' | 'attachments'>('all');
   const [accountFilterId, setAccountFilterId] = useState('');
@@ -213,6 +217,10 @@ export const App: React.FC = () => {
         templatesLoadedRef.current = true;
         void api.getTemplates().then(setTemplates).catch(() => {});
       }
+      if (!contactsLoadedRef.current) {
+        contactsLoadedRef.current = true;
+        void api.getContacts().then(setContacts).catch(() => {});
+      }
       return data;
     } catch (e) {
       console.error('Bootstrap failed:', e);
@@ -272,8 +280,10 @@ export const App: React.FC = () => {
       if (syncRefreshTimerRef.current) return;
       syncRefreshTimerRef.current = window.setTimeout(() => {
         syncRefreshTimerRef.current = null;
+        detailCacheRef.current.clear();
         void refreshBootstrapRef.current();
         void refreshMessagesRef.current();
+        void api.getContacts().then(setContacts).catch(() => {});
       }, 450);
     };
 
@@ -386,6 +396,16 @@ export const App: React.FC = () => {
     };
   }, [hasBoot, nav, searchText, filter, accountFilterId, refreshMessages]);
 
+  const cacheDetailEntry = useCallback((id: string, res: MessageDetailResult) => {
+    const cache = detailCacheRef.current;
+    if (cache.has(id)) cache.delete(id);
+    cache.set(id, res);
+    if (cache.size > 25) {
+      const oldestKey = cache.keys().next().value;
+      if (oldestKey) cache.delete(oldestKey);
+    }
+  }, []);
+
   useEffect(() => {
     if (markReadTimer.current) {
       window.clearTimeout(markReadTimer.current);
@@ -393,12 +413,12 @@ export const App: React.FC = () => {
     }
     if (!selectedId) {
       setDetail(null);
+      setLoadingDetail(false);
       return;
     }
     let active = true;
-    void api.getMessageDetail(selectedId).then((res) => {
-      if (!active) return;
-      setDetail(res);
+
+    const scheduleAutoMarkRead = (res: MessageDetailResult | null) => {
       const curBoot = bootRef.current;
       if (res && !res.message.isRead && curBoot) {
         const delay = curBoot.preferences.autoMarkReadDelay;
@@ -406,7 +426,14 @@ export const App: React.FC = () => {
           markReadTimer.current = window.setTimeout(async () => {
             await api.toggleRead(res.message.id, true);
             setMessages((prev) => prev.map((m) => (m.id === res.message.id ? { ...m, isRead: true } : m)));
-            setDetail((d) => (d && d.message.id === res.message.id ? { ...d, message: { ...d.message, isRead: true } } : d));
+            setDetail((d) => {
+              if (d && d.message.id === res.message.id) {
+                const nextD = { ...d, message: { ...d.message, isRead: true } };
+                cacheDetailEntry(res.message.id, nextD);
+                return nextD;
+              }
+              return d;
+            });
             // Optimistically decrement folder unread count without full bootstrap round-trip
             setBoot((prev) => {
               if (!prev) return prev;
@@ -420,11 +447,32 @@ export const App: React.FC = () => {
           }, delay * 1000);
         }
       }
+    };
+
+    const cached = detailCacheRef.current.get(selectedId);
+    if (cached && cached.message.isBodyLoaded) {
+      setDetail(cached);
+      setLoadingDetail(false);
+      scheduleAutoMarkRead(cached);
+      return () => {
+        active = false;
+      };
+    }
+
+    setLoadingDetail(true);
+    void api.getMessageDetail(selectedId).then((res) => {
+      if (!active) return;
+      if (res) cacheDetailEntry(selectedId, res);
+      setDetail(res);
+      setLoadingDetail(false);
+      scheduleAutoMarkRead(res);
+    }).catch(() => {
+      if (active) setLoadingDetail(false);
     });
     return () => {
       active = false;
     };
-  }, [selectedId]);
+  }, [selectedId, cacheDetailEntry]);
 
   const updatePrefs = useCallback(
     async (patch: Partial<AppPreferences>) => {
@@ -550,6 +598,7 @@ export const App: React.FC = () => {
   const handleToggleRead = useCallback(
     async (msg: MailMessage) => {
       const next = !msg.isRead;
+      detailCacheRef.current.delete(msg.id);
       await api.toggleRead(msg.id, next);
       setMessages((prev) => prev.map((m) => (m.id === msg.id ? { ...m, isRead: next } : m)));
       setDetail((d) => (d && d.message.id === msg.id ? { ...d, message: { ...d.message, isRead: next } } : d));
@@ -560,6 +609,7 @@ export const App: React.FC = () => {
 
   const handleToggleStar = useCallback(async (msg: MailMessage) => {
     const next = !msg.isStarred;
+    detailCacheRef.current.delete(msg.id);
     await api.toggleStar(msg.id, next);
     setMessages((prev) => prev.map((m) => (m.id === msg.id ? { ...m, isStarred: next } : m)));
     setDetail((d) => (d && d.message.id === msg.id ? { ...d, message: { ...d.message, isStarred: next } } : d));
@@ -567,6 +617,7 @@ export const App: React.FC = () => {
 
   const handleArchive = useCallback(
     async (msg: MailMessage) => {
+      detailCacheRef.current.delete(msg.id);
       await api.archiveMessage(msg.id);
       await refreshMessages();
       await refreshBootstrap();
@@ -577,6 +628,7 @@ export const App: React.FC = () => {
 
   const handleDelete = useCallback(
     async (msg: MailMessage) => {
+      detailCacheRef.current.delete(msg.id);
       await api.deleteMessage(msg.id);
       await refreshMessages();
       await refreshBootstrap();
@@ -593,6 +645,7 @@ export const App: React.FC = () => {
   const handleBatchAction = useCallback(
     async (ids: string[], action: 'read' | 'unread' | 'star' | 'archive' | 'delete') => {
       if (ids.length === 0) return;
+      ids.forEach((id) => detailCacheRef.current.delete(id));
       const n = await api.batchAction(ids, action);
       setCheckedIds([]);
       setMultiMode(false);
@@ -697,6 +750,7 @@ export const App: React.FC = () => {
   };
 
   const handleMarkAllRead = async (view: string, accountId: string, folderId: string) => {
+    detailCacheRef.current.clear();
     const n = await api.markAllRead(view, accountId, folderId);
     await refreshBootstrap();
     await refreshMessages();
@@ -1551,17 +1605,31 @@ export const App: React.FC = () => {
 
             <MessageDetail
               detail={detail}
-              account={boot.accounts.find((a) => a.id === detail?.message.accountId)}
+              loadingDetail={loadingDetail}
+              previewHeader={selectedId ? messages.find((m) => m.id === selectedId) ?? null : null}
+              account={boot.accounts.find((a) => a.id === (detail?.message.accountId ?? messages.find((m) => m.id === selectedId)?.accountId))}
               isDark={isDark}
               focusMode={focusMode}
               onToggleFocus={() => setFocusMode((v) => !v)}
               onReply={(m, all) => void openReply(m, all)}
               onForward={(m) => void openForward(m)}
               onResumeDraft={(m) => void handleResumeDraft(m)}
-              onArchive={(m) => void handleArchive(m)}
-              onDelete={(m) => void handleDelete(m)}
-              onToggleStar={(m) => void handleToggleStar(m)}
-              onToggleRead={(m) => void handleToggleRead(m)}
+              onArchive={(m) => {
+                detailCacheRef.current.delete(m.id);
+                void handleArchive(m);
+              }}
+              onDelete={(m) => {
+                detailCacheRef.current.delete(m.id);
+                void handleDelete(m);
+              }}
+              onToggleStar={(m) => {
+                detailCacheRef.current.delete(m.id);
+                void handleToggleStar(m);
+              }}
+              onToggleRead={(m) => {
+                detailCacheRef.current.delete(m.id);
+                void handleToggleRead(m);
+              }}
               onOpenStandalone={(m) => setStandaloneId(m.id)}
               onCopyHighlight={(val, lbl) => {
                 void navigator.clipboard.writeText(val);
@@ -1581,6 +1649,13 @@ export const App: React.FC = () => {
                 const dest = await api.exportMessageEML(msgId);
                 if (dest) showToast(tr(`已导出邮件至 ${dest}`, `Exported email to ${dest}`, `${dest} に書き出しました`));
               }}
+              onLoadRemoteImages={async (msgId) => {
+                const res = await api.getMessageDetailWithImages(msgId);
+                if (res) {
+                  cacheDetailEntry(msgId, res);
+                  setDetail(res);
+                }
+              }}
               onQuickReplySend={async (m, text) => {
                 const q = await api.buildQuotedReply(m.id, 'reply');
                 const html = await api.composeFullHtml('', text, q.quotedHtml);
@@ -1599,10 +1674,12 @@ export const App: React.FC = () => {
                 showToast(t('快捷回复已发送'));
               }}
               onUpdateMeta={async (id, label, note, snoozeISO) => {
+                detailCacheRef.current.delete(id);
                 await api.updateMessageMeta(id, label, note, snoozeISO);
                 await refreshMessages();
                 if (selectedId === id) {
                   const res = await api.getMessageDetail(id);
+                  if (res) cacheDetailEntry(id, res);
                   setDetail(res);
                 }
                 showToast(t('已更新邮件标签与备注'));
@@ -1795,6 +1872,7 @@ export const App: React.FC = () => {
           init={composeInit}
           accounts={boot.accounts}
           templates={templates}
+          contacts={contacts}
           undoSendDelay={boot.preferences.undoSendDelay ?? 5}
           onClose={() => setComposeInit(null)}
           onSent={(m) => {

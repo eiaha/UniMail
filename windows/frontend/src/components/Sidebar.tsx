@@ -1,9 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Inbox, Mail, Star, Bell, Send, FileText, Archive, Trash2,
   Paperclip, Filter, Users, FileCode2, Palette, HardDrive, Cpu, HelpCircle,
   Plus, ChevronDown, ChevronRight, Folder, Settings2, RefreshCw, AlertCircle,
-  FolderPlus, Pencil, CheckCheck, X,
+  FolderPlus, Pencil, CheckCheck, X, ShieldAlert, Layers,
 } from 'lucide-react';
 import { FolderRole, MailAccount, MailFolder, SidebarNavTarget, SyncAccountStatus } from '../types/mail';
 import { ACCOUNT_COLOR_HEX } from '../themes/themes';
@@ -56,7 +56,59 @@ function shortProviderBadge(providerId: string, name: string): string {
   }
 }
 
-export const Sidebar: React.FC<SidebarProps> = ({
+const ROLE_SORT_ORDER: Record<FolderRole, number> = {
+  inbox: 0,
+  drafts: 1,
+  sent: 2,
+  archive: 3,
+  allMail: 4,
+  junk: 5,
+  trash: 6,
+  custom: 7,
+};
+
+function renderFolderIcon(role: FolderRole): React.ReactNode {
+  switch (role) {
+    case 'inbox':
+      return <Inbox size={12.5} color="#0071e3" style={{ flexShrink: 0 }} />;
+    case 'sent':
+      return <Send size={12.5} color="var(--ink-2)" style={{ flexShrink: 0 }} />;
+    case 'drafts':
+      return <FileText size={12.5} color="#f59e0b" style={{ flexShrink: 0 }} />;
+    case 'archive':
+      return <Archive size={12.5} color="#10b981" style={{ flexShrink: 0 }} />;
+    case 'trash':
+      return <Trash2 size={12.5} color="#e5484d" style={{ flexShrink: 0 }} />;
+    case 'junk':
+      return <ShieldAlert size={12.5} color="#f97316" style={{ flexShrink: 0 }} />;
+    case 'allMail':
+      return <Layers size={12.5} color="#8b5cf6" style={{ flexShrink: 0 }} />;
+    default:
+      return <Folder size={12.5} color="var(--ink-3)" style={{ flexShrink: 0 }} />;
+  }
+}
+
+function folderNestingInfo(f: MailFolder, fallbackLabel: string): { leaf: string; depth: number; fullPath: string } {
+  if (f.role !== 'custom') {
+    return { leaf: fallbackLabel, depth: 0, fullPath: fallbackLabel };
+  }
+  const raw = f.displayName || fallbackLabel;
+  const sep = raw.includes('/') ? '/' : (raw.includes('.') && !raw.startsWith('[') ? '.' : '');
+  if (!sep) {
+    return { leaf: raw, depth: 0, fullPath: raw };
+  }
+  const parts = raw.split(sep).map((s) => s.trim()).filter(Boolean);
+  if (parts.length <= 1) {
+    return { leaf: raw, depth: 0, fullPath: raw };
+  }
+  return {
+    leaf: parts[parts.length - 1],
+    depth: Math.min(3, parts.length - 1),
+    fullPath: parts.join(' / '),
+  };
+}
+
+export const Sidebar: React.FC<SidebarProps> = React.memo(({
   width,
   accounts,
   folders,
@@ -85,6 +137,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
 }) => {
   const { t, tr } = useI18n();
   const [expandedAccounts, setExpandedAccounts] = useState<Record<string, boolean>>({});
+  const [hasAutoExpanded, setHasAutoExpanded] = useState(false);
+
+  // Auto-expand the first account on initial launch so users can immediately see their IMAP folder tree
+  useEffect(() => {
+    if (!hasAutoExpanded && accounts.length > 0) {
+      setExpandedAccounts((prev) => ({ ...prev, [accounts[0].id]: true }));
+      setHasAutoExpanded(true);
+    }
+  }, [accounts, hasAutoExpanded]);
+
+  // Also ensure the active folder's account stays expanded
+  useEffect(() => {
+    if (nav.kind === 'folder') {
+      setExpandedAccounts((prev) => (prev[nav.accountId] ? prev : { ...prev, [nav.accountId]: true }));
+    }
+  }, [nav]);
   const [dropTargetKey, setDropTargetKey] = useState<string | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
   const [folderDialog, setFolderDialog] = useState<
@@ -345,7 +413,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         {accounts.map((acc) => {
           const expanded = !!expandedAccounts[acc.id];
-          const accFolders = folders.filter((f) => f.accountId === acc.id);
+          const accFolders = folders
+            .filter((f) => f.accountId === acc.id)
+            .sort((a, b) => {
+              const ra = ROLE_SORT_ORDER[a.role] ?? 7;
+              const rb = ROLE_SORT_ORDER[b.role] ?? 7;
+              if (ra !== rb) return ra - rb;
+              return a.displayName.localeCompare(b.displayName);
+            });
           const inboxUnread = accFolders.find((f) => f.role === 'inbox')?.unreadCount ?? 0;
           const colorHex = ACCOUNT_COLOR_HEX[acc.color] ?? '#0071e3';
           const badge = shortProviderBadge(acc.providerId, acc.displayName);
@@ -424,17 +499,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </div>
 
               {expanded && (
-                <div style={{ paddingLeft: 20 }}>
+                <div style={{ paddingLeft: 18 }}>
                   {accFolders.map((f) => {
                     const lbl = folderDisplayName(f);
-                    const fTarget: SidebarNavTarget = { kind: 'folder', accountId: acc.id, folderId: f.id, title: `${acc.displayName} · ${lbl}` };
+                    const nest = folderNestingInfo(f, lbl);
+                    const fTarget: SidebarNavTarget = { kind: 'folder', accountId: acc.id, folderId: f.id, title: `${acc.displayName} · ${nest.fullPath}` };
                     const dropKey = `fld-${f.id}`;
                     return (
                       <button
                         key={f.id}
                         type="button"
                         className={`sidebar-item ${isNavActive(fTarget) ? 'active' : ''} ${dropTargetKey === dropKey ? 'drop-over' : ''}`}
-                        style={{ padding: '4px 8px', fontSize: 12 }}
+                        style={{ padding: `4px 8px 4px ${8 + nest.depth * 12}px`, fontSize: 12 }}
+                        title={nest.fullPath}
                         onClick={() => onSelectNav(fTarget)}
                         onContextMenu={(e) => openFolderMenu(acc, f, e)}
                         onDragOver={(e) => handleDragOver(dropKey, e)}
@@ -442,8 +519,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         onDrop={(e) => handleDrop({ kind: 'folder', folderId: f.id, role: f.role }, e)}
                       >
                         <span className="sidebar-item-left">
-                          <Folder size={12} color="var(--ink-3)" />
-                          <span>{lbl}</span>
+                          {renderFolderIcon(f.role)}
+                          <span>{nest.leaf}</span>
                         </span>
                         {f.unreadCount > 0 && <span className="badge-count">{f.unreadCount}</span>}
                       </button>
@@ -575,4 +652,4 @@ export const Sidebar: React.FC<SidebarProps> = ({
       )}
     </aside>
   );
-};
+});

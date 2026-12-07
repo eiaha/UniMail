@@ -110,8 +110,20 @@ export interface MessageDetailResult {
   message: MailMessage;
   preparedHtml: string;
   blockedTrackerCount: number;
+  blockedRemoteImageCount?: number;
+  unsubscribeUrl?: string;
   sameSubjectCount: number;
   sameSenderCount: number;
+}
+
+export interface AttachmentPreviewResult {
+  id: string;
+  filename: string;
+  mimeType: string;
+  size: number;
+  kind: 'image' | 'text' | 'unsupported';
+  dataUrl?: string;
+  textContent?: string;
 }
 
 export interface CorrespondenceResult {

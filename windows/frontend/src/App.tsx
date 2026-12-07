@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   PenSquare, RefreshCw, Command, Plus, Lock, Undo2, Sun, Moon,
   PanelLeft, SlidersHorizontal, Trash2, X, ArrowDownCircle, Globe, Check, Keyboard,
-  Minus, Square, Copy as RestoreIcon, Send,
+  Minus, Square, Copy as RestoreIcon, Send, CheckCircle2, AlertCircle,
 } from 'lucide-react';
 import {
   AccountColor, AppLanguagePref, AppPreferences, BootstrapPayload, ComposeDraftInit, MailAccount, MailFolder, MailMessage,
@@ -77,6 +77,7 @@ export const App: React.FC = () => {
 
   const [toast, setToast] = useState<{ text: string; canUndo?: boolean } | null>(null);
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
+  const [updateNoticeDialog, setUpdateNoticeDialog] = useState<{ title: string; body: string; isError?: boolean } | null>(null);
   const [downloadingUpdate, setDownloadingUpdate] = useState(false);
   const [syncStatusByAccount, setSyncStatusByAccount] = useState<Record<string, SyncAccountStatus>>({});
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -267,14 +268,23 @@ export const App: React.FC = () => {
     });
     const unsub3 = window.runtime?.EventsOn?.('app:update-checked', (payload: unknown) => {
       const res = payload as UpdateCheckResult;
-      if (res && !res.hasUpdate) {
-        showToast(
-          tr(
-            `当前已是最新版本（v${res.currentVersion} Build ${res.currentBuild}）`,
-            `You're up to date (v${res.currentVersion} Build ${res.currentBuild})`,
-            `最新バージョンです（v${res.currentVersion} Build ${res.currentBuild}）`,
+      if (!res || res.hasUpdate) return;
+      if (typeof res.message === 'string' && res.message.startsWith('ERROR:')) {
+        const errDetail = res.message.slice(6);
+        setUpdateNoticeDialog({
+          title: tr('检查更新失败', 'Update Check Failed', 'アップデート確認失敗'),
+          body: tr(`无法连接到更新服务器：${errDetail}`, `Could not reach update server: ${errDetail}`, `更新サーバーに接続できませんでした：${errDetail}`),
+          isError: true,
+        });
+      } else {
+        setUpdateNoticeDialog({
+          title: tr('当前已是最新版本', "You're Up to Date", '最新バージョンです'),
+          body: tr(
+            `UniMail v${res.currentVersion}（Build ${res.currentBuild}）已是最新版本，无需更新。`,
+            `UniMail v${res.currentVersion} (Build ${res.currentBuild}) is currently the newest version available.`,
+            `UniMail v${res.currentVersion}（Build ${res.currentBuild}）は最新バージョンです。更新は不要です。`,
           ),
-        );
+        });
       }
     });
     return () => {
@@ -715,6 +725,7 @@ export const App: React.FC = () => {
       const mod = e.ctrlKey || e.metaKey;
 
       if (e.key === 'Escape') {
+        if (updateNoticeDialog) { setUpdateNoticeDialog(null); return; }
         if (showShortcuts) { setShowShortcuts(false); return; }
         if (showLangMenu) { setShowLangMenu(false); return; }
         if (showPalette) { setShowPalette(false); return; }
@@ -779,7 +790,7 @@ export const App: React.FC = () => {
         setShowShortcuts((v) => !v);
         return;
       }
-      if (showShortcuts) return;
+      if (showShortcuts || updateNoticeDialog) return;
 
       const orderedIds = visibleIdsRef.current.length > 0 ? visibleIdsRef.current : messages.map((m) => m.id);
       const curIdx = selectedId ? orderedIds.indexOf(selectedId) : -1;
@@ -925,7 +936,7 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     locked, messages, selectedId, detail, composeInit, showAddAccount, editingAccount,
-    showPalette, showShortcuts, showLangMenu, standaloneId, searchText, nav.kind,
+    showPalette, showShortcuts, updateNoticeDialog, showLangMenu, standaloneId, searchText, nav.kind,
     multiMode, checkedIds, selectionAnchorId,
     openComposeNew, handleSyncAll, handleUndo, openReply, openForward,
     handleArchive, handleDelete, handleToggleStar, handleToggleRead, handleBatchAction,
@@ -1295,6 +1306,7 @@ export const App: React.FC = () => {
           <section className="detail-pane">
             <WorkspaceTools
               tool={nav.tool}
+              appVersion={boot.version}
               accounts={boot.accounts}
               prefs={boot.preferences}
               mcpInfo={boot.mcp}
@@ -1302,6 +1314,7 @@ export const App: React.FC = () => {
               onSwitchLanguage={(l) => void handleSwitchLanguage(l)}
               onComposeWith={(opts) => openComposeNew(opts)}
               onToast={(m) => showToast(m)}
+              onUpdateNotice={(dlg) => setUpdateNoticeDialog(dlg)}
               onRefreshMail={() => {
                 void refreshMessages();
                 void refreshBootstrap();
@@ -1436,6 +1449,44 @@ export const App: React.FC = () => {
           </>
         )}
       </main>
+
+      {/* Manual Check-for-Updates Result Dialog (Up-to-Date / Error) */}
+      {updateNoticeDialog && (
+        <div className="modal-backdrop" onClick={() => setUpdateNoticeDialog(null)}>
+          <div
+            className="modal-window"
+            style={{ width: 'min(390px, 90vw)', padding: '22px 24px 18px', textAlign: 'center' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 12 }}>
+              {updateNoticeDialog.isError ? (
+                <div style={{ width: 44, height: 44, borderRadius: '50%', background: 'rgba(245,158,11,0.14)', color: '#d97706', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                  <AlertCircle size={24} />
+                </div>
+              ) : (
+                <div style={{ width: 44, height: 44, borderRadius: '50%', background: 'rgba(16,185,129,0.14)', color: '#10b981', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                  <CheckCircle2 size={24} />
+                </div>
+              )}
+            </div>
+            <div style={{ fontSize: 15.5, fontWeight: 700, marginBottom: 8 }}>{updateNoticeDialog.title}</div>
+            <div style={{ fontSize: 13, color: 'var(--ink-2)', lineHeight: 1.6, marginBottom: 18 }}>
+              {updateNoticeDialog.body}
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'center' }}>
+              <button
+                type="button"
+                className="btn btn-primary"
+                style={{ minWidth: 96, justifyContent: 'center' }}
+                autoFocus
+                onClick={() => setUpdateNoticeDialog(null)}
+              >
+                {tr('好', 'OK', 'OK')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Keyboard Shortcut Cheat-Sheet Modal (?) */}
       {showShortcuts && (

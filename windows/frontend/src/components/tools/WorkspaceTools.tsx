@@ -13,6 +13,7 @@ import { LANGUAGE_LABELS, resolveSystemLang, useI18n } from '../../i18n';
 
 interface ToolRouterProps {
   tool: 'attachments' | 'rules' | 'contacts' | 'templates' | 'themes' | 'storage' | 'mcp' | 'help';
+  appVersion: string;
   accounts: MailAccount[];
   prefs: AppPreferences;
   mcpInfo: MCPInfo;
@@ -20,11 +21,13 @@ interface ToolRouterProps {
   onSwitchLanguage: (lang: AppLanguagePref) => void;
   onComposeWith: (opts: { to?: string; subject?: string; body?: string }) => void;
   onToast: (msg: string) => void;
+  onUpdateNotice: (dlg: { title: string; body: string; isError?: boolean }) => void;
   onRefreshMail: () => void;
 }
 
 export const WorkspaceTools: React.FC<ToolRouterProps> = ({
   tool,
+  appVersion,
   accounts,
   prefs,
   mcpInfo,
@@ -32,6 +35,7 @@ export const WorkspaceTools: React.FC<ToolRouterProps> = ({
   onSwitchLanguage,
   onComposeWith,
   onToast,
+  onUpdateNotice,
   onRefreshMail,
 }) => {
   switch (tool) {
@@ -57,7 +61,7 @@ export const WorkspaceTools: React.FC<ToolRouterProps> = ({
     case 'mcp':
       return <MCPSetupTool mcpInfo={mcpInfo} onToast={onToast} />;
     case 'help':
-      return <HelpCenterTool onToast={onToast} />;
+      return <HelpCenterTool appVersion={appVersion} onToast={onToast} onUpdateNotice={onUpdateNotice} />;
   }
 };
 
@@ -911,7 +915,11 @@ const MCPSetupTool: React.FC<{ mcpInfo: MCPInfo; onToast: (m: string) => void }>
 };
 
 // 8. Help Center, Windows Shortcuts & Software Update Check
-const HelpCenterTool: React.FC<{ onToast: (m: string) => void }> = ({ onToast }) => {
+const HelpCenterTool: React.FC<{
+  appVersion: string;
+  onToast: (m: string) => void;
+  onUpdateNotice: (dlg: { title: string; body: string; isError?: boolean }) => void;
+}> = ({ appVersion, onToast, onUpdateNotice }) => {
   const { t, tr } = useI18n();
   const [checking, setChecking] = useState(false);
   const [installing, setInstalling] = useState(false);
@@ -935,11 +943,26 @@ const HelpCenterTool: React.FC<{ onToast: (m: string) => void }> = ({ onToast })
           );
       setUpdateMsg(localizedMsg);
       setPendingRelease(res.hasUpdate && res.release ? res.release : null);
-      onToast(localizedMsg);
+      if (res.hasUpdate && res.release) {
+        onToast(localizedMsg);
+      } else {
+        onUpdateNotice({
+          title: tr('当前已是最新版本', "You're Up to Date", '最新バージョンです'),
+          body: tr(
+            `UniMail v${res.currentVersion}（Build ${res.currentBuild}）已是最新版本，无需更新。`,
+            `UniMail v${res.currentVersion} (Build ${res.currentBuild}) is currently the newest version available.`,
+            `UniMail v${res.currentVersion}（Build ${res.currentBuild}）は最新バージョンです。更新は不要です。`,
+          ),
+        });
+      }
     } catch (e) {
       const msg = tr(`检查更新失败：${String(e)}`, `Update check failed: ${String(e)}`, `アップデート確認に失敗：${String(e)}`);
       setUpdateMsg(msg);
-      onToast(msg);
+      onUpdateNotice({
+        title: tr('检查更新失败', 'Update Check Failed', 'アップデート確認失敗'),
+        body: msg,
+        isError: true,
+      });
     } finally {
       setChecking(false);
     }
@@ -952,9 +975,9 @@ const HelpCenterTool: React.FC<{ onToast: (m: string) => void }> = ({ onToast })
           <h2>{t('帮助中心、快捷键与软件更新')}</h2>
           <p>
             {tr(
-              'UniMail for Windows v3.6.0 (Build 29) · 纯原生 Go + Edge WebView2 架构',
-              'UniMail for Windows v3.6.0 (Build 29) · Native Go + Edge WebView2 Architecture',
-              'UniMail for Windows v3.6.0 (Build 29) · ネイティブ Go + Edge WebView2 アーキテクチャ',
+              `UniMail for Windows v${appVersion} · 纯原生 Go + Edge WebView2 架构`,
+              `UniMail for Windows v${appVersion} · Native Go + Edge WebView2 Architecture`,
+              `UniMail for Windows v${appVersion} · ネイティブ Go + Edge WebView2 アーキテクチャ`,
             )}
           </p>
         </div>

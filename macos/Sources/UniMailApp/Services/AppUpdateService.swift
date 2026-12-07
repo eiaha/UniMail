@@ -76,7 +76,15 @@ final class AppUpdateService {
             request.timeoutInterval = 12
             let (data, response) = try await URLSession.shared.data(for: request)
             guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-                if manual { statusMessage = L("检查更新失败：服务器暂时不可用") }
+                if manual {
+                    let msg = L("检查更新失败：服务器暂时不可用", en: "Update check failed: server temporarily unavailable", ja: "アップデート確認失敗：サーバーに接続できません")
+                    statusMessage = msg
+                    presentManualAlert(
+                        title: L("检查更新失败", en: "Update Check Failed", ja: "アップデート確認失敗"),
+                        message: msg,
+                        style: .warning
+                    )
+                }
                 return
             }
             let feed = try JSONDecoder().decode(AppcastFeed.self, from: data)
@@ -125,22 +133,48 @@ final class AppUpdateService {
                 availableUpdate = nil
                 isReadyToRestart = false
                 if manual {
-                    statusMessage = L(
+                    let msg = L(
                         "当前已是最新版本（v\(UniMailVersion.current) Build \(UniMailVersion.build)）",
                         en: "UniMail is up to date (v\(UniMailVersion.current) Build \(UniMailVersion.build))",
                         ja: "最新バージョンです（v\(UniMailVersion.current) Build \(UniMailVersion.build)）"
+                    )
+                    statusMessage = msg
+                    presentManualAlert(
+                        title: L("当前已是最新版本", en: "You're Up to Date", ja: "最新バージョンです"),
+                        message: L(
+                            "UniMail v\(UniMailVersion.current)（Build \(UniMailVersion.build)）已是最新版本，无需更新。",
+                            en: "UniMail v\(UniMailVersion.current) (Build \(UniMailVersion.build)) is currently the newest version available.",
+                            ja: "UniMail v\(UniMailVersion.current)（Build \(UniMailVersion.build)）は最新バージョンです。更新は不要です。"
+                        ),
+                        style: .informational
                     )
                 }
             }
         } catch {
             if manual {
-                statusMessage = L(
+                let msg = L(
                     "检查更新失败：\(error.localizedDescription)",
                     en: "Update check failed: \(error.localizedDescription)",
                     ja: "アップデート確認失敗：\(error.localizedDescription)"
                 )
+                statusMessage = msg
+                presentManualAlert(
+                    title: L("检查更新失败", en: "Update Check Failed", ja: "アップデート確認失敗"),
+                    message: msg,
+                    style: .warning
+                )
             }
         }
+    }
+
+    private func presentManualAlert(title: String, message: String, style: NSAlert.Style) {
+        NSApplication.shared.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.alertStyle = style
+        alert.messageText = title
+        alert.informativeText = message
+        alert.addButton(withTitle: L("好", en: "OK", ja: "OK"))
+        alert.runModal()
     }
 
     /// Downloads the DMG in background, verifies SHA-256, silently mounts & stages `UniMail.app` for instant restart swap.

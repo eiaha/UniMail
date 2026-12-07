@@ -284,7 +284,14 @@ func (a *App) startup(ctx context.Context) {
 				ctxUpd, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 				defer cancel()
 				res, err := services.CheckForUpdates(ctxUpd)
-				if err == nil && res.HasUpdate && res.Release != nil {
+				if err != nil {
+					wailsRuntime.EventsEmit(a.ctx, "app:update-checked", services.UpdateCheckResult{
+						HasUpdate:      false,
+						CurrentVersion: models.AppVersion,
+						CurrentBuild:   models.AppBuild,
+						Message:        "ERROR:" + err.Error(),
+					})
+				} else if res.HasUpdate && res.Release != nil {
 					wailsRuntime.EventsEmit(a.ctx, "app:update-available", res)
 					a.stageUpdateInBackground(*res.Release)
 				} else {

@@ -166,17 +166,27 @@ public actor IMAPClient {
     }
 
     public func select(mailbox: String) async throws -> IMAPSelectStatus {
+        return try await openMailbox(command: "SELECT", mailbox: mailbox)
+    }
+
+    /// Opens a mailbox in strict RFC 3501 READ-ONLY mode (`EXAMINE`) so sync, IDLE, and body fetches
+    /// can NEVER flip `\Seen` or mutate any permanent flags on the IMAP server.
+    public func examine(mailbox: String) async throws -> IMAPSelectStatus {
+        return try await openMailbox(command: "EXAMINE", mailbox: mailbox)
+    }
+
+    private func openMailbox(command: String, mailbox: String) async throws -> IMAPSelectStatus {
         let encoded = Self.quote(mailbox)
         let responses: [IMAPResponseItem]
         do {
-            responses = try await sendCommand("SELECT \(encoded)")
+            responses = try await sendCommand("\(command) \(encoded)")
         } catch IMAPError.commandFailed(_, let resp) {
             // Auto-recover from NetEase "Unsafe Login" by sending IMAP ID and retrying once!
             if resp.localizedCaseInsensitiveContains("unsafe") && !idSent {
                 try await sendClientID()
-                responses = try await sendCommand("SELECT \(encoded)")
+                responses = try await sendCommand("\(command) \(encoded)")
             } else {
-                throw IMAPError.commandFailed(command: "SELECT \(mailbox)", response: resp)
+                throw IMAPError.commandFailed(command: "\(command) \(mailbox)", response: resp)
             }
         }
 
@@ -254,8 +264,14 @@ public actor IMAPClient {
                   let uid = UInt32(uidMatch.1) else {
                 continue
             }
-            let isRead = line.localizedCaseInsensitiveContains("\\Seen")
-            let isStarred = line.localizedCaseInsensitiveContains("\\Flagged")
+            var flags = Set<String>()
+            if let flagsMatch = line.firstMatch(of: /(?i)FLAGS\s*\(([^)]*)\)/) {
+                for token in flagsMatch.1.split(whereSeparator: \.isWhitespace) {
+                    flags.insert(String(token).lowercased())
+                }
+            }
+            let isRead = flags.contains("\\seen")
+            let isStarred = flags.contains("\\flagged")
             result[uid] = (isRead, isStarred)
         }
         return result

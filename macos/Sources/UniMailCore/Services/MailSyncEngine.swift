@@ -129,7 +129,7 @@ public actor MailSyncEngine {
             try await client.connect()
             try await authenticateIMAP(client, account: account, overrideSecret: secret.isEmpty ? nil : secret)
             let boxes = try await client.listMailboxes()
-            _ = try await client.select(mailbox: "INBOX")
+            _ = try await client.examine(mailbox: "INBOX")
             await client.logout()
             let authLabel = account.authMethod == .oauth2 ? "XOAUTH2" : "IMAP"
             return (true, "\(authLabel) 连接与收件箱验证成功（发现 \(boxes.count) 个文件夹）", boxes.count)
@@ -218,7 +218,7 @@ public actor MailSyncEngine {
 
             for var folder in targetFolders {
                 do {
-                    let status = try await client.select(mailbox: folder.imapName)
+                    let status = try await client.examine(mailbox: folder.imapName)
                     // Handle IMAP UIDVALIDITY reset cleanly (purge stale UIDs from old epoch)
                     if folder.uidValidity != 0 && status.uidValidity != 0 && folder.uidValidity != status.uidValidity {
                         try await store.resetFolderForUIDValidityChange(folderId: folder.id, newUIDValidity: status.uidValidity)
@@ -303,41 +303,8 @@ public actor MailSyncEngine {
                             try await store.upsertMessages(parsedMessages)
                         }
 
-                        if folder.role == .inbox {
-                            let alreadyLoaded = (try? await store.loadedMessageUIDs(inFolderId: folder.id)) ?? []
-                            for uid in recentUIDs.suffix(5).reversed() where !alreadyLoaded.contains(uid) {
-                                if let full = try? await client.fetchFullMessage(uid: uid) {
-                                    let msgId = "\(folder.id)::\(full.uid)"
-                                    let parsed = MIMEParser.parse(rawData: full.rawData, messageId: msgId)
-                                    let nonInlineAttachments = parsed.attachments.filter { !$0.isInline }
-                                    let fullMsg = MailMessage(
-                                        accountId: account.id,
-                                        folderId: folder.id,
-                                        folderRole: folder.role,
-                                        uid: full.uid,
-                                        messageIdHeader: parsed.messageId,
-                                        inReplyTo: parsed.inReplyTo,
-                                        references: parsed.references,
-                                        subject: parsed.subject,
-                                        from: parsed.from,
-                                        to: parsed.to,
-                                        cc: parsed.cc,
-                                        date: parsed.date,
-                                        snippet: parsed.snippet,
-                                        textBody: parsed.textBody,
-                                        htmlBody: parsed.htmlBody,
-                                        isRead: full.isRead,
-                                        isStarred: full.isStarred,
-                                        hasAttachments: !nonInlineAttachments.isEmpty,
-                                        isBodyLoaded: true,
-                                        size: full.size,
-                                        attachments: parsed.attachments,
-                                        readReceiptTo: parsed.readReceiptTo
-                                    )
-                                    try await store.upsertMessage(fullMsg)
-                                }
-                            }
-                        }
+                        // Do not prefetch full bodies for unread messages during background sync
+                        // (prevents any enterprise/domestic IMAP server from flipping \Seen; bodies load on demand via EXAMINE).
 
                         if let maxUID = recentUIDs.max() {
                             folder.highestUID = max(folder.highestUID, maxUID)
@@ -400,7 +367,7 @@ public actor MailSyncEngine {
         try await authenticateIMAP(client, account: account)
 
         var updatedFolder = folder
-        let status = try await client.select(mailbox: folder.imapName)
+        let status = try await client.examine(mailbox: folder.imapName)
         let isIncremental = (folder.highestUID > 0 && folder.uidValidity == status.uidValidity)
         let uids = try await client.searchAllUIDs(afterUID: isIncremental ? folder.highestUID : 0)
         let recentUIDs = Array(uids.suffix(maxMessages))
@@ -441,7 +408,7 @@ public actor MailSyncEngine {
 
         try await client.connect()
         try await authenticateIMAP(client, account: account)
-        _ = try await client.select(mailbox: folder.imapName)
+        _ = try await client.examine(mailbox: folder.imapName)
 
         let olderUIDs = try await client.searchOlderUIDs(beforeUID: lowest)
         let batchUIDs = Array(olderUIDs.suffix(pageSize))
@@ -507,7 +474,7 @@ public actor MailSyncEngine {
 
         try await client.connect()
         try await authenticateIMAP(client, account: account)
-        _ = try await client.select(mailbox: folder.imapName)
+        _ = try await client.examine(mailbox: folder.imapName)
 
         guard let full = try await client.fetchFullMessage(uid: existing.uid) else {
             return existing
@@ -1150,7 +1117,7 @@ public actor MailSyncEngine {
                         try await Task.sleep(for: .seconds(3600))
                         return
                     }
-                    _ = try await client.select(mailbox: "INBOX")
+                    _ = try await client.examine(mailbox: "INBOX")
                     backoffSeconds = 5
                     onStateChange(true)
 

@@ -266,8 +266,8 @@ func TestUnsubscribeAndRemoteImageBlocking(t *testing.T) {
 }
 
 func TestUpdaterVersionComparison(t *testing.T) {
-	if models.AppVersion != "3.9.0" || models.AppBuild != 41 {
-		t.Fatalf("expected version 3.9.0 build 41, got %s build %d", models.AppVersion, models.AppBuild)
+	if models.AppVersion != "3.9.1" || models.AppBuild != 42 {
+		t.Fatalf("expected version 3.9.1 build 42, got %s build %d", models.AppVersion, models.AppBuild)
 	}
 	prefs := models.DefaultPreferences()
 	if prefs.Language != "system" {
@@ -276,16 +276,16 @@ func TestUpdaterVersionComparison(t *testing.T) {
 	if prefs.UndoSendDelay != 5 {
 		t.Fatalf("expected default UndoSendDelay to be 5, got %d", prefs.UndoSendDelay)
 	}
-	if !services.IsNewerVersion("3.9.1", 41, "3.9.0", 41) {
-		t.Fatal("expected 3.9.1 > 3.9.0")
+	if !services.IsNewerVersion("3.9.2", 42, "3.9.1", 42) {
+		t.Fatal("expected 3.9.2 > 3.9.1")
 	}
-	if !services.IsNewerVersion("3.9.0", 42, "3.9.0", 41) {
-		t.Fatal("expected build 42 > build 41")
+	if !services.IsNewerVersion("3.9.1", 43, "3.9.1", 42) {
+		t.Fatal("expected build 43 > build 42")
 	}
-	if services.IsNewerVersion("3.9.0", 41, "3.9.0", 41) {
+	if services.IsNewerVersion("3.9.1", 42, "3.9.1", 42) {
 		t.Fatal("expected same version & build not newer")
 	}
-	if services.IsNewerVersion("3.8.7", 99, "3.9.0", 41) {
+	if services.IsNewerVersion("3.9.0", 99, "3.9.1", 42) {
 		t.Fatal("expected older version not newer")
 	}
 }

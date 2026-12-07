@@ -230,6 +230,14 @@ export const App: React.FC = () => {
 
   const selectedIdRef = useRef<string | null>(selectedId);
   selectedIdRef.current = selectedId;
+  // Only allow auto-mark-read when the user explicitly selected a message (click / keyboard / command palette),
+  // NEVER when refreshMessages() auto-selects list[0] on launch, sync, folder switch, or archive/delete!
+  const allowAutoReadIdRef = useRef<string | null>(null);
+
+  const selectMessageByUser = useCallback((id: string | null) => {
+    allowAutoReadIdRef.current = id;
+    setSelectedId(id);
+  }, []);
 
   const refreshMessages = useCallback(
     async (currentNav = nav, currentSearch = searchText, currentFilter = filter, currentAcc = accountFilterId) => {
@@ -245,8 +253,10 @@ export const App: React.FC = () => {
         setMessages(list);
         const curSel = selectedIdRef.current;
         if (list.length > 0 && (!curSel || !list.some((m) => m.id === curSel))) {
+          allowAutoReadIdRef.current = null;
           setSelectedId(list[0].id);
         } else if (list.length === 0) {
+          allowAutoReadIdRef.current = null;
           setSelectedId(null);
           setDetail(null);
         }
@@ -420,10 +430,25 @@ export const App: React.FC = () => {
 
     const scheduleAutoMarkRead = (res: MessageDetailResult | null) => {
       const curBoot = bootRef.current;
-      if (res && !res.message.isRead && curBoot) {
+      // Guard: only auto-mark-read if the user explicitly selected THIS message AND the window is visible!
+      if (
+        res &&
+        !res.message.isRead &&
+        curBoot &&
+        allowAutoReadIdRef.current === res.message.id &&
+        document.visibilityState === 'visible'
+      ) {
         const delay = curBoot.preferences.autoMarkReadDelay;
         if (delay >= 0) {
           markReadTimer.current = window.setTimeout(async () => {
+            if (
+              selectedIdRef.current !== res.message.id ||
+              allowAutoReadIdRef.current !== res.message.id ||
+              document.visibilityState !== 'visible'
+            ) {
+              return;
+            }
+            allowAutoReadIdRef.current = null;
             await api.toggleRead(res.message.id, true);
             setMessages((prev) => prev.map((m) => (m.id === res.message.id ? { ...m, isRead: true } : m)));
             setDetail((d) => {
@@ -974,7 +999,7 @@ export const App: React.FC = () => {
           setMultiMode(false);
           setCheckedIds([]);
           setSelectionAnchorId(nextId);
-          setSelectedId(nextId);
+          selectMessageByUser(nextId);
           return;
         }
         if ((e.key === 'k' || e.key === 'ArrowUp') && orderedIds.length > 0) {
@@ -983,7 +1008,7 @@ export const App: React.FC = () => {
           setMultiMode(false);
           setCheckedIds([]);
           setSelectionAnchorId(prevId);
-          setSelectedId(prevId);
+          selectMessageByUser(prevId);
           return;
         }
         if (e.key === 'c' && !e.shiftKey) {
@@ -1567,14 +1592,17 @@ export const App: React.FC = () => {
                   onFilterChange={setFilter}
                   onAccountFilterChange={setAccountFilterId}
                   onSelectMessage={(m) => {
-                    setSelectedId(m.id);
+                    selectMessageByUser(m.id);
                     setSelectionAnchorId(m.id);
                   }}
                   onSelectionChange={(next) => {
                     setMultiMode(next.multiMode);
                     setCheckedIds(next.checkedIds);
                     if (next.anchorId !== undefined) setSelectionAnchorId(next.anchorId);
-                    if (next.selectedId !== undefined) setSelectedId(next.selectedId);
+                    if (next.selectedId !== undefined) {
+                      allowAutoReadIdRef.current = null;
+                      setSelectedId(next.selectedId);
+                    }
                   }}
                   onOpenStandalone={(m) => setStandaloneId(m.id)}
                   onResumeDraft={(m) => void handleResumeDraft(m)}
@@ -1684,7 +1712,7 @@ export const App: React.FC = () => {
                 }
                 showToast(t('已更新邮件标签与备注'));
               }}
-              onJumpToMessage={(m) => setSelectedId(m.id)}
+              onJumpToMessage={(m) => selectMessageByUser(m.id)}
             />
           </>
         )}
@@ -1911,7 +1939,7 @@ export const App: React.FC = () => {
           onSelectNav={(target) => setNav(target)}
           onSelectMessage={(m) => {
             setNav({ kind: 'mailbox', view: 'unifiedInbox' });
-            setSelectedId(m.id);
+            selectMessageByUser(m.id);
           }}
           onSwitchTheme={(id: VisualVibeId) => {
             void updatePrefs({ visualVibe: id });

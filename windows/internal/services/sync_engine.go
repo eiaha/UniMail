@@ -195,7 +195,7 @@ func (e *SyncEngine) SyncAccount(ctx context.Context, acc models.MailAccount) (i
 		if ctx.Err() != nil {
 			break
 		}
-		if err := cli.Select(f.IMAPName); err != nil {
+		if err := cli.Examine(f.IMAPName); err != nil {
 			continue
 		}
 		uids, err := cli.UIDSearchAll()
@@ -253,7 +253,7 @@ func (e *SyncEngine) SyncAccount(ctx context.Context, acc models.MailAccount) (i
 					_ = cli.Close()
 					if reCli, rErr := e.connectIMAP(ctx, acc); rErr == nil {
 						cli = reCli
-						if cli.Select(f.IMAPName) == nil {
+						if cli.Examine(f.IMAPName) == nil {
 							var retryUIDs []uint32
 							for _, u := range chunk {
 								if !gotUIDs[u] {
@@ -293,32 +293,8 @@ func (e *SyncEngine) SyncAccount(ctx context.Context, acc models.MailAccount) (i
 			}
 		}
 
-		// Prefetch full bodies for the newest 12 INBOX emails so top-of-inbox opens instantaneously (0ms)
-		if f.Role == models.RoleInbox && len(uids) > 0 && ctx.Err() == nil {
-			pfStart := len(uids) - 12
-			if pfStart < 0 {
-				pfStart = 0
-			}
-			var needBody []uint32
-			for i := len(uids) - 1; i >= pfStart; i-- {
-				u := uids[i]
-				msgID := fmt.Sprintf("%s::%d", f.ID, u)
-				if det, dErr := e.store.FetchMessageDetail(msgID); dErr == nil && det != nil && !det.IsBodyLoaded {
-					needBody = append(needBody, u)
-				}
-			}
-			if len(needBody) > 0 {
-				if fullRaws, fErr := cli.UIDFetchMessages(needBody); fErr == nil && len(fullRaws) > 0 {
-					var fullBatch []models.MailMessage
-					for _, rm := range fullRaws {
-						fullBatch = append(fullBatch, buildFullMessage(acc.ID, f, rm))
-					}
-					if len(fullBatch) > 0 && e.store.UpsertMessages(fullBatch) == nil {
-						e.emit("mail:synced", map[string]any{"accountId": acc.ID, "newCount": 0})
-					}
-				}
-			}
-		}
+		// Never prefetch full bodies for unread messages during background sync (prevents any server-side \Seen quirk
+		// and keeps sync lightning-fast; full bodies hydrate on demand in read-only EXAMINE mode when opened).
 
 		// Bidirectional reconciliation: mirror remote deletions & \Seen/\Flagged changes from phone/Mac/webmail
 		if len(existing) > 0 && !folderHadErr {
@@ -452,7 +428,7 @@ func (e *SyncEngine) FetchFullMessageBody(ctx context.Context, msg models.MailMe
 		return &msg, err
 	}
 	defer cli.Close()
-	if err := cli.Select(folder.IMAPName); err != nil {
+	if err := cli.Examine(folder.IMAPName); err != nil {
 		return &msg, err
 	}
 	raws, err := cli.UIDFetchMessages([]uint32{msg.UID})
@@ -486,7 +462,7 @@ func (e *SyncEngine) SyncSingleFolder(ctx context.Context, acc models.MailAccoun
 		return 0, err
 	}
 	defer cli.Close()
-	if err := cli.Select(folder.IMAPName); err != nil {
+	if err := cli.Examine(folder.IMAPName); err != nil {
 		return 0, err
 	}
 	uids, err := cli.UIDSearchAll()
@@ -560,7 +536,7 @@ func (e *SyncEngine) LoadOlderMessages(ctx context.Context, acc models.MailAccou
 		return 0, err
 	}
 	defer cli.Close()
-	if err := cli.Select(folder.IMAPName); err != nil {
+	if err := cli.Examine(folder.IMAPName); err != nil {
 		return 0, err
 	}
 	uids, err := cli.UIDSearchAll()
@@ -772,7 +748,7 @@ func (e *SyncEngine) idleLoop(ctx context.Context, acc models.MailAccount) {
 				continue
 			}
 		}
-		if err := cli.Select("INBOX"); err != nil {
+		if err := cli.Examine("INBOX"); err != nil {
 			_ = cli.Close()
 			select {
 			case <-ctx.Done():

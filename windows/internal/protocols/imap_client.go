@@ -282,6 +282,18 @@ func (c *IMAPClient) Select(mailbox string) error {
 	return err
 }
 
+// Examine opens a mailbox in strict RFC 3501 READ-ONLY mode so background sync, IDLE, and body fetches
+// can NEVER flip \Seen or mutate any server flags (even on quirky enterprise IMAP servers).
+func (c *IMAPClient) Examine(mailbox string) error {
+	_, err := c.cmd("EXAMINE " + quoteIMAP(mailbox))
+	if err != nil && strings.Contains(strings.ToLower(err.Error()), "unsafe login") {
+		// NetEase 163/126 RFC 2971 auto-recovery
+		c.SendIMAPID()
+		_, err = c.cmd("EXAMINE " + quoteIMAP(mailbox))
+	}
+	return err
+}
+
 func (c *IMAPClient) CreateMailbox(name string) error {
 	_, err := c.cmd("CREATE " + quoteIMAP(ModifiedUTF7Encode(name)))
 	return err

@@ -1395,6 +1395,16 @@ export const App: React.FC = () => {
                 const dest = await api.saveAttachmentToDisk(attId);
                 if (dest) showToast(tr(`附件已保存至 ${dest}`, `Attachment saved to ${dest}`, `添付ファイルを ${dest} に保存しました`));
               }}
+              onSaveAllAttachments={async (msgId) => {
+                const count = await api.saveAllAttachments(msgId);
+                if (count > 0) {
+                  showToast(tr(`已批量保存 ${count} 个附件`, `Saved ${count} attachments`, `${count} 件の添付ファイルを保存しました`));
+                }
+              }}
+              onExportEML={async (msgId) => {
+                const dest = await api.exportMessageEML(msgId);
+                if (dest) showToast(tr(`已导出邮件至 ${dest}`, `Exported email to ${dest}`, `${dest} に書き出しました`));
+              }}
               onQuickReplySend={async (m, text) => {
                 const q = await api.buildQuotedReply(m.id, 'reply');
                 const html = await api.composeFullHtml('', text, q.quotedHtml);

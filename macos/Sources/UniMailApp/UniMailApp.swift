@@ -63,7 +63,17 @@ struct UniMailApp: App {
                 }
             }
 
-            Button(L("检查更新…")) {
+            if AppUpdateService.shared.isReadyToRestart, let rel = AppUpdateService.shared.availableUpdate {
+                Button {
+                    Task { await AppUpdateService.shared.downloadAndInstallUpdate() }
+                } label: {
+                    Label(
+                        L("立即重启更新 (v\(rel.version))", en: "Restart to Update (v\(rel.version))", ja: "再起動して更新 (v\(rel.version))"),
+                        systemImage: "sparkles"
+                    )
+                }
+            } else {
+                Button(L("检查更新…")) {
                     Task {
                         await AppUpdateService.shared.checkForUpdates(manual: true)
                         if let msg = AppUpdateService.shared.statusMessage {
@@ -71,6 +81,7 @@ struct UniMailApp: App {
                         }
                     }
                 }
+            }
             }
 
             CommandGroup(replacing: .newItem) {
@@ -364,12 +375,23 @@ struct UniMailApp: App {
                 }
             }
 
-            Button(L("检查更新…")) {
-                appDelegate.showMainWindow()
-                Task {
-                    await AppUpdateService.shared.checkForUpdates(manual: true)
-                    if let msg = AppUpdateService.shared.statusMessage {
-                        viewModel.showBanner(msg, isError: false)
+            if AppUpdateService.shared.isReadyToRestart, let rel = AppUpdateService.shared.availableUpdate {
+                Button {
+                    Task { await AppUpdateService.shared.downloadAndInstallUpdate() }
+                } label: {
+                    Label(
+                        L("立即重启更新 (v\(rel.version))", en: "Restart to Update (v\(rel.version))", ja: "再起動して更新 (v\(rel.version))"),
+                        systemImage: "sparkles"
+                    )
+                }
+            } else {
+                Button(L("检查更新…")) {
+                    appDelegate.showMainWindow()
+                    Task {
+                        await AppUpdateService.shared.checkForUpdates(manual: true)
+                        if let msg = AppUpdateService.shared.statusMessage {
+                            viewModel.showBanner(msg, isError: false)
+                        }
                     }
                 }
             }
@@ -383,8 +405,9 @@ struct UniMailApp: App {
             .keyboardShortcut("q", modifiers: .command)
         } label: {
             let unreadCount = viewModel.totalUnread
+            let updateReady = AppUpdateService.shared.isReadyToRestart
             HStack(spacing: 3) {
-                Image(systemName: unreadCount > 0 ? "envelope.badge.fill" : "envelope.fill")
+                Image(systemName: updateReady ? "arrow.down.circle.fill" : (unreadCount > 0 ? "envelope.badge.fill" : "envelope.fill"))
                 if unreadCount > 0 {
                     Text("\(min(unreadCount, 99))")
                         .font(.system(size: 11, weight: .semibold))

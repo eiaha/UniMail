@@ -1,9 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Reply, ReplyAll, Forward, Archive, Star, MailOpen, Trash2,
-  ExternalLink, Maximize2, Minimize2, FileText, Download, ShieldCheck,
+  ExternalLink, Maximize2, Minimize2, FileText, Download, FileDown, Printer, ShieldCheck,
   Copy, Check, ChevronUp, ChevronDown, Send, Tag, StickyNote, Clock,
-  MoreHorizontal, Search, X, ZoomIn, ZoomOut, Edit3,
+  MoreHorizontal, Search, X, ZoomIn, ZoomOut, Edit3, Paperclip,
 } from 'lucide-react';
 import {
   CorrespondenceResult, MailAccount, MailMessage, MessageDetailResult, SmartHighlight,
@@ -28,6 +28,8 @@ interface MessageDetailProps {
   onOpenStandalone: (msg: MailMessage) => void;
   onCopyHighlight: (val: string, label: string) => void;
   onSaveAttachment: (attachmentId: string) => void;
+  onSaveAllAttachments?: (messageId: string) => void;
+  onExportEML?: (messageId: string) => void;
   onQuickReplySend: (msg: MailMessage, replyText: string) => Promise<void>;
   onUpdateMeta: (msgId: string, label: string, note: string, snoozeISO: string) => Promise<void>;
   onJumpToMessage: (msg: MailMessage) => void;
@@ -51,6 +53,8 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
   onOpenStandalone,
   onCopyHighlight,
   onSaveAttachment,
+  onSaveAllAttachments,
+  onExportEML,
   onQuickReplySend,
   onUpdateMeta,
   onJumpToMessage,
@@ -134,11 +138,63 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
       } else if (mod && e.key === '0') {
         e.preventDefault();
         adjustZoom(100);
+      } else if (mod && e.key.toLowerCase() === 'p' && detail) {
+        e.preventDefault();
+        printCurrentEmail();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [detail]);
+
+  const printCurrentEmail = () => {
+    if (!detail) return;
+    const m = detail.message;
+    const esc = (s: string) =>
+      s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const bodyHtml = detail.preparedHtml
+      ? detail.preparedHtml
+      : `<pre style="white-space:pre-wrap;font-family:inherit;line-height:1.7;">${esc(m.textBody || m.snippet || '')}</pre>`;
+    const fromLine = m.from.name ? `${m.from.name} <${m.from.address}>` : m.from.address;
+    const toLine = m.to.map((r) => (r.name ? `${r.name} <${r.address}>` : r.address)).join(', ');
+    const frame = document.createElement('iframe');
+    frame.style.position = 'fixed';
+    frame.style.right = '0';
+    frame.style.bottom = '0';
+    frame.style.width = '0';
+    frame.style.height = '0';
+    frame.style.border = '0';
+    document.body.appendChild(frame);
+    const doc = frame.contentDocument;
+    if (doc) {
+      doc.open();
+      doc.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(m.subject)}</title><style>
+        body{font-family:"Segoe UI","Microsoft YaHei UI",sans-serif;color:#111;margin:28px;font-size:13.5px;line-height:1.65;}
+        h1{font-size:20px;margin:0 0 12px 0;}
+        .meta{color:#555;font-size:12px;border-bottom:1px solid #ddd;padding-bottom:10px;margin-bottom:18px;}
+        img{max-width:100%;height:auto;}
+      </style></head><body>
+        <h1>${esc(m.subject)}</h1>
+        <div class="meta">
+          <div><b>From:</b> ${esc(fromLine)}</div>
+          ${toLine ? `<div><b>To:</b> ${esc(toLine)}</div>` : ''}
+          <div><b>Date:</b> ${esc(new Date(m.date).toLocaleString())}</div>
+        </div>
+        <div>${bodyHtml}</div>
+      </body></html>`);
+      doc.close();
+      setTimeout(() => {
+        try {
+          frame.contentWindow?.focus();
+          frame.contentWindow?.print();
+        } finally {
+          setTimeout(() => frame.remove(), 1200);
+        }
+      }, 150);
+    } else {
+      frame.remove();
+    }
+  };
 
   const syncIframeHeight = () => {
     const frame = iframeRef.current;
@@ -336,6 +392,14 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
             <ZoomIn size={14} />
           </button>
           <div style={{ width: 1, height: 16, background: 'var(--hairline)', margin: '0 3px' }} />
+          <button type="button" className="btn-icon" onClick={printCurrentEmail} title={tr('打印 / 导出 PDF (Ctrl+P)', 'Print / Save PDF (Ctrl+P)', '印刷 / PDF 保存 (Ctrl+P)')}>
+            <Printer size={14} />
+          </button>
+          {onExportEML && (
+            <button type="button" className="btn-icon" onClick={() => onExportEML(msg.id)} title={tr('导出为 .eml 文件', 'Export as .eml', '.eml として書き出し')}>
+              <FileDown size={14} />
+            </button>
+          )}
           <button type="button" className="btn-icon" onClick={() => onOpenStandalone(msg)} title={t('在独立窗口打开 (Ctrl+Shift+O)')}>
             <ExternalLink size={15} />
           </button>
@@ -464,19 +528,38 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
 
         {/* Attachments Cards */}
         {regularAttachments.length > 0 && (
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 16 }}>
-            {regularAttachments.map((att) => (
-              <button key={att.id} type="button" className="att-card" onClick={() => onSaveAttachment(att.id)}>
-                <FileText size={16} color={accColor} />
-                <div>
-                  <div style={{ fontSize: 12.5, fontWeight: 600 }}>{att.filename}</div>
-                  <div style={{ fontSize: 11, color: 'var(--ink-3)' }}>
-                    {att.size < 1024 ? `${att.size} bytes` : `${(att.size / 1024).toFixed(1)} KB`}
+          <div style={{ marginBottom: 16 }}>
+            {regularAttachments.length >= 2 && onSaveAllAttachments && (
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 7, fontSize: 12, color: 'var(--ink-2)' }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontWeight: 500 }}>
+                  <Paperclip size={12.5} />
+                  {tr(`共 ${regularAttachments.length} 个附件`, `${regularAttachments.length} Attachments`, `添付ファイル ${regularAttachments.length} 件`)}
+                </span>
+                <button
+                  type="button"
+                  className="pill-action"
+                  style={{ padding: '2px 9px', fontSize: 11.5 }}
+                  onClick={() => onSaveAllAttachments(msg.id)}
+                >
+                  <Download size={12} />
+                  <span>{tr('全部保存', 'Save All', 'すべて保存')}</span>
+                </button>
+              </div>
+            )}
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+              {regularAttachments.map((att) => (
+                <button key={att.id} type="button" className="att-card" onClick={() => onSaveAttachment(att.id)}>
+                  <FileText size={16} color={accColor} />
+                  <div>
+                    <div style={{ fontSize: 12.5, fontWeight: 600 }}>{att.filename}</div>
+                    <div style={{ fontSize: 11, color: 'var(--ink-3)' }}>
+                      {att.size < 1024 ? `${att.size} bytes` : `${(att.size / 1024).toFixed(1)} KB`}
+                    </div>
                   </div>
-                </div>
-                <Download size={14} style={{ color: 'var(--ink-2)', marginLeft: 4 }} />
-              </button>
-            ))}
+                  <Download size={14} style={{ color: 'var(--ink-2)', marginLeft: 4 }} />
+                </button>
+              ))}
+            </div>
           </div>
         )}
 

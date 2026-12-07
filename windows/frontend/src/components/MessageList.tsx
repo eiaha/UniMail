@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Search, SlidersHorizontal, Star, Paperclip, MailOpen, Mail,
-  ArrowUpDown, CheckSquare, Archive, Trash2, Copy, Check, X,
+  ArrowUpDown, CheckSquare, CheckCheck, Archive, Trash2, Copy, Check, X,
   Reply, ReplyAll, Forward, ExternalLink, FolderInput, Filter,
   Edit3, RefreshCw,
 } from 'lucide-react';
@@ -633,6 +633,21 @@ export const MessageList: React.FC<MessageListProps> = ({
             ))}
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, paddingBottom: 4 }}>
+            {(() => {
+              const unreadIds = displayedMessages.filter((m) => !m.isRead).map((m) => m.id);
+              if (unreadIds.length === 0) return null;
+              return (
+                <button
+                  type="button"
+                  className="btn-icon"
+                  style={{ width: 22, height: 22 }}
+                  title={tr(`将当前列表 ${unreadIds.length} 封未读全部标为已读`, `Mark all ${unreadIds.length} visible as read`, `表示中の未読 ${unreadIds.length} 件をすべて既読にする`)}
+                  onClick={() => onBatchAction(unreadIds, 'read')}
+                >
+                  <CheckCheck size={12.5} />
+                </button>
+              );
+            })()}
             <button
               type="button"
               className="btn-icon"

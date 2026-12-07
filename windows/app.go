@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"mime"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -290,6 +291,9 @@ func (a *App) startup(ctx context.Context) {
 					wailsRuntime.EventsEmit(a.ctx, "app:update-checked", res)
 				}
 			}
+		},
+		func() {
+			_ = a.ApplyStagedUpdateAndRestart()
 		},
 		func() {
 			a.mu.Lock()
@@ -1000,6 +1004,186 @@ func (a *App) SaveAttachmentToDisk(attachmentID string) (string, error) {
 	return dest, nil
 }
 
+func sanitizeFilename(name, fallback string) string {
+	cleaned := strings.TrimSpace(name)
+	for _, bad := range []string{"\\", "/", ":", "*", "?", "\"", "<", ">", "|", "\r", "\n"} {
+		cleaned = strings.ReplaceAll(cleaned, bad, "_")
+	}
+	cleaned = strings.Trim(cleaned, ". ")
+	if cleaned == "" {
+		return fallback
+	}
+	if len([]rune(cleaned)) > 80 {
+		cleaned = string([]rune(cleaned)[:80])
+	}
+	return cleaned
+}
+
+func (a *App) SaveAllAttachments(messageID string) (int, error) {
+	msg, err := a.store.FetchMessageDetail(messageID)
+	if err != nil {
+		return 0, err
+	}
+	var regular []models.MailAttachment
+	for _, att := range msg.Attachments {
+		if !att.IsInline {
+			regular = append(regular, att)
+		}
+	}
+	if len(regular) == 0 {
+		return 0, nil
+	}
+	dir, err := wailsRuntime.OpenDirectoryDialog(a.ctx, wailsRuntime.OpenDialogOptions{
+		Title: "选择保存全部附件的文件夹",
+	})
+	if err != nil || dir == "" {
+		return 0, err
+	}
+	saved := 0
+	for _, meta := range regular {
+		att, err := a.store.FetchAttachmentBytes(meta.ID)
+		if err != nil || len(att.RawData) == 0 {
+			continue
+		}
+		base := sanitizeFilename(att.Filename, "attachment.bin")
+		dest := filepath.Join(dir, base)
+		if _, err := os.Stat(dest); err == nil {
+			ext := filepath.Ext(base)
+			stem := strings.TrimSuffix(base, ext)
+			for i := 2; i < 1000; i++ {
+				cand := filepath.Join(dir, fmt.Sprintf("%s (%d)%s", stem, i, ext))
+				if _, err := os.Stat(cand); os.IsNotExist(err) {
+					dest = cand
+					break
+				}
+			}
+		}
+		if err := os.WriteFile(dest, att.RawData, 0o644); err == nil {
+			saved++
+		}
+	}
+	return saved, nil
+}
+
+func formatRFC2822Addr(addr models.EmailAddress) string {
+	if strings.TrimSpace(addr.Name) == "" {
+		return fmt.Sprintf("<%s>", addr.Address)
+	}
+	return fmt.Sprintf("%s <%s>", mime.QEncoding.Encode("utf-8", addr.Name), addr.Address)
+}
+
+func formatRFC2822AddrList(list []models.EmailAddress) string {
+	out := make([]string, 0, len(list))
+	for _, a := range list {
+		if strings.TrimSpace(a.Address) != "" {
+			out = append(out, formatRFC2822Addr(a))
+		}
+	}
+	return strings.Join(out, ", ")
+}
+
+func wrapBase64(data []byte) string {
+	enc := base64.StdEncoding.EncodeToString(data)
+	var b strings.Builder
+	for i := 0; i < len(enc); i += 76 {
+		end := i + 76
+		if end > len(enc) {
+			end = len(enc)
+		}
+		b.WriteString(enc[i:end])
+		b.WriteString("\r\n")
+	}
+	return b.String()
+}
+
+func (a *App) ExportMessageEML(messageID string) (string, error) {
+	msg, err := a.store.FetchMessageDetail(messageID)
+	if err != nil {
+		return "", err
+	}
+	defaultName := sanitizeFilename(msg.Subject, "email") + ".eml"
+	dest, err := wailsRuntime.SaveFileDialog(a.ctx, wailsRuntime.SaveDialogOptions{
+		DefaultFilename: defaultName,
+		Title:           "导出邮件 (.eml)",
+		Filters: []wailsRuntime.FileFilter{
+			{DisplayName: "Email Message (*.eml)", Pattern: "*.eml"},
+		},
+	})
+	if err != nil || dest == "" {
+		return "", err
+	}
+
+	var b strings.Builder
+	b.WriteString("From: " + formatRFC2822Addr(msg.From) + "\r\n")
+	if toStr := formatRFC2822AddrList(msg.To); toStr != "" {
+		b.WriteString("To: " + toStr + "\r\n")
+	}
+	if ccStr := formatRFC2822AddrList(msg.Cc); ccStr != "" {
+		b.WriteString("Cc: " + ccStr + "\r\n")
+	}
+	b.WriteString("Subject: " + mime.QEncoding.Encode("utf-8", msg.Subject) + "\r\n")
+	b.WriteString("Date: " + msg.Date.Format(time.RFC1123Z) + "\r\n")
+	if msg.MessageIDHeader != "" {
+		b.WriteString("Message-ID: " + msg.MessageIDHeader + "\r\n")
+	}
+	b.WriteString("MIME-Version: 1.0\r\n")
+
+	var loadedAtts []*models.MailAttachment
+	for _, meta := range msg.Attachments {
+		if att, err := a.store.FetchAttachmentBytes(meta.ID); err == nil && len(att.RawData) > 0 {
+			loadedAtts = append(loadedAtts, att)
+		}
+	}
+
+	mixedBoundary := "unimail_mixed_" + uuid.NewString()[:12]
+	altBoundary := "unimail_alt_" + uuid.NewString()[:12]
+
+	writeBodyPart := func(target *strings.Builder) {
+		if msg.HTMLBody != "" {
+			target.WriteString(fmt.Sprintf("Content-Type: multipart/alternative; boundary=\"%s\"\r\n\r\n", altBoundary))
+			target.WriteString(fmt.Sprintf("--%s\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n%s\r\n", altBoundary, wrapBase64([]byte(msg.TextBody))))
+			target.WriteString(fmt.Sprintf("--%s\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n%s\r\n", altBoundary, wrapBase64([]byte(msg.HTMLBody))))
+			target.WriteString(fmt.Sprintf("--%s--\r\n", altBoundary))
+		} else {
+			target.WriteString("Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n")
+			target.WriteString(wrapBase64([]byte(msg.TextBody)))
+		}
+	}
+
+	if len(loadedAtts) > 0 {
+		b.WriteString(fmt.Sprintf("Content-Type: multipart/mixed; boundary=\"%s\"\r\n\r\n", mixedBoundary))
+		b.WriteString(fmt.Sprintf("--%s\r\n", mixedBoundary))
+		writeBodyPart(&b)
+		for _, att := range loadedAtts {
+			mimeType := att.MIMEType
+			if mimeType == "" {
+				mimeType = "application/octet-stream"
+			}
+			encName := mime.QEncoding.Encode("utf-8", att.Filename)
+			disp := "attachment"
+			if att.IsInline {
+				disp = "inline"
+			}
+			b.WriteString(fmt.Sprintf("\r\n--%s\r\n", mixedBoundary))
+			b.WriteString(fmt.Sprintf("Content-Type: %s; name=\"%s\"\r\n", mimeType, encName))
+			b.WriteString(fmt.Sprintf("Content-Disposition: %s; filename=\"%s\"\r\n", disp, encName))
+			if att.ContentID != "" {
+				b.WriteString(fmt.Sprintf("Content-ID: <%s>\r\n", strings.Trim(att.ContentID, "<>")))
+			}
+			b.WriteString("Content-Transfer-Encoding: base64\r\n\r\n")
+			b.WriteString(wrapBase64(att.RawData))
+		}
+		b.WriteString(fmt.Sprintf("--%s--\r\n", mixedBoundary))
+	} else {
+		writeBodyPart(&b)
+	}
+
+	if err := os.WriteFile(dest, []byte(b.String()), 0o644); err != nil {
+		return "", err
+	}
+	return dest, nil
+}
+
 // --- Rules, Contacts, Templates ---
 
 func (a *App) GetRules() ([]models.MailRule, error) { return a.store.FetchRules() }
@@ -1331,6 +1515,12 @@ func (a *App) stageUpdateInBackground(rel services.UpdateRelease) {
 		a.stagedUpdatePortable = isPortable
 		a.stagedUpdateRelease = &relCopy
 		a.updateMu.Unlock()
+
+		SetTrayUpdateReady(relCopy.Version)
+		ShowTrayNotification(
+			fmt.Sprintf("UniMail v%s 已下载就绪", relCopy.Version),
+			"点击系统托盘或应用顶部横幅「立即重启更新」即可秒速升级",
+		)
 
 		if a.ctx != nil {
 			wailsRuntime.EventsEmit(a.ctx, "app:update-ready", services.UpdateCheckResult{

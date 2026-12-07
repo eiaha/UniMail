@@ -178,6 +178,20 @@ struct MessageListView: View {
 
                     Spacer()
 
+                    if viewModel.visibleMessages.contains(where: { !$0.isRead }) {
+                        Button {
+                            Task { await viewModel.markAllVisibleUnreadAsRead() }
+                        } label: {
+                            Image(systemName: "envelope.open")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(Color.secondary.opacity(0.8))
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 2)
+                        }
+                        .buttonStyle(.plain)
+                        .help(L("当前列表全部标为已读", en: "Mark all visible as read", ja: "表示中をすべて既読にする"))
+                    }
+
                     Menu {
                         ForEach(MessageSortOrder.allCases) { order in
                             Button {

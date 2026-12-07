@@ -61,11 +61,12 @@ const (
 	imageIcon      = 1
 	lrDefaultColor = 0x00000000
 
-	menuIDOpen    = 1001
-	menuIDCompose = 1005
-	menuIDSync    = 1002
-	menuIDUpdate  = 1004
-	menuIDQuit    = 1003
+	menuIDOpen        = 1001
+	menuIDCompose     = 1005
+	menuIDSync        = 1002
+	menuIDUpdate      = 1004
+	menuIDApplyUpdate = 1006
+	menuIDQuit        = 1003
 )
 
 type wndClassExW struct {
@@ -118,6 +119,7 @@ type trayCallbacks struct {
 	onCompose     func()
 	onSync        func()
 	onCheckUpdate func()
+	onApplyUpdate func()
 	onQuit        func()
 }
 
@@ -128,15 +130,17 @@ type trayStrings struct {
 	compose       string
 	sync          string
 	update        string
+	applyUpdate   string
 	quit          string
 }
 
 var (
-	trayMu     sync.Mutex
-	trayHwnd   uintptr
-	trayCB     trayCallbacks
-	trayLang   = "system"
-	trayUnread = 0
+	trayMu        sync.Mutex
+	trayHwnd      uintptr
+	trayCB        trayCallbacks
+	trayLang      = "system"
+	trayUnread    = 0
+	trayUpdateVer = ""
 )
 
 func detectWindowsSystemLang() string {
@@ -177,6 +181,7 @@ func getTrayStrings(lang string) trayStrings {
 			compose:       "撰写新邮件",
 			sync:          "立即同步全部邮箱",
 			update:        "检查更新…",
+			applyUpdate:   "★ 立即重启更新 (v%s)",
 			quit:          "退出 UniMail",
 		}
 	case "ja":
@@ -187,6 +192,7 @@ func getTrayStrings(lang string) trayStrings {
 			compose:       "新規メールを作成",
 			sync:          "すべて同期",
 			update:        "アップデートを確認…",
+			applyUpdate:   "★ 再起動して更新 (v%s)",
 			quit:          "UniMail を終了",
 		}
 	default:
@@ -197,6 +203,7 @@ func getTrayStrings(lang string) trayStrings {
 			compose:       "Compose New Email",
 			sync:          "Sync All Accounts",
 			update:        "Check for Updates…",
+			applyUpdate:   "★ Restart to Update (v%s)",
 			quit:          "Quit UniMail",
 		}
 	}
@@ -244,6 +251,13 @@ func UpdateTrayUnread(unread int) {
 	updateTrayTipLocked(hwnd, lang, unread)
 }
 
+// SetTrayUpdateReady marks a staged update version so the tray menu offers 1-click Restart to Update.
+func SetTrayUpdateReady(version string) {
+	trayMu.Lock()
+	trayUpdateVer = strings.TrimSpace(version)
+	trayMu.Unlock()
+}
+
 // ShowTrayNotification pops a native Windows notification banner from the system tray icon.
 func ShowTrayNotification(title, body string) {
 	trayMu.Lock()
@@ -265,13 +279,14 @@ func ShowTrayNotification(title, body string) {
 	procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&nid)))
 }
 
-func startSystemTray(onOpen, onCompose, onSync, onCheckUpdate, onQuit func()) {
+func startSystemTray(onOpen, onCompose, onSync, onCheckUpdate, onApplyUpdate, onQuit func()) {
 	trayMu.Lock()
 	trayCB = trayCallbacks{
 		onOpen:        onOpen,
 		onCompose:     onCompose,
 		onSync:        onSync,
 		onCheckUpdate: onCheckUpdate,
+		onApplyUpdate: onApplyUpdate,
 		onQuit:        onQuit,
 	}
 	curLang := trayLang
@@ -390,6 +405,7 @@ func showTrayMenu(hwnd uintptr) {
 
 	trayMu.Lock()
 	lang := trayLang
+	updateVer := trayUpdateVer
 	trayMu.Unlock()
 	s := getTrayStrings(lang)
 
@@ -399,10 +415,17 @@ func showTrayMenu(hwnd uintptr) {
 	sUpdate, _ := syscall.UTF16PtrFromString(s.update)
 	sQuit, _ := syscall.UTF16PtrFromString(s.quit)
 
+	if updateVer != "" {
+		sApply, _ := syscall.UTF16PtrFromString(fmt.Sprintf(s.applyUpdate, updateVer))
+		procAppendMenuW.Call(menu, mfString, menuIDApplyUpdate, uintptr(unsafe.Pointer(sApply)))
+		procAppendMenuW.Call(menu, mfSeparator, 0, 0)
+	}
 	procAppendMenuW.Call(menu, mfString, menuIDOpen, uintptr(unsafe.Pointer(sOpen)))
 	procAppendMenuW.Call(menu, mfString, menuIDCompose, uintptr(unsafe.Pointer(sCompose)))
 	procAppendMenuW.Call(menu, mfString, menuIDSync, uintptr(unsafe.Pointer(sSync)))
-	procAppendMenuW.Call(menu, mfString, menuIDUpdate, uintptr(unsafe.Pointer(sUpdate)))
+	if updateVer == "" {
+		procAppendMenuW.Call(menu, mfString, menuIDUpdate, uintptr(unsafe.Pointer(sUpdate)))
+	}
 	procAppendMenuW.Call(menu, mfSeparator, 0, 0)
 	procAppendMenuW.Call(menu, mfString, menuIDQuit, uintptr(unsafe.Pointer(sQuit)))
 
@@ -441,6 +464,10 @@ func showTrayMenu(hwnd uintptr) {
 	case menuIDUpdate:
 		if cb.onCheckUpdate != nil {
 			go cb.onCheckUpdate()
+		}
+	case menuIDApplyUpdate:
+		if cb.onApplyUpdate != nil {
+			go cb.onApplyUpdate()
 		}
 	case menuIDQuit:
 		if cb.onQuit != nil {

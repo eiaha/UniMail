@@ -115,6 +115,8 @@ export const api = {
 
   getAttachmentCatalog: () => invoke<AttachmentCatalogItem[]>('GetAttachmentCatalog'),
   saveAttachmentToDisk: (attachmentId: string) => invoke<string>('SaveAttachmentToDisk', attachmentId),
+  saveAllAttachments: (messageId: string) => invoke<number>('SaveAllAttachments', messageId),
+  exportMessageEML: (messageId: string) => invoke<string>('ExportMessageEML', messageId),
 
   getRules: () => invoke<MailRule[]>('GetRules'),
   saveRule: (rule: MailRule) => invoke<MailRule>('SaveRule', rule),

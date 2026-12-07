@@ -799,7 +799,11 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
   const unknownSenderLabel = t('未知发件人');
 
   return (
-    <section className="list-pane" aria-label={title} style={width ? { width } : undefined}>
+    <section
+      className="list-pane"
+      aria-label={title}
+      style={width ? { width, minWidth: width, maxWidth: width } : undefined}
+    >
       <div className="list-header">
         <div className="search-row" style={{ position: 'relative' }}>
           <div className="search-box">

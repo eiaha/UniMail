@@ -2,10 +2,28 @@ import SwiftUI
 import AppKit
 import UniMailCore
 
+private let kSidebarWidthKey = "unimail.sidebarWidth"
+private let kListWidthKey = "unimail.listWidth"
+private let kDefaultSidebarWidth: CGFloat = 220
+private let kDefaultListWidth: CGFloat = 340
+
+private func loadSavedPaneWidth(key: String, fallback: CGFloat, min: CGFloat, max: CGFloat) -> CGFloat {
+    let val = UserDefaults.standard.double(forKey: key)
+    if val >= Double(min) && val <= Double(max) {
+        return CGFloat(val)
+    }
+    return fallback
+}
+
 struct ContentView: View {
     @Bindable var viewModel: MailViewModel
     @State private var showSidebar: Bool = true
-    @State private var hasAppliedInitialRatio: Bool = false
+    @State private var sidebarWidth: CGFloat = loadSavedPaneWidth(
+        key: kSidebarWidthKey, fallback: kDefaultSidebarWidth, min: 180, max: 360
+    )
+    @State private var listWidth: CGFloat = loadSavedPaneWidth(
+        key: kListWidthKey, fallback: kDefaultListWidth, min: 260, max: 580
+    )
     @Environment(\.colorScheme) private var systemColorScheme
 
     private var effectiveColorScheme: ColorScheme {
@@ -110,34 +128,61 @@ struct ContentView: View {
                 } else if viewModel.accounts.isEmpty {
                     WelcomeOnboardingView(viewModel: viewModel)
                 } else {
-                    // Pure macOS HSplitView:
-                    // - In Mail mode: 3 columns at 1:1.5:3.5 (Sidebar | MessageList | MessageDetail)
-                    // - In Workspace Tool mode: 2 columns (Sidebar | Full-Bleed Spacious Tool Page)
-                    HSplitView {
-                        if showSidebar && !viewModel.isZenFocusMode {
-                            SidebarView(viewModel: viewModel)
-                                .frame(minWidth: 180, maxWidth: 340)
-                        }
+                    // Pixel-locked 3-pane workspace (replaces SwiftUI HSplitView so switching sidebar/filter/tool tabs
+                    // NEVER resets or shifts column widths; user drag widths persist across restarts in UserDefaults).
+                    GeometryReader { geo in
+                        let totalW = geo.size.width
+                        let sidebarVisible = showSidebar && !viewModel.isZenFocusMode
+                        let listVisible = (viewModel.activeToolPage == nil) && !viewModel.isZenFocusMode
+                        let minDetailW: CGFloat = 320
 
-                        if let toolPage = viewModel.activeToolPage {
-                            WorkspaceToolRouterView(page: toolPage, viewModel: viewModel)
-                                .frame(minWidth: 680, maxWidth: .infinity, maxHeight: .infinity)
-                        } else {
-                            if !viewModel.isZenFocusMode {
-                                MessageListView(viewModel: viewModel)
-                                    .frame(minWidth: 260, maxWidth: 640)
+                        let maxSidebarAllowed = max(180, min(360, totalW - (listVisible ? 260 : 0) - minDetailW))
+                        let effSidebarW = sidebarVisible ? min(max(sidebarWidth, 180), maxSidebarAllowed) : 0
+                        let maxListAllowed = max(260, min(580, totalW - effSidebarW - minDetailW))
+                        let effListW = listVisible ? min(max(listWidth, 260), maxListAllowed) : 0
+
+                        HStack(spacing: 0) {
+                            if sidebarVisible {
+                                SidebarView(viewModel: viewModel)
+                                    .frame(width: effSidebarW)
+                                    .frame(maxHeight: .infinity)
+                                    .clipped()
+
+                                PaneResizeDivider(
+                                    width: $sidebarWidth,
+                                    minWidth: 180,
+                                    maxWidth: maxSidebarAllowed,
+                                    defaultWidth: kDefaultSidebarWidth,
+                                    defaultsKey: kSidebarWidthKey
+                                )
                             }
 
-                            MessageDetailView(viewModel: viewModel)
-                                .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
-                                .background(
-                                    SplitViewInitialRatioApplier(
-                                        sidebarVisible: showSidebar && !viewModel.isZenFocusMode,
-                                        listVisible: !viewModel.isZenFocusMode,
-                                        hasAppliedInitialRatio: $hasAppliedInitialRatio
+                            if let toolPage = viewModel.activeToolPage {
+                                WorkspaceToolRouterView(page: toolPage, viewModel: viewModel)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                    .clipped()
+                            } else {
+                                if listVisible {
+                                    MessageListView(viewModel: viewModel)
+                                        .frame(width: effListW)
+                                        .frame(maxHeight: .infinity)
+                                        .clipped()
+
+                                    PaneResizeDivider(
+                                        width: $listWidth,
+                                        minWidth: 260,
+                                        maxWidth: maxListAllowed,
+                                        defaultWidth: kDefaultListWidth,
+                                        defaultsKey: kListWidthKey
                                     )
-                                )
+                                }
+
+                                MessageDetailView(viewModel: viewModel)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                    .clipped()
+                            }
                         }
+                        .frame(width: geo.size.width, height: geo.size.height, alignment: .leading)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .onChange(of: viewModel.searchQuery) { _, _ in
@@ -772,80 +817,79 @@ private struct WindowDragSurface: NSViewRepresentable {
     }
 }
 
-/// Applies exact 1:1.5:3.5 default column divider positions (1/6 : 1.5/6 : 3.5/6) on initial mount
-/// without causing a post-render visual jump when columns already match the ratio.
-private struct SplitViewInitialRatioApplier: NSViewRepresentable {
-    let sidebarVisible: Bool
-    let listVisible: Bool
-    @Binding var hasAppliedInitialRatio: Bool
+/// Crisp 1pt hairline divider with a generous 7pt drag hit-target, native left-right resize cursor,
+/// live width clamping, UserDefaults persistence, and double-click to reset to default width.
+private struct PaneResizeDivider: View {
+    @Binding var width: CGFloat
+    let minWidth: CGFloat
+    let maxWidth: CGFloat
+    let defaultWidth: CGFloat
+    let defaultsKey: String
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
+    @State private var isHovering: Bool = false
+    @State private var isDragging: Bool = false
+    @State private var dragStartWidth: CGFloat? = nil
 
-    func makeNSView(context: Context) -> RatioAnchorView {
-        let v = RatioAnchorView()
-        v.onAttach = { [weak coordinator = context.coordinator] view in
-            coordinator?.applyIfNeeded(from: view, alreadyApplied: hasAppliedInitialRatio) {
-                DispatchQueue.main.async {
-                    hasAppliedInitialRatio = true
+    var body: some View {
+        ZStack {
+            Rectangle()
+                .fill(isDragging || isHovering ? Color.accentColor.opacity(0.65) : UniTheme.hairline)
+                .frame(width: isDragging || isHovering ? 2 : 1)
+        }
+        .frame(width: 7)
+        .frame(maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .padding(.horizontal, -3)
+        .zIndex(5)
+        .onHover { hovering in
+            if hovering && !isHovering {
+                isHovering = true
+                NSCursor.resizeLeftRight.push()
+            } else if !hovering && isHovering {
+                isHovering = false
+                if !isDragging {
+                    NSCursor.pop()
                 }
             }
         }
-        return v
-    }
-
-    func updateNSView(_ nsView: RatioAnchorView, context: Context) {
-        guard sidebarVisible && listVisible, !hasAppliedInitialRatio else { return }
-        context.coordinator.applyIfNeeded(from: nsView, alreadyApplied: hasAppliedInitialRatio) {
-            DispatchQueue.main.async {
-                hasAppliedInitialRatio = true
+        .onDisappear {
+            if isHovering || isDragging {
+                isHovering = false
+                isDragging = false
+                NSCursor.pop()
             }
         }
-    }
-
-    final class RatioAnchorView: NSView {
-        var onAttach: ((NSView) -> Void)?
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            if window != nil {
-                onAttach?(self)
-            }
-        }
-        override func layout() {
-            super.layout()
-            onAttach?(self)
-        }
-    }
-
-    @MainActor
-    final class Coordinator {
-        private var appliedLocally = false
-
-        func applyIfNeeded(from nsView: NSView, alreadyApplied: Bool, onApplied: () -> Void) {
-            guard !appliedLocally && !alreadyApplied else { return }
-            var current: NSView? = nsView
-            while let view = current {
-                if let splitView = view as? NSSplitView, splitView.arrangedSubviews.count == 3 {
-                    let totalWidth = splitView.bounds.width
-                    if totalWidth > 300 {
-                        let dividerThickness = splitView.dividerThickness
-                        let usable = totalWidth - dividerThickness * 2
-                        let col1 = floor(usable * (1.0 / 6.0))
-                        let col2 = floor(usable * (1.5 / 6.0))
-                        let targetPos0 = col1
-                        let targetPos1 = col1 + dividerThickness + col2
-                        let cur0 = splitView.arrangedSubviews[0].frame.width
-                        let cur1 = cur0 + dividerThickness + splitView.arrangedSubviews[1].frame.width
-                        if abs(cur0 - targetPos0) > 6 || abs(cur1 - targetPos1) > 6 {
-                            splitView.setPosition(targetPos0, ofDividerAt: 0)
-                            splitView.setPosition(targetPos1, ofDividerAt: 1)
+        .gesture(
+            DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .onChanged { value in
+                    if dragStartWidth == nil {
+                        dragStartWidth = width
+                        if !isHovering {
+                            NSCursor.resizeLeftRight.push()
                         }
-                        appliedLocally = true
-                        onApplied()
+                        isDragging = true
                     }
-                    break
+                    let base = dragStartWidth ?? width
+                    let clamped = min(maxWidth, max(minWidth, round(base + value.translation.width)))
+                    if width != clamped {
+                        width = clamped
+                    }
                 }
-                current = view.superview
-            }
+                .onEnded { _ in
+                    dragStartWidth = nil
+                    if isDragging {
+                        isDragging = false
+                        if !isHovering {
+                            NSCursor.pop()
+                        }
+                    }
+                    UserDefaults.standard.set(Double(width), forKey: defaultsKey)
+                }
+        )
+        .onTapGesture(count: 2) {
+            let clamped = min(maxWidth, max(minWidth, defaultWidth))
+            width = clamped
+            UserDefaults.standard.set(Double(clamped), forKey: defaultsKey)
         }
     }
 }

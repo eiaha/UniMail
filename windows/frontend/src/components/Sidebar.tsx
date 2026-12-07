@@ -378,7 +378,10 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       : t('手动同步');
 
   return (
-    <aside className="sidebar" style={width ? { width } : undefined}>
+    <aside
+      className="sidebar"
+      style={width ? { width, minWidth: width, maxWidth: width } : undefined}
+    >
       <div className="sidebar-scroll">
         <div className="sidebar-section-label">{t('统一收件')}</div>
         {mailboxes.map((mb) => {

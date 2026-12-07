@@ -154,7 +154,10 @@ button { font-family: inherit; color: inherit; cursor: pointer; }
 /* Sidebar — Resizable macOS proportions */
 .sidebar {
   width: 228px;
+  flex: 0 0 auto;
   flex-shrink: 0;
+  box-sizing: border-box;
+  overflow: hidden;
   background: var(--bg-sidebar);
   display: flex;
   flex-direction: column;
@@ -272,7 +275,10 @@ button { font-family: inherit; color: inherit; cursor: pointer; }
 /* Message List — Ultra-Clean macOS Craft */
 .list-pane {
   width: 336px;
+  flex: 0 0 auto;
   flex-shrink: 0;
+  box-sizing: border-box;
+  overflow: hidden;
   background: var(--bg-list);
   display: flex;
   flex-direction: column;

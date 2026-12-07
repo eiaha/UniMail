@@ -300,53 +300,77 @@ struct HelpCenterView: View {
                     }
 
                     // Auto-Update Status Card
-                    HStack(spacing: 14) {
-                        Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
-                            .font(.system(size: 24))
-                            .foregroundStyle(Color.accentColor)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(L("软件版本与自动更新 · UniMail v\(UniMailVersion.current) (Build \(UniMailVersion.build))", en: "Version & Auto-Updates · UniMail v\(UniMailVersion.current) (Build \(UniMailVersion.build))", ja: "バージョンと自動更新 · UniMail v\(UniMailVersion.current) (Build \(UniMailVersion.build))"))
-                                .font(.system(size: 13.5, weight: .bold))
-                            Text(AppUpdateService.shared.statusMessage ?? L("已开启自动检测更新（启动时及每 6 小时检查一次官网最新版本）", en: "Automatic update checks enabled (on launch and every 6 hours)", ja: "自動アップデート確認が有効です（起動時および 6 時間ごと）"))
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        if AppUpdateService.shared.availableUpdate != nil {
-                            let ready = AppUpdateService.shared.isReadyToRestart
+                    let updater = AppUpdateService.shared
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 14) {
+                            Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                                .font(.system(size: 24))
+                                .foregroundStyle(updater.isReadyToRestart ? Color.green : Color.accentColor)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(L("软件版本与自动更新 · UniMail v\(UniMailVersion.current) (Build \(UniMailVersion.build))", en: "Version & Auto-Updates · UniMail v\(UniMailVersion.current) (Build \(UniMailVersion.build))", ja: "バージョンと自動更新 · UniMail v\(UniMailVersion.current) (Build \(UniMailVersion.build))"))
+                                    .font(.system(size: 13.5, weight: .bold))
+                                Text(updater.statusMessage ?? L("已开启自动检测更新（启动时及每 6 小时检查一次官网最新版本）", en: "Automatic update checks enabled (on launch and every 6 hours)", ja: "自動アップデート確認が有効です（起動時および 6 時間ごと）"))
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.secondary)
+                                    .monospacedDigit()
+                            }
+                            Spacer()
+                            if updater.availableUpdate != nil {
+                                let ready = updater.isReadyToRestart
+                                Button {
+                                    Task { await updater.downloadAndInstallUpdate() }
+                                } label: {
+                                    Text(
+                                        updater.isApplyingUpdate
+                                            ? L("正在重启…", en: "Restarting…", ja: "再起動中…")
+                                            : updater.isDownloading
+                                                ? L("下载中 \(updater.progressPercent)%", en: "Downloading \(updater.progressPercent)%", ja: "ダウンロード中 \(updater.progressPercent)%")
+                                                : ready
+                                                    ? L("立即重启更新", en: "Restart to Update", ja: "再起動して更新")
+                                                    : L("更新并重启", en: "Update & Restart", ja: "更新して再起動")
+                                    )
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .monospacedDigit()
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 6)
+                                        .background(ready ? Color.green : Color.accentColor, in: Capsule())
+                                        .foregroundStyle(.white)
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(updater.isDownloading || updater.isApplyingUpdate)
+                            }
                             Button {
-                                Task { await AppUpdateService.shared.downloadAndInstallUpdate() }
+                                Task { await updater.checkForUpdates(manual: true) }
                             } label: {
-                                Text(
-                                    AppUpdateService.shared.isApplyingUpdate
-                                        ? L("正在重启…", en: "Restarting…", ja: "再起動中…")
-                                        : AppUpdateService.shared.isDownloading
-                                            ? L("后台下载中…", en: "Downloading…", ja: "ダウンロード中…")
-                                            : ready
-                                                ? L("立即重启更新", en: "Restart to Update", ja: "再起動して更新")
-                                                : L("更新并重启", en: "Update & Restart", ja: "更新して再起動")
-                                )
-                                    .font(.system(size: 12, weight: .semibold))
+                                Text(updater.isChecking ? L("检查中…") : L("检查更新"))
+                                    .font(.system(size: 12, weight: .medium))
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 6)
-                                    .background(ready ? Color.green : Color.accentColor, in: Capsule())
-                                    .foregroundStyle(.white)
+                                    .background(UniTheme.subtleFill, in: Capsule())
+                                    .overlay(Capsule().strokeBorder(UniTheme.hairline, lineWidth: 1))
                             }
                             .buttonStyle(.plain)
-                            .disabled(AppUpdateService.shared.isDownloading || AppUpdateService.shared.isApplyingUpdate)
+                            .disabled(updater.isChecking)
                         }
-                        Button {
-                            Task { await AppUpdateService.shared.checkForUpdates(manual: true) }
-                        } label: {
-                            Text(AppUpdateService.shared.isChecking ? L("检查中…") : L("检查更新"))
-                                .font(.system(size: 12, weight: .medium))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .background(UniTheme.subtleFill, in: Capsule())
-                                .overlay(Capsule().strokeBorder(UniTheme.hairline, lineWidth: 1))
+
+                        if updater.isDownloading {
+                            VStack(alignment: .leading, spacing: 5) {
+                                ProgressView(value: updater.downloadProgress, total: 1.0)
+                                    .progressViewStyle(.linear)
+                                    .tint(Color.accentColor)
+                                HStack {
+                                    Text(updater.formattedProgressDetail)
+                                        .font(.system(size: 11.5, weight: .medium))
+                                        .foregroundStyle(.secondary)
+                                        .monospacedDigit()
+                                    Spacer()
+                                    Text("\(updater.progressPercent)%")
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .foregroundStyle(Color.accentColor)
+                                        .monospacedDigit()
+                                }
+                            }
                         }
-                        .buttonStyle(.plain)
-                        .disabled(AppUpdateService.shared.isChecking)
                     }
                     .padding(16)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 13, style: .continuous))

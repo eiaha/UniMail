@@ -5,7 +5,7 @@ import {
 } from 'lucide-react';
 import {
   AppLanguagePref, AppPreferences, AttachmentCatalogItem, ContactSummary, MailAccount, MailRule,
-  MailTemplate, MCPInfo, StorageStatus, VisualVibeId,
+  MailTemplate, MCPInfo, StorageStatus, UpdateCheckResult, UpdateProgress, VisualVibeId,
 } from '../../types/mail';
 import { CURATED_THEMES, getThemeText } from '../../themes/themes';
 import { api } from '../../services/bridge';
@@ -17,6 +17,8 @@ interface ToolRouterProps {
   accounts: MailAccount[];
   prefs: AppPreferences;
   mcpInfo: MCPInfo;
+  updateResult?: UpdateCheckResult | null;
+  updateProgress?: UpdateProgress | null;
   onUpdatePrefs: (patch: Partial<AppPreferences>) => void;
   onSwitchLanguage: (lang: AppLanguagePref) => void;
   onComposeWith: (opts: { to?: string; subject?: string; body?: string }) => void;
@@ -31,6 +33,8 @@ export const WorkspaceTools: React.FC<ToolRouterProps> = ({
   accounts,
   prefs,
   mcpInfo,
+  updateResult,
+  updateProgress,
   onUpdatePrefs,
   onSwitchLanguage,
   onComposeWith,
@@ -61,7 +65,15 @@ export const WorkspaceTools: React.FC<ToolRouterProps> = ({
     case 'mcp':
       return <MCPSetupTool mcpInfo={mcpInfo} onToast={onToast} />;
     case 'help':
-      return <HelpCenterTool appVersion={appVersion} onToast={onToast} onUpdateNotice={onUpdateNotice} />;
+      return (
+        <HelpCenterTool
+          appVersion={appVersion}
+          updateResult={updateResult}
+          updateProgress={updateProgress}
+          onToast={onToast}
+          onUpdateNotice={onUpdateNotice}
+        />
+      );
   }
 };
 
@@ -917,14 +929,22 @@ const MCPSetupTool: React.FC<{ mcpInfo: MCPInfo; onToast: (m: string) => void }>
 // 8. Help Center, Windows Shortcuts & Software Update Check
 const HelpCenterTool: React.FC<{
   appVersion: string;
+  updateResult?: UpdateCheckResult | null;
+  updateProgress?: UpdateProgress | null;
   onToast: (m: string) => void;
   onUpdateNotice: (dlg: { title: string; body: string; isError?: boolean }) => void;
-}> = ({ appVersion, onToast, onUpdateNotice }) => {
+}> = ({ appVersion, updateResult, updateProgress, onToast, onUpdateNotice }) => {
   const { t, tr } = useI18n();
   const [checking, setChecking] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [updateMsg, setUpdateMsg] = useState<string | null>(null);
   const [pendingRelease, setPendingRelease] = useState<{ version: string; downloadUrl: string; sha256?: string; notes?: string } | null>(null);
+
+  const effectiveRelease = pendingRelease ?? (updateResult?.hasUpdate ? updateResult.release ?? null : null);
+  const isReady = Boolean(updateResult?.readyToRestart);
+  const isStaging = Boolean(!isReady && updateProgress && (updateProgress.stage === 'downloading' || updateProgress.stage === 'verifying' || updateProgress.stage === 'extracting'));
+  const pct = updateProgress ? Math.min(100, Math.max(0, updateProgress.percent || 0)) : 0;
+  const fmtMB = (b: number) => (b / (1024 * 1024)).toFixed(1);
 
   const checkNow = async () => {
     setChecking(true);
@@ -986,35 +1006,81 @@ const HelpCenterTool: React.FC<{
         </button>
       </div>
       <div className="tool-content" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-        <div className="card" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-          <div>
-            <strong style={{ fontSize: 13.5 }}>{t('自动更新状态')}</strong>
-            <div style={{ fontSize: 12.5, color: 'var(--ink-2)', marginTop: 3 }}>
-              {updateMsg ?? t('已启用自动检测更新（启动时及每 6 小时自动检查官网最新版本）')}
+        <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+            <div>
+              <strong style={{ fontSize: 13.5 }}>{t('自动更新状态')}</strong>
+              <div style={{ fontSize: 12.5, color: 'var(--ink-2)', marginTop: 3, fontVariantNumeric: 'tabular-nums' }}>
+                {isReady && effectiveRelease
+                  ? tr(
+                      `UniMail v${effectiveRelease.version} 已下载就绪，重启即可生效`,
+                      `UniMail v${effectiveRelease.version} is ready — restart to update`,
+                      `UniMail v${effectiveRelease.version} の準備完了（再起動で適用）`,
+                    )
+                  : isStaging && updateProgress
+                    ? updateProgress.stage === 'verifying'
+                      ? tr(`正在校验安装包完整性 (SHA-256)… ${pct}%`, `Verifying SHA-256… ${pct}%`, `SHA-256 検証中… ${pct}%`)
+                      : updateProgress.stage === 'extracting'
+                        ? tr(`正在解压更新包… ${pct}%`, `Preparing update package… ${pct}%`, `更新パッケージを展開中… ${pct}%`)
+                        : updateProgress.totalBytes > 0
+                          ? tr(
+                              `正在下载更新包 · ${pct}% (${fmtMB(updateProgress.bytesDownloaded)} / ${fmtMB(updateProgress.totalBytes)} MB)`,
+                              `Downloading update · ${pct}% (${fmtMB(updateProgress.bytesDownloaded)} / ${fmtMB(updateProgress.totalBytes)} MB)`,
+                              `ダウンロード中 · ${pct}% (${fmtMB(updateProgress.bytesDownloaded)} / ${fmtMB(updateProgress.totalBytes)} MB)`,
+                            )
+                          : tr(`正在下载更新包 · ${pct}%`, `Downloading update · ${pct}%`, `ダウンロード中 · ${pct}%`)
+                    : updateMsg ?? t('已启用自动检测更新（启动时及每 6 小时自动检查官网最新版本）')}
+              </div>
+              {effectiveRelease?.notes && <div style={{ fontSize: 12, color: 'var(--ink-3)', marginTop: 2 }}>{effectiveRelease.notes}</div>}
             </div>
-            {pendingRelease?.notes && <div style={{ fontSize: 12, color: 'var(--ink-3)', marginTop: 2 }}>{pendingRelease.notes}</div>}
+            {effectiveRelease && (
+              <button
+                type="button"
+                className="btn btn-primary"
+                style={{
+                  flexShrink: 0,
+                  fontVariantNumeric: 'tabular-nums',
+                  background: isReady ? '#16a34a' : undefined,
+                }}
+                disabled={installing || isStaging}
+                onClick={async () => {
+                  setInstalling(true);
+                  try {
+                    if (isReady) {
+                      await api.applyStagedUpdateAndRestart();
+                    } else {
+                      await api.downloadAndInstallUpdate(effectiveRelease.downloadUrl, effectiveRelease.sha256 ?? '');
+                    }
+                    onToast(tr('正在静默原地更新并自动重启 UniMail…', 'Applying update & restarting UniMail…', 'アップデートを適用して再起動中…'));
+                  } catch (e) {
+                    onToast(tr(`更新失败：${String(e)}`, `Update failed: ${String(e)}`, `アップデート失敗：${String(e)}`));
+                  } finally {
+                    setInstalling(false);
+                  }
+                }}
+              >
+                {installing
+                  ? tr('正在重启更新…', 'Restarting…', '再起動中…')
+                  : isStaging
+                    ? tr(`下载中 ${pct}%`, `Downloading ${pct}%`, `ダウンロード中 ${pct}%`)
+                    : isReady
+                      ? tr(`立即重启更新至 v${effectiveRelease.version}`, `Restart to Update v${effectiveRelease.version}`, `再起動して v${effectiveRelease.version} に更新`)
+                      : tr(`更新并重启至 v${effectiveRelease.version}`, `Update & Restart to v${effectiveRelease.version}`, `v${effectiveRelease.version} に更新して再起動`)}
+              </button>
+            )}
           </div>
-          {pendingRelease && (
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={installing}
-              onClick={async () => {
-                setInstalling(true);
-                try {
-                  await api.downloadAndInstallUpdate(pendingRelease.downloadUrl, pendingRelease.sha256 ?? '');
-                  onToast(tr('正在静默原地更新并自动重启 UniMail…', 'Applying update & restarting UniMail…', 'アップデートを適用して再起動中…'));
-                } catch (e) {
-                  onToast(tr(`更新失败：${String(e)}`, `Update failed: ${String(e)}`, `アップデート失敗：${String(e)}`));
-                } finally {
-                  setInstalling(false);
-                }
-              }}
-            >
-              {installing
-                ? tr('正在重启更新…', 'Restarting…', '再起動中…')
-                : tr(`更新并重启至 v${pendingRelease.version}`, `Update & Restart to v${pendingRelease.version}`, `v${pendingRelease.version} に更新して再起動`)}
-            </button>
+          {isStaging && (
+            <div style={{ width: '100%', height: 6, borderRadius: 99, background: 'rgba(128,128,138,0.16)', overflow: 'hidden' }}>
+              <div
+                style={{
+                  width: `${Math.max(3, pct)}%`,
+                  height: '100%',
+                  background: 'var(--accent)',
+                  borderRadius: 99,
+                  transition: 'width 0.14s ease-out',
+                }}
+              />
+            </div>
           )}
         </div>
 

@@ -1514,7 +1514,11 @@ func (a *App) stageUpdateInBackground(rel services.UpdateRelease) {
 		}()
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		defer cancel()
-		stagedPath, isPortable, err := services.StageUpdate(ctx, rel)
+		stagedPath, isPortable, err := services.StageUpdateWithProgress(ctx, rel, func(p services.UpdateProgress) {
+			if a.ctx != nil {
+				wailsRuntime.EventsEmit(a.ctx, "app:update-progress", p)
+			}
+		})
 		if err != nil {
 			return
 		}
@@ -1577,6 +1581,9 @@ func (a *App) CheckForUpdates() (services.UpdateCheckResult, error) {
 		ready := a.stagedUpdateRelease != nil && a.stagedUpdateRelease.Version == res.Release.Version && a.stagedUpdatePath != ""
 		a.updateMu.Unlock()
 		res.ReadyToRestart = ready
+		if a.ctx != nil {
+			wailsRuntime.EventsEmit(a.ctx, "app:update-available", res)
+		}
 		if !ready {
 			a.stageUpdateInBackground(*res.Release)
 		}
@@ -1601,7 +1608,11 @@ func (a *App) ApplyStagedUpdateAndRestart() error {
 		if !checkRes.HasUpdate || checkRes.Release == nil {
 			return fmt.Errorf("当前已是最新版本")
 		}
-		stagedPath, isPortable, err = services.StageUpdate(ctx, *checkRes.Release)
+		stagedPath, isPortable, err = services.StageUpdateWithProgress(ctx, *checkRes.Release, func(p services.UpdateProgress) {
+			if a.ctx != nil {
+				wailsRuntime.EventsEmit(a.ctx, "app:update-progress", p)
+			}
+		})
 		if err != nil {
 			return err
 		}

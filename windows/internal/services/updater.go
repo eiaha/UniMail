@@ -140,9 +140,50 @@ func fileSHA256(path string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-func downloadFileWithSHA256(ctx context.Context, rawURL, destPath, expectedSHA256 string) error {
+type UpdateProgress struct {
+	Version         string `json:"version"`
+	Stage           string `json:"stage"` // downloading | verifying | extracting | ready | error
+	Percent         int    `json:"percent"`
+	BytesDownloaded int64  `json:"bytesDownloaded"`
+	TotalBytes      int64  `json:"totalBytes"`
+	Message         string `json:"message,omitempty"`
+}
+
+type progressReader struct {
+	r          io.Reader
+	total      int64
+	downloaded int64
+	lastEmit   time.Time
+	lastPct    int
+	onProgress func(downloaded, total int64)
+}
+
+func (pr *progressReader) Read(p []byte) (int, error) {
+	n, err := pr.r.Read(p)
+	if n > 0 {
+		pr.downloaded += int64(n)
+		if pr.onProgress != nil {
+			now := time.Now()
+			pct := 0
+			if pr.total > 0 {
+				pct = int((pr.downloaded * 100) / pr.total)
+			}
+			if now.Sub(pr.lastEmit) >= 80*time.Millisecond || pct != pr.lastPct || err == io.EOF {
+				pr.lastEmit = now
+				pr.lastPct = pct
+				pr.onProgress(pr.downloaded, pr.total)
+			}
+		}
+	}
+	return n, err
+}
+
+func downloadFileWithSHA256(ctx context.Context, rawURL, destPath, expectedSHA256 string, onProgress func(downloaded, total int64)) error {
 	expected := strings.ToLower(strings.TrimSpace(expectedSHA256))
 	if expected != "" && fileSHA256(destPath) == expected {
+		if st, err := os.Stat(destPath); err == nil && onProgress != nil {
+			onProgress(st.Size(), st.Size())
+		}
 		return nil
 	}
 	if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
@@ -168,7 +209,17 @@ func downloadFileWithSHA256(ctx context.Context, rawURL, destPath, expectedSHA25
 		return err
 	}
 	h := sha256.New()
-	_, copyErr := io.Copy(io.MultiWriter(f, h), resp.Body)
+	var src io.Reader = resp.Body
+	if onProgress != nil {
+		onProgress(0, resp.ContentLength)
+		src = &progressReader{
+			r:          resp.Body,
+			total:      resp.ContentLength,
+			lastPct:    -1,
+			onProgress: onProgress,
+		}
+	}
+	_, copyErr := io.Copy(io.MultiWriter(f, h), src)
 	closeErr := f.Close()
 	if copyErr != nil {
 		_ = os.Remove(tmpPath)
@@ -230,20 +281,52 @@ func extractPortableBinaries(zipPath, targetDir string) error {
 }
 
 // StageUpdate downloads & verifies the update silently in background so restarting applies it in ~2 seconds.
-// Installed copies stage the verified NSIS Setup.exe (run with /S); portable copies stage extracted binaries from portableUrl.
 func StageUpdate(ctx context.Context, rel UpdateRelease) (stagedPath string, isPortable bool, err error) {
+	return StageUpdateWithProgress(ctx, rel, nil)
+}
+
+// StageUpdateWithProgress streams real-time download, verification, and extraction progress to the UI.
+func StageUpdateWithProgress(ctx context.Context, rel UpdateRelease, onProgress func(UpdateProgress)) (stagedPath string, isPortable bool, err error) {
+	emit := func(p UpdateProgress) {
+		if onProgress != nil {
+			p.Version = rel.Version
+			onProgress(p)
+		}
+	}
 	stageRoot := filepath.Join(os.TempDir(), "UniMail-Updates")
 	usePortable := runtime.GOOS == "windows" && !isInstalledCopy() && strings.TrimSpace(rel.PortableURL) != ""
 
+	makeDownloadCb := func(maxPct int) func(int64, int64) {
+		return func(dl, total int64) {
+			pct := 0
+			if total > 0 {
+				pct = int((dl * int64(maxPct)) / total)
+				if pct > maxPct {
+					pct = maxPct
+				}
+			}
+			emit(UpdateProgress{
+				Stage:           "downloading",
+				Percent:         pct,
+				BytesDownloaded: dl,
+				TotalBytes:      total,
+			})
+		}
+	}
+
 	if usePortable {
 		zipDest := filepath.Join(stageRoot, fmt.Sprintf("UniMail-%s-windows-x64.zip", rel.Version))
-		if err := downloadFileWithSHA256(ctx, rel.PortableURL, zipDest, ""); err != nil {
+		if err := downloadFileWithSHA256(ctx, rel.PortableURL, zipDest, "", makeDownloadCb(90)); err != nil {
+			emit(UpdateProgress{Stage: "error", Message: err.Error()})
 			return "", false, err
 		}
+		emit(UpdateProgress{Stage: "extracting", Percent: 95})
 		binDir := filepath.Join(stageRoot, fmt.Sprintf("portable-%s", rel.Version))
 		if err := extractPortableBinaries(zipDest, binDir); err != nil {
+			emit(UpdateProgress{Stage: "error", Message: err.Error()})
 			return "", false, err
 		}
+		emit(UpdateProgress{Stage: "ready", Percent: 100})
 		return binDir, true, nil
 	}
 
@@ -252,9 +335,12 @@ func StageUpdate(ctx context.Context, rel UpdateRelease) (stagedPath string, isP
 		fileName = fmt.Sprintf("UniMail-%s-Setup.exe", rel.Version)
 	}
 	dest := filepath.Join(stageRoot, fileName)
-	if err := downloadFileWithSHA256(ctx, rel.DownloadURL, dest, rel.SHA256); err != nil {
+	if err := downloadFileWithSHA256(ctx, rel.DownloadURL, dest, rel.SHA256, makeDownloadCb(94)); err != nil {
+		emit(UpdateProgress{Stage: "error", Message: err.Error()})
 		return "", false, err
 	}
+	emit(UpdateProgress{Stage: "verifying", Percent: 98})
+	emit(UpdateProgress{Stage: "ready", Percent: 100})
 	return dest, false, nil
 }
 

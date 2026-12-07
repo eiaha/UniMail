@@ -25,55 +25,80 @@ struct ContentView: View {
 
                 if let release = AppUpdateService.shared.availableUpdate,
                    !AppUpdateService.shared.dismissedBanner {
-                    let ready = AppUpdateService.shared.isReadyToRestart
-                    HStack(spacing: 10) {
-                        Image(systemName: ready ? "sparkles" : "arrow.down.circle.fill")
-                            .foregroundStyle(ready ? Color.green : Color.accentColor)
-                        Text(
-                            ready
-                                ? L("UniMail v\(release.version) 已下载就绪，重启即可生效", en: "UniMail v\(release.version) ready — restart to update", ja: "UniMail v\(release.version) 準備完了（再起動で適用）")
-                                : L("发现新版本 UniMail v\(release.version)", en: "New version available: UniMail v\(release.version)", ja: "新バージョン UniMail v\(release.version) が利用可能")
-                        )
-                            .font(.system(size: 12.5, weight: .semibold))
-                        if let notes = release.notes, !notes.isEmpty {
-                            Text(notes)
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                        Spacer()
-                        Button {
-                            Task { await AppUpdateService.shared.downloadAndInstallUpdate() }
-                        } label: {
+                    let updater = AppUpdateService.shared
+                    let ready = updater.isReadyToRestart
+                    VStack(spacing: 0) {
+                        HStack(spacing: 10) {
+                            Image(systemName: ready ? "sparkles" : "arrow.down.circle.fill")
+                                .foregroundStyle(ready ? Color.green : Color.accentColor)
                             Text(
-                                AppUpdateService.shared.isApplyingUpdate
-                                    ? L("正在重启更新…", en: "Restarting…", ja: "再起動中…")
-                                    : AppUpdateService.shared.isDownloading
-                                        ? L("后台下载中…", en: "Downloading…", ja: "ダウンロード中…")
-                                        : ready
-                                            ? L("立即重启更新", en: "Restart to Update", ja: "再起動して更新")
-                                            : L("更新并重启", en: "Update & Restart", ja: "更新して再起動")
+                                ready
+                                    ? L("UniMail v\(release.version) 已下载就绪，重启即可生效", en: "UniMail v\(release.version) ready — restart to update", ja: "UniMail v\(release.version) 準備完了（再起動で適用）")
+                                    : updater.isDownloading
+                                        ? L("正在下载 UniMail v\(release.version) · \(updater.formattedProgressDetail)", en: "Downloading UniMail v\(release.version) · \(updater.formattedProgressDetail)", ja: "UniMail v\(release.version) をダウンロード中 · \(updater.formattedProgressDetail)")
+                                        : L("发现新版本 UniMail v\(release.version)", en: "New version available: UniMail v\(release.version)", ja: "新バージョン UniMail v\(release.version) が利用可能")
                             )
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 4)
-                                .background(ready ? Color.green : Color.accentColor, in: Capsule())
-                                .foregroundStyle(.white)
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(AppUpdateService.shared.isDownloading || AppUpdateService.shared.isApplyingUpdate)
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .monospacedDigit()
+                            if updater.isDownloading {
+                                ProgressView(value: updater.downloadProgress, total: 1.0)
+                                    .progressViewStyle(.linear)
+                                    .frame(width: 110)
+                                    .tint(Color.accentColor)
+                            } else if let notes = release.notes, !notes.isEmpty {
+                                Text(notes)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            Button {
+                                Task { await updater.downloadAndInstallUpdate() }
+                            } label: {
+                                Text(
+                                    updater.isApplyingUpdate
+                                        ? L("正在重启更新…", en: "Restarting…", ja: "再起動中…")
+                                        : updater.isDownloading
+                                            ? "\(updater.progressPercent)%"
+                                            : ready
+                                                ? L("立即重启更新", en: "Restart to Update", ja: "再起動して更新")
+                                                : L("更新并重启", en: "Update & Restart", ja: "更新して再起動")
+                                )
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .monospacedDigit()
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 4)
+                                    .background(ready ? Color.green : Color.accentColor, in: Capsule())
+                                    .foregroundStyle(.white)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(updater.isDownloading || updater.isApplyingUpdate)
 
-                        Button {
-                            AppUpdateService.shared.dismissedBanner = true
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(.secondary)
+                            Button {
+                                updater.dismissedBanner = true
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+
+                        if updater.isDownloading {
+                            GeometryReader { geo in
+                                ZStack(alignment: .leading) {
+                                    Rectangle().fill(Color.accentColor.opacity(0.15))
+                                    Rectangle()
+                                        .fill(Color.accentColor)
+                                        .frame(width: max(4, geo.size.width * updater.downloadProgress))
+                                        .animation(.easeOut(duration: 0.15), value: updater.downloadProgress)
+                                }
+                            }
+                            .frame(height: 2.5)
+                        }
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 7)
                     .background((ready ? Color.green : Color.accentColor).opacity(0.09))
                     Divider()
                 }

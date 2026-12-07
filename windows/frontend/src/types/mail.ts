@@ -279,6 +279,15 @@ export interface UpdateCheckResult {
   readyToRestart?: boolean;
 }
 
+export interface UpdateProgress {
+  version: string;
+  stage: 'downloading' | 'verifying' | 'extracting' | 'ready' | 'error';
+  percent: number;
+  bytesDownloaded: number;
+  totalBytes: number;
+  message?: string;
+}
+
 export interface BootstrapPayload {
   version: string;
   accounts: MailAccount[];

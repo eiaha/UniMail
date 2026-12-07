@@ -36,9 +36,35 @@ final class AppUpdateService {
     private(set) var isDownloading: Bool = false
     private(set) var isReadyToRestart: Bool = false
     private(set) var isApplyingUpdate: Bool = false
+    private(set) var downloadProgress: Double = 0
+    private(set) var downloadedBytes: Int64 = 0
+    private(set) var totalBytes: Int64 = 0
+    private(set) var updateStage: String = "" // "", "downloading", "verifying", "extracting", "ready"
     private(set) var availableUpdate: AppcastRelease?
     private(set) var statusMessage: String?
     var dismissedBanner: Bool = false
+
+    var progressPercent: Int {
+        min(100, max(0, Int((downloadProgress * 100).rounded())))
+    }
+
+    var formattedProgressDetail: String {
+        switch updateStage {
+        case "verifying":
+            return L("正在校验 SHA-256… \(progressPercent)%", en: "Verifying SHA-256… \(progressPercent)%", ja: "SHA-256 検証中… \(progressPercent)%")
+        case "extracting":
+            return L("正在解压准备更新包… \(progressPercent)%", en: "Preparing update package… \(progressPercent)%", ja: "更新パッケージを展開中… \(progressPercent)%")
+        case "downloading":
+            if totalBytes > 0 {
+                let dlMB = Double(downloadedBytes) / (1024.0 * 1024.0)
+                let totMB = Double(totalBytes) / (1024.0 * 1024.0)
+                return String(format: "%d%% (%.1f / %.1f MB)", progressPercent, dlMB, totMB)
+            }
+            return "\(progressPercent)%"
+        default:
+            return ""
+        }
+    }
 
     /// Hook provided by UniMailApp to gracefully force-quit without hiding to Menu Bar.
     var onRequestQuit: (() -> Void)?
@@ -189,21 +215,55 @@ final class AppUpdateService {
         }
 
         isDownloading = true
+        downloadProgress = 0
+        downloadedBytes = 0
+        totalBytes = 0
+        updateStage = "downloading"
         defer { isDownloading = false }
 
         do {
-            let (tmpURL, response) = try await URLSession.shared.download(from: url)
-            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+            let (tmpURL, httpStatus) = try await Self.downloadWithProgress(from: url) { [weak self] written, expected in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.downloadedBytes = written
+                    self.totalBytes = expected
+                    if expected > 0 {
+                        // Scale download portion to 0..92% so verifying & extracting fill 92..100% smoothly
+                        self.downloadProgress = min(0.92, (Double(written) / Double(expected)) * 0.92)
+                    }
+                    self.updateStage = "downloading"
+                    self.statusMessage = L(
+                        "正在下载 UniMail v\(release.version) · \(self.formattedProgressDetail)",
+                        en: "Downloading UniMail v\(release.version) · \(self.formattedProgressDetail)",
+                        ja: "UniMail v\(release.version) をダウンロード中 · \(self.formattedProgressDetail)"
+                    )
+                }
+            }
+            guard (200...299).contains(httpStatus) else {
+                try? FileManager.default.removeItem(at: tmpURL)
+                updateStage = ""
                 statusMessage = L("后台下载更新失败，请稍后重试", en: "Background download failed — try again later", ja: "バックグラウンドダウンロードに失敗しました")
                 return
             }
 
+            updateStage = "verifying"
+            downloadProgress = 0.94
+            statusMessage = L(
+                "正在校验安装包完整性 (SHA-256)…",
+                en: "Verifying package integrity (SHA-256)…",
+                ja: "パッケージの整合性 (SHA-256) を検証中…"
+            )
+
             if let expected = release.sha256?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
                !expected.isEmpty {
-                let data = try Data(contentsOf: tmpURL)
-                let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+                let digest = try await Task.detached(priority: .utility) { () throws -> String in
+                    let data = try Data(contentsOf: tmpURL)
+                    return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+                }.value
                 if digest != expected {
                     try? FileManager.default.removeItem(at: tmpURL)
+                    updateStage = ""
+                    downloadProgress = 0
                     statusMessage = L("安装包 SHA-256 校验未通过，已取消更新", en: "SHA-256 verification failed — update aborted", ja: "SHA-256 検証に失敗したため中止しました")
                     return
                 }
@@ -220,6 +280,14 @@ final class AppUpdateService {
 
             let stagedApp = cacheBase.appendingPathComponent("UniMail-\(release.version).app", isDirectory: true)
             try? FileManager.default.removeItem(at: stagedApp)
+
+            updateStage = "extracting"
+            downloadProgress = 0.97
+            statusMessage = L(
+                "正在解压准备新版 UniMail…",
+                en: "Preparing new UniMail bundle…",
+                ja: "新しい UniMail を準備中…"
+            )
 
             // Mount DMG quietly, extract UniMail.app via ditto, and unmount off the main thread
             let extracted = try await Task.detached(priority: .utility) { () throws -> Bool in
@@ -246,6 +314,8 @@ final class AppUpdateService {
             }.value
 
             stagedDmgURL = cachedDmg
+            downloadProgress = 1.0
+            updateStage = "ready"
             if extracted {
                 stagedAppURL = stagedApp
                 stagedVersionKey = key
@@ -261,6 +331,8 @@ final class AppUpdateService {
                 statusMessage = L("更新包已下载，点击立即安装", en: "Update downloaded — click to install", ja: "ダウンロード完了（クリックしてインストール）")
             }
         } catch {
+            updateStage = ""
+            downloadProgress = 0
             statusMessage = L(
                 "后台下载更新失败：\(error.localizedDescription)",
                 en: "Update download failed: \(error.localizedDescription)",
@@ -351,6 +423,19 @@ final class AppUpdateService {
         }
     }
 
+    nonisolated private static func downloadWithProgress(
+        from url: URL,
+        onProgress: @escaping @Sendable (Int64, Int64) -> Void
+    ) async throws -> (URL, Int) {
+        try await withCheckedThrowingContinuation { continuation in
+            let delegate = DownloadProgressDelegate(onProgress: onProgress, continuation: continuation)
+            let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
+            delegate.attach(session: session)
+            let task = session.downloadTask(with: url)
+            task.resume()
+        }
+    }
+
     nonisolated private static func runSync(_ path: String, _ args: [String]) -> Int32 {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: path)
@@ -382,5 +467,90 @@ final class AppUpdateService {
             if r != c { return r > c }
         }
         return remoteBuild > currentBuild
+    }
+}
+
+private final class DownloadProgressDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private let onProgress: @Sendable (Int64, Int64) -> Void
+    private var continuation: CheckedContinuation<(URL, Int), Error>?
+    private var session: URLSession?
+    private var lastEmitTime: CFAbsoluteTime = 0
+    private var finishedFileURL: URL?
+
+    init(
+        onProgress: @escaping @Sendable (Int64, Int64) -> Void,
+        continuation: CheckedContinuation<(URL, Int), Error>
+    ) {
+        self.onProgress = onProgress
+        self.continuation = continuation
+    }
+
+    func attach(session: URLSession) {
+        lock.lock()
+        self.session = session
+        lock.unlock()
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didWriteData bytesWritten: Int64,
+        totalBytesWritten: Int64,
+        totalBytesExpectedToWrite: Int64
+    ) {
+        let now = CFAbsoluteTimeGetCurrent()
+        lock.lock()
+        let shouldEmit = (now - lastEmitTime) >= 0.08 || (totalBytesExpectedToWrite > 0 && totalBytesWritten >= totalBytesExpectedToWrite)
+        if shouldEmit {
+            lastEmitTime = now
+        }
+        lock.unlock()
+        if shouldEmit {
+            onProgress(totalBytesWritten, totalBytesExpectedToWrite)
+        }
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        // Must copy/move out of URLSession's ephemeral location before returning from delegate callback!
+        let preserved = FileManager.default.temporaryDirectory.appendingPathComponent("unimail-dl-\(UUID().uuidString).dmg")
+        do {
+            try? FileManager.default.removeItem(at: preserved)
+            try FileManager.default.moveItem(at: location, to: preserved)
+            lock.lock()
+            finishedFileURL = preserved
+            lock.unlock()
+        } catch {
+            finish(with: .failure(error))
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let error {
+            finish(with: .failure(error))
+            return
+        }
+        let status = (task.response as? HTTPURLResponse)?.statusCode ?? 0
+        lock.lock()
+        let file = finishedFileURL
+        lock.unlock()
+        if let file {
+            finish(with: .success((file, status)))
+        } else {
+            finish(with: .failure(URLError(.cannotCreateFile)))
+        }
+    }
+
+    private func finish(with result: Result<(URL, Int), Error>) {
+        lock.lock()
+        let cont = continuation
+        continuation = nil
+        let sess = session
+        session = nil
+        lock.unlock()
+        sess?.finishTasksAndInvalidate()
+        if let cont {
+            cont.resume(with: result)
+        }
     }
 }

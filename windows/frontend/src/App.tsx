@@ -6,7 +6,7 @@ import {
 } from 'lucide-react';
 import {
   AccountColor, AppLanguagePref, AppPreferences, BootstrapPayload, ComposeDraftInit, MailAccount, MailFolder, MailMessage,
-  MailTemplate, MessageDetailResult, SendEmailRequest, SidebarNavTarget, SyncAccountStatus, UpdateCheckResult, VisualVibeId,
+  MailTemplate, MessageDetailResult, SendEmailRequest, SidebarNavTarget, SyncAccountStatus, UpdateCheckResult, UpdateProgress, VisualVibeId,
 } from './types/mail';
 import { api } from './services/bridge';
 import { ACCOUNT_COLOR_HEX, applyThemeVariables, resolveDarkMode } from './themes/themes';
@@ -77,6 +77,7 @@ export const App: React.FC = () => {
 
   const [toast, setToast] = useState<{ text: string; canUndo?: boolean } | null>(null);
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgress | null>(null);
   const [updateNoticeDialog, setUpdateNoticeDialog] = useState<{ title: string; body: string; isError?: boolean } | null>(null);
   const [downloadingUpdate, setDownloadingUpdate] = useState(false);
   const [syncStatusByAccount, setSyncStatusByAccount] = useState<Record<string, SyncAccountStatus>>({});
@@ -313,9 +314,16 @@ export const App: React.FC = () => {
       const res = payload as UpdateCheckResult;
       if (res?.hasUpdate) setUpdateResult(res);
     });
+    const unsubProgress = window.runtime?.EventsOn?.('app:update-progress', (payload: unknown) => {
+      const p = payload as UpdateProgress;
+      if (p) setUpdateProgress(p);
+    });
     const unsubReady = window.runtime?.EventsOn?.('app:update-ready', (payload: unknown) => {
       const res = payload as UpdateCheckResult;
-      if (res?.hasUpdate) setUpdateResult({ ...res, readyToRestart: true });
+      if (res?.hasUpdate) {
+        setUpdateResult({ ...res, readyToRestart: true });
+        setUpdateProgress(null);
+      }
     });
     const unsub3 = window.runtime?.EventsOn?.('app:update-checked', (payload: unknown) => {
       const res = payload as UpdateCheckResult;
@@ -348,6 +356,7 @@ export const App: React.FC = () => {
       if (typeof unsubArrivals === 'function') unsubArrivals();
       if (typeof unsubCompose === 'function') unsubCompose();
       if (typeof unsub2 === 'function') unsub2();
+      if (typeof unsubProgress === 'function') unsubProgress();
       if (typeof unsubReady === 'function') unsubReady();
       if (typeof unsub3 === 'function') unsub3();
     };
@@ -1246,84 +1255,149 @@ export const App: React.FC = () => {
         </div>
       </header>
 
-      {/* Auto-Update Banner (Silent Background Staging -> 1-Click Restart to Update) */}
-      {updateResult?.hasUpdate && updateResult.release && (
-        <div
-          style={{
-            padding: '7px 16px',
-            background: updateResult.readyToRestart ? 'rgba(22, 163, 74, 0.12)' : 'var(--accent-soft)',
-            borderBottom: '1px solid var(--hairline)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 12,
-            fontSize: 12.5,
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-            <ArrowDownCircle size={15} style={{ color: updateResult.readyToRestart ? '#16a34a' : 'var(--accent)', flexShrink: 0 }} />
-            <strong>
-              {updateResult.readyToRestart
-                ? tr(
-                    `UniMail v${updateResult.release.version} 已下载就绪，重启即可生效`,
-                    `UniMail v${updateResult.release.version} ready — restart to update`,
-                    `UniMail v${updateResult.release.version} 準備完了（再起動で更新）`,
-                  )
-                : tr(
-                    `发现新版本 UniMail v${updateResult.release.version}（正在后台下载…）`,
-                    `Downloading UniMail v${updateResult.release.version} in background…`,
-                    `新バージョン UniMail v${updateResult.release.version} をダウンロード中…`,
-                  )}
-            </strong>
-            {updateResult.release.notes && (
-              <span style={{ color: 'var(--ink-2)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {updateResult.release.notes}
-              </span>
-            )}
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-            <button
-              type="button"
-              className="btn btn-primary"
+      {/* Auto-Update Banner (Live Progress Bar -> 1-Click Restart to Update) */}
+      {updateResult?.hasUpdate && updateResult.release && (() => {
+        const isReady = Boolean(updateResult.readyToRestart);
+        const prog = !isReady ? updateProgress : null;
+        const pct = prog ? Math.min(100, Math.max(0, prog.percent || 0)) : 0;
+        const isStaging = Boolean(prog && (prog.stage === 'downloading' || prog.stage === 'verifying' || prog.stage === 'extracting'));
+        const fmtMB = (b: number) => (b / (1024 * 1024)).toFixed(1);
+        const progressLabel = prog
+          ? prog.stage === 'verifying'
+            ? tr(`正在校验 SHA-256… ${pct}%`, `Verifying SHA-256… ${pct}%`, `SHA-256 検証中… ${pct}%`)
+            : prog.stage === 'extracting'
+              ? tr(`正在解压更新包… ${pct}%`, `Preparing update package… ${pct}%`, `更新パッケージ展開中… ${pct}%`)
+              : prog.totalBytes > 0
+                ? `${pct}% (${fmtMB(prog.bytesDownloaded)} / ${fmtMB(prog.totalBytes)} MB)`
+                : `${pct}%`
+          : '';
+        return (
+          <div
+            style={{
+              background: isReady ? 'rgba(22, 163, 74, 0.12)' : 'var(--accent-soft)',
+              borderBottom: '1px solid var(--hairline)',
+              fontSize: 12.5,
+            }}
+          >
+            <div
               style={{
-                padding: '3px 12px',
-                fontSize: 12,
-                background: updateResult.readyToRestart ? '#16a34a' : undefined,
-              }}
-              disabled={downloadingUpdate}
-              onClick={async () => {
-                setDownloadingUpdate(true);
-                showToast(
-                  updateResult.readyToRestart
-                    ? tr('正在静默更新并自动重启 UniMail…', 'Applying update & restarting UniMail…', '更新を適用して再起動中…')
-                    : t('正在后台下载更新包并校验 SHA-256…'),
-                );
-                try {
-                  if (updateResult.readyToRestart) {
-                    await api.applyStagedUpdateAndRestart();
-                  } else {
-                    await api.downloadAndInstallUpdate(updateResult.release!.downloadUrl, updateResult.release!.sha256 ?? '');
-                  }
-                  showToast(tr('正在自动重启以完成更新…', 'Restarting UniMail to finish update…', '再起動して更新を完了します…'));
-                } catch (e) {
-                  showToast(tr(`自动更新失败：${String(e)}`, `Auto-update failed: ${String(e)}`, `自動アップデート失敗：${String(e)}`));
-                } finally {
-                  setDownloadingUpdate(false);
-                }
+                padding: '7px 16px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 12,
               }}
             >
-              {downloadingUpdate
-                ? tr('正在重启更新…', 'Restarting…', '再起動中…')
-                : updateResult.readyToRestart
-                  ? tr('立即重启更新', 'Restart to Update', '再起動して更新')
-                  : tr('更新并重启', 'Update & Restart', '更新して再起動')}
-            </button>
-            <button type="button" className="btn-icon" style={{ width: 22, height: 22 }} onClick={() => setUpdateResult(null)} title={t('稍后提醒')}>
-              <X size={13} />
-            </button>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0, flex: 1 }}>
+                <ArrowDownCircle size={15} style={{ color: isReady ? '#16a34a' : 'var(--accent)', flexShrink: 0 }} />
+                <strong style={{ flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}>
+                  {isReady
+                    ? tr(
+                        `UniMail v${updateResult.release.version} 已下载就绪，重启即可生效`,
+                        `UniMail v${updateResult.release.version} ready — restart to update`,
+                        `UniMail v${updateResult.release.version} 準備完了（再起動で更新）`,
+                      )
+                    : isStaging
+                      ? tr(
+                          `正在下载 UniMail v${updateResult.release.version} · ${progressLabel}`,
+                          `Downloading UniMail v${updateResult.release.version} · ${progressLabel}`,
+                          `UniMail v${updateResult.release.version} をダウンロード中 · ${progressLabel}`,
+                        )
+                      : tr(
+                          `发现新版本 UniMail v${updateResult.release.version}（准备下载…）`,
+                          `New version UniMail v${updateResult.release.version} available`,
+                          `新バージョン UniMail v${updateResult.release.version} が利用可能`,
+                        )}
+                </strong>
+                {isStaging ? (
+                  <div
+                    style={{
+                      width: 130,
+                      height: 6,
+                      borderRadius: 99,
+                      background: 'rgba(128,128,138,0.2)',
+                      overflow: 'hidden',
+                      flexShrink: 0,
+                    }}
+                  >
+                    <div
+                      style={{
+                        width: `${Math.max(3, pct)}%`,
+                        height: '100%',
+                        background: 'var(--accent)',
+                        borderRadius: 99,
+                        transition: 'width 0.14s ease-out',
+                      }}
+                    />
+                  </div>
+                ) : (
+                  updateResult.release.notes && (
+                    <span style={{ color: 'var(--ink-2)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {updateResult.release.notes}
+                    </span>
+                  )
+                )}
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  style={{
+                    padding: '3px 12px',
+                    fontSize: 12,
+                    fontVariantNumeric: 'tabular-nums',
+                    background: isReady ? '#16a34a' : undefined,
+                  }}
+                  disabled={downloadingUpdate || isStaging}
+                  onClick={async () => {
+                    setDownloadingUpdate(true);
+                    showToast(
+                      isReady
+                        ? tr('正在静默更新并自动重启 UniMail…', 'Applying update & restarting UniMail…', '更新を適用して再起動中…')
+                        : t('正在后台下载更新包并校验 SHA-256…'),
+                    );
+                    try {
+                      if (isReady) {
+                        await api.applyStagedUpdateAndRestart();
+                      } else {
+                        await api.downloadAndInstallUpdate(updateResult.release!.downloadUrl, updateResult.release!.sha256 ?? '');
+                      }
+                      showToast(tr('正在自动重启以完成更新…', 'Restarting UniMail to finish update…', '再起動して更新を完了します…'));
+                    } catch (e) {
+                      showToast(tr(`自动更新失败：${String(e)}`, `Auto-update failed: ${String(e)}`, `自動アップデート失敗：${String(e)}`));
+                    } finally {
+                      setDownloadingUpdate(false);
+                    }
+                  }}
+                >
+                  {downloadingUpdate
+                    ? tr('正在重启更新…', 'Restarting…', '再起動中…')
+                    : isStaging
+                      ? `${pct}%`
+                      : isReady
+                        ? tr('立即重启更新', 'Restart to Update', '再起動して更新')
+                        : tr('更新并重启', 'Update & Restart', '更新して再起動')}
+                </button>
+                <button type="button" className="btn-icon" style={{ width: 22, height: 22 }} onClick={() => setUpdateResult(null)} title={t('稍后提醒')}>
+                  <X size={13} />
+                </button>
+              </div>
+            </div>
+            {isStaging && (
+              <div style={{ height: 2.5, width: '100%', background: 'rgba(128,128,138,0.14)' }}>
+                <div
+                  style={{
+                    height: '100%',
+                    width: `${Math.max(2, pct)}%`,
+                    background: 'var(--accent)',
+                    transition: 'width 0.14s ease-out',
+                  }}
+                />
+              </div>
+            )}
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Main Drag-Resizable 3-Pane / Inline Tool Workspace */}
       <main className="workspace-body">
@@ -1395,6 +1469,8 @@ export const App: React.FC = () => {
               accounts={boot.accounts}
               prefs={boot.preferences}
               mcpInfo={boot.mcp}
+              updateResult={updateResult}
+              updateProgress={updateProgress}
               onUpdatePrefs={(p) => void updatePrefs(p)}
               onSwitchLanguage={(l) => void handleSwitchLanguage(l)}
               onComposeWith={(opts) => openComposeNew(opts)}

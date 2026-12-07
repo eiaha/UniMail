@@ -725,6 +725,19 @@ public actor MailStore {
         return uids
     }
 
+    /// Returns every remote UID currently stored in a folder so sync can heal missing UID gaps & backfill history.
+    public func existingMessageUIDs(inFolderId folderId: String) throws -> Set<UInt32> {
+        let stmt = try prepare("SELECT uid FROM messages WHERE folder_id = ? AND uid > 0;")
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, folderId)
+        var uids = Set<UInt32>()
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            let v = sqlite3_column_int64(stmt, 0)
+            if v > 0 { uids.insert(UInt32(v)) }
+        }
+        return uids
+    }
+
     private func upsertFTS(for message: MailMessage) throws {
         let del = try prepare("DELETE FROM messages_fts WHERE message_id = ?;")
         defer { sqlite3_finalize(del) }

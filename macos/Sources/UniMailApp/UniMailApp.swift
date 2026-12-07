@@ -36,6 +36,7 @@ struct UniMailApp: App {
                 }
         }
         .defaultSize(width: 1260, height: 780)
+        .windowResizability(.contentMinSize)
         .windowStyle(.hiddenTitleBar)
         .commands {
             CommandGroup(after: .appInfo) {

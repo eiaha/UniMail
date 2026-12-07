@@ -124,7 +124,9 @@ func (a *App) BringToFront() {
 	a.windowHidden = false
 	a.mu.Unlock()
 	wailsRuntime.WindowShow(a.ctx)
-	wailsRuntime.WindowUnminimise(a.ctx)
+	if wailsRuntime.WindowIsMinimised(a.ctx) {
+		wailsRuntime.WindowUnminimise(a.ctx)
+	}
 	if runtime.GOOS == "windows" {
 		wailsRuntime.WindowSetAlwaysOnTop(a.ctx, true)
 		go func() {
@@ -715,7 +717,7 @@ func (a *App) QueryMessages(req MessageListRequest) ([]models.MailMessage, error
 	q := store.MessageQuery{
 		AccountID:  req.AccountID,
 		SearchText: req.SearchText,
-		Limit:      400,
+		Limit:      1000,
 	}
 	switch req.View {
 	case "unifiedInbox":

@@ -5,6 +5,7 @@ import UniMailCore
 struct ContentView: View {
     @Bindable var viewModel: MailViewModel
     @State private var showSidebar: Bool = true
+    @State private var hasAppliedInitialRatio: Bool = false
     @Environment(\.colorScheme) private var systemColorScheme
 
     private var effectiveColorScheme: ColorScheme {
@@ -115,7 +116,7 @@ struct ContentView: View {
                     HSplitView {
                         if showSidebar && !viewModel.isZenFocusMode {
                             SidebarView(viewModel: viewModel)
-                                .frame(minWidth: 180, idealWidth: 210, maxWidth: 340)
+                                .frame(minWidth: 180, maxWidth: 340)
                         }
 
                         if let toolPage = viewModel.activeToolPage {
@@ -124,15 +125,16 @@ struct ContentView: View {
                         } else {
                             if !viewModel.isZenFocusMode {
                                 MessageListView(viewModel: viewModel)
-                                    .frame(minWidth: 260, idealWidth: 315, maxWidth: 640)
+                                    .frame(minWidth: 260, maxWidth: 640)
                             }
 
                             MessageDetailView(viewModel: viewModel)
-                                .frame(minWidth: 420, idealWidth: 735, maxWidth: .infinity, maxHeight: .infinity)
+                                .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
                                 .background(
                                     SplitViewInitialRatioApplier(
                                         sidebarVisible: showSidebar && !viewModel.isZenFocusMode,
-                                        listVisible: !viewModel.isZenFocusMode
+                                        listVisible: !viewModel.isZenFocusMode,
+                                        hasAppliedInitialRatio: $hasAppliedInitialRatio
                                     )
                                 )
                         }
@@ -775,20 +777,29 @@ private struct WindowDragSurface: NSViewRepresentable {
 private struct SplitViewInitialRatioApplier: NSViewRepresentable {
     let sidebarVisible: Bool
     let listVisible: Bool
+    @Binding var hasAppliedInitialRatio: Bool
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> RatioAnchorView {
         let v = RatioAnchorView()
         v.onAttach = { [weak coordinator = context.coordinator] view in
-            coordinator?.applyIfNeeded(from: view)
+            coordinator?.applyIfNeeded(from: view, alreadyApplied: hasAppliedInitialRatio) {
+                DispatchQueue.main.async {
+                    hasAppliedInitialRatio = true
+                }
+            }
         }
         return v
     }
 
     func updateNSView(_ nsView: RatioAnchorView, context: Context) {
-        guard sidebarVisible && listVisible, !context.coordinator.hasAppliedInitialRatio else { return }
-        context.coordinator.applyIfNeeded(from: nsView)
+        guard sidebarVisible && listVisible, !hasAppliedInitialRatio else { return }
+        context.coordinator.applyIfNeeded(from: nsView, alreadyApplied: hasAppliedInitialRatio) {
+            DispatchQueue.main.async {
+                hasAppliedInitialRatio = true
+            }
+        }
     }
 
     final class RatioAnchorView: NSView {
@@ -807,10 +818,10 @@ private struct SplitViewInitialRatioApplier: NSViewRepresentable {
 
     @MainActor
     final class Coordinator {
-        var hasAppliedInitialRatio = false
+        private var appliedLocally = false
 
-        func applyIfNeeded(from nsView: NSView) {
-            guard !hasAppliedInitialRatio else { return }
+        func applyIfNeeded(from nsView: NSView, alreadyApplied: Bool, onApplied: () -> Void) {
+            guard !appliedLocally && !alreadyApplied else { return }
             var current: NSView? = nsView
             while let view = current {
                 if let splitView = view as? NSSplitView, splitView.arrangedSubviews.count == 3 {
@@ -828,7 +839,8 @@ private struct SplitViewInitialRatioApplier: NSViewRepresentable {
                             splitView.setPosition(targetPos0, ofDividerAt: 0)
                             splitView.setPosition(targetPos1, ofDividerAt: 1)
                         }
-                        hasAppliedInitialRatio = true
+                        appliedLocally = true
+                        onApplied()
                     }
                     break
                 }

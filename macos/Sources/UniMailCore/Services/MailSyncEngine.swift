@@ -160,7 +160,7 @@ public actor MailSyncEngine {
     // MARK: - Account Sync
 
     @discardableResult
-    public func syncAccount(_ account: MailAccount, maxMessagesPerFolder: Int = 35) async throws -> SyncAccountOutcome {
+    public func syncAccount(_ account: MailAccount, maxMessagesPerFolder: Int = 200) async throws -> SyncAccountOutcome {
         if account.isDemo {
             var updated = account
             updated.lastSyncDate = Date()
@@ -239,47 +239,59 @@ public actor MailSyncEngine {
                         }
                     }
 
-                    let startAfterUID = isIncrementalSync ? folder.highestUID : 0
-                    let uids = try await client.searchAllUIDs(afterUID: startAfterUID)
-
-                    let recentUIDs = Array(uids.suffix(maxMessagesPerFolder))
+                    let allUIDs = try await client.searchAllUIDs(afterUID: 0)
+                    let existingUIDs = (try? await store.existingMessageUIDs(inFolderId: folder.id)) ?? []
+                    let targetWindow = folder.role == .inbox ? maxMessagesPerFolder : min(maxMessagesPerFolder, 80)
+                    let windowUIDs = Array(allUIDs.suffix(targetWindow))
+                    let prevHighest = folder.highestUID
+                    let recentUIDs = windowUIDs.filter { !existingUIDs.contains($0) }
                     if !recentUIDs.isEmpty {
-                        let fetched = try await client.fetchHeaders(uids: recentUIDs)
+                        // Fetch headers in chunks of 50 (newest first) so large mailboxes never hit IMAP command limits
+                        let orderedFetch = Array(recentUIDs.reversed())
                         var parsedMessages: [MailMessage] = []
-                        for item in fetched {
-                            let msgId = "\(folder.id)::\(item.uid)"
-                            let parsed = MIMEParser.parse(rawData: item.rawData, messageId: msgId)
-                            let hasAttHint = (MIMEParser.parseHeaders(item.rawData)["content-type"] ?? "")
-                                .localizedCaseInsensitiveContains("multipart/mixed")
-                            let msg = MailMessage(
-                                accountId: account.id,
-                                folderId: folder.id,
-                                folderRole: folder.role,
-                                uid: item.uid,
-                                messageIdHeader: parsed.messageId,
-                                inReplyTo: parsed.inReplyTo,
-                                references: parsed.references,
-                                subject: parsed.subject,
-                                from: parsed.from,
-                                to: parsed.to,
-                                cc: parsed.cc,
-                                date: parsed.date,
-                                snippet: parsed.snippet,
-                                textBody: nil,
-                                htmlBody: nil,
-                                isRead: item.isRead,
-                                isStarred: item.isStarred,
-                                hasAttachments: hasAttHint,
-                                isBodyLoaded: false,
-                                size: item.size
-                            )
-                            parsedMessages.append(msg)
+                        var idx = 0
+                        while idx < orderedFetch.count {
+                            let end = min(idx + 50, orderedFetch.count)
+                            let chunk = Array(orderedFetch[idx..<end])
+                            idx = end
+                            guard let fetched = try? await client.fetchHeaders(uids: chunk) else { continue }
+                            for item in fetched {
+                                let msgId = "\(folder.id)::\(item.uid)"
+                                let parsed = MIMEParser.parse(rawData: item.rawData, messageId: msgId)
+                                let hasAttHint = (MIMEParser.parseHeaders(item.rawData)["content-type"] ?? "")
+                                    .localizedCaseInsensitiveContains("multipart/mixed")
+                                let msg = MailMessage(
+                                    accountId: account.id,
+                                    folderId: folder.id,
+                                    folderRole: folder.role,
+                                    uid: item.uid,
+                                    messageIdHeader: parsed.messageId,
+                                    inReplyTo: parsed.inReplyTo,
+                                    references: parsed.references,
+                                    subject: parsed.subject,
+                                    from: parsed.from,
+                                    to: parsed.to,
+                                    cc: parsed.cc,
+                                    date: parsed.date,
+                                    snippet: parsed.snippet,
+                                    textBody: nil,
+                                    htmlBody: nil,
+                                    isRead: item.isRead,
+                                    isStarred: item.isStarred,
+                                    hasAttachments: hasAttHint,
+                                    isBodyLoaded: false,
+                                    size: item.size
+                                )
+                                parsedMessages.append(msg)
 
-                            if isIncrementalSync && folder.role == .inbox && !item.isRead {
-                                newlyArrivedUnreadInbox.append(msg)
+                                if isIncrementalSync && folder.role == .inbox && !item.isRead && item.uid > prevHighest {
+                                    newlyArrivedUnreadInbox.append(msg)
+                                }
                             }
                         }
-                        try await store.upsertMessages(parsedMessages)
+                        if !parsedMessages.isEmpty {
+                            try await store.upsertMessages(parsedMessages)
+                        }
 
                         if folder.role == .inbox {
                             let alreadyLoaded = (try? await store.loadedMessageUIDs(inFolderId: folder.id)) ?? []

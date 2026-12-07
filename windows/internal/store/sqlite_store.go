@@ -699,6 +699,25 @@ func (s *MailStore) HighestUID(folderID string) uint32 {
 	return 0
 }
 
+// ExistingUIDs returns every stored remote UID for a folder so sync can heal any missing UID gaps.
+func (s *MailStore) ExistingUIDs(folderID string) map[uint32]bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make(map[uint32]bool)
+	rows, err := s.db.Query(`SELECT uid FROM messages WHERE folder_id = ? AND uid > 0`, folderID)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var u uint32
+		if rows.Scan(&u) == nil && u > 0 {
+			out[u] = true
+		}
+	}
+	return out
+}
+
 // Fast indexed correspondence counts used on every message click (avoids re-fetching bodies/attachments or 600 rows)
 func (s *MailStore) CountCorrespondence(msg *models.MailMessage) (sameSubj int, sameSender int) {
 	if msg == nil {
@@ -1129,7 +1148,7 @@ func (s *MailStore) ReconcileFolderState(folderID string, liveRemoteUIDs map[uin
 	}
 	changed := 0
 	for _, r := range locals {
-		if liveRemoteUIDs != nil && !liveRemoteUIDs[r.uid] {
+		if len(liveRemoteUIDs) > 0 && !liveRemoteUIDs[r.uid] {
 			if _, err := tx.Exec(`DELETE FROM messages WHERE id = ?`, r.id); err == nil {
 				changed++
 			}

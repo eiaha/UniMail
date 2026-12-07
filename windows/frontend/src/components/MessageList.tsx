@@ -1017,7 +1017,7 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
               <RefreshCw size={12} className={loadingOlder ? 'spin' : ''} />
               {loadingOlder
                 ? tr('正在拉取更早邮件…', 'Loading older emails…', '過去のメールを取得中…')
-                : tr('拉取更早 30 封邮件', 'Load 30 Older Emails', 'さらに古いメールを30件読み込む')}
+                : tr('拉取更早 100 封邮件', 'Load 100 Older Emails', 'さらに古いメールを100件読み込む')}
             </button>
           </div>
         )}

@@ -1,10 +1,10 @@
-; UniMail for Windows v3.8.5 Official NSIS Setup Wizard (bundles UniMail.exe + unimail-mcp.exe)
+; UniMail for Windows v3.8.6 Official NSIS Setup Wizard (bundles UniMail.exe + unimail-mcp.exe)
 Unicode True
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
 
-Name "UniMail 3.8.5"
-OutFile "../../../dist/UniMail-3.8.5-Setup.exe"
+Name "UniMail 3.8.6"
+OutFile "../../../dist/UniMail-3.8.6-Setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\UniMail"
 InstallDirRegKey HKCU "Software\UniMail" "InstallDir"
 RequestExecutionLevel user
@@ -64,7 +64,7 @@ Section "UniMail & MCP Server" SecCore
   CreateShortcut "$DESKTOP\UniMail.lnk" "$INSTDIR\UniMail.exe" "" "$INSTDIR\UniMail.exe" 0
 
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\UniMail" "DisplayName" "UniMail"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\UniMail" "DisplayVersion" "3.8.5"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\UniMail" "DisplayVersion" "3.8.6"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\UniMail" "Publisher" "UniMail"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\UniMail" "DisplayIcon" "$INSTDIR\UniMail.exe"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\UniMail" "UninstallString" '"$INSTDIR\Uninstall.exe"'

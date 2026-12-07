@@ -1130,7 +1130,9 @@ export const App: React.FC = () => {
       {/* Unified Frameless Native Windows 11 Titlebar (Drag + Caption Controls) */}
       <header
         className="topbar"
-        onDoubleClick={() => {
+        onDoubleClick={(e) => {
+          const target = e.target as HTMLElement | null;
+          if (target?.closest('.topbar-nodrag, button, input, a, select')) return;
           void api.windowToggleMaximise().then(setIsMaximised).catch(() => {});
         }}
       >

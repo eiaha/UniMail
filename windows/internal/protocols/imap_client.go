@@ -295,6 +295,35 @@ var (
 	reFetchSize  = regexp.MustCompile(`(?i)\bRFC822\.SIZE\s+(\d+)`)
 )
 
+func countParenDelta(line string) int {
+	delta := 0
+	inQuote := false
+	escaped := false
+	for i := 0; i < len(line); i++ {
+		ch := line[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if ch == '\\' && inQuote {
+			escaped = true
+			continue
+		}
+		if ch == '"' {
+			inQuote = !inQuote
+			continue
+		}
+		if !inQuote {
+			if ch == '(' {
+				delta++
+			} else if ch == ')' {
+				delta--
+			}
+		}
+	}
+	return delta
+}
+
 func (c *IMAPClient) UIDFetchMessages(uids []uint32) ([]IMAPRawMessage, error) {
 	if len(uids) == 0 {
 		return nil, nil
@@ -303,7 +332,7 @@ func (c *IMAPClient) UIDFetchMessages(uids []uint32) ([]IMAPRawMessage, error) {
 	for i, u := range uids {
 		parts[i] = strconv.FormatUint(uint64(u), 10)
 	}
-	_ = c.conn.SetDeadline(time.Now().Add(90 * time.Second))
+	_ = c.conn.SetDeadline(time.Now().Add(120 * time.Second))
 	defer c.conn.SetDeadline(time.Time{})
 
 	tag := c.nextTag()
@@ -312,6 +341,7 @@ func (c *IMAPClient) UIDFetchMessages(uids []uint32) ([]IMAPRawMessage, error) {
 		return nil, err
 	}
 
+	const maxLiteralSize = 50 * 1024 * 1024
 	var results []IMAPRawMessage
 	for {
 		line, err := c.readLine()
@@ -327,47 +357,66 @@ func (c *IMAPClient) UIDFetchMessages(uids []uint32) ([]IMAPRawMessage, error) {
 		}
 		if strings.HasPrefix(line, "* ") && strings.Contains(strings.ToUpper(line), "FETCH") {
 			var item IMAPRawMessage
-			if m := reFetchUID.FindStringSubmatch(line); len(m) == 2 {
-				v, _ := strconv.ParseUint(m[1], 10, 32)
-				item.UID = uint32(v)
-			}
-			if m := reFetchFlags.FindStringSubmatch(line); len(m) == 2 {
-				fl := strings.ToLower(m[1])
-				item.IsRead = strings.Contains(fl, `\seen`)
-				item.IsStarred = strings.Contains(fl, `\flagged`)
-			}
-			if m := reFetchSize.FindStringSubmatch(line); len(m) == 2 {
-				item.Size, _ = strconv.Atoi(m[1])
-			}
-			if m := reLiteralEnd.FindStringSubmatch(line); len(m) == 2 {
-				litSize, _ := strconv.Atoi(m[1])
-				if litSize >= 0 && litSize < 40*1024*1024 {
-					buf := make([]byte, litSize)
-					if _, err := io.ReadFull(c.br, buf); err != nil {
-						return results, err
-					}
-					item.Raw = buf
-					if item.Size == 0 {
-						item.Size = len(buf)
+			parseMeta := func(s string) {
+				if item.UID == 0 {
+					if m := reFetchUID.FindStringSubmatch(s); len(m) == 2 {
+						v, _ := strconv.ParseUint(m[1], 10, 32)
+						item.UID = uint32(v)
 					}
 				}
-				// Read trailing metadata line after literal until closing ')'
-				tail, err := c.readLine()
-				if err == nil {
-					if item.UID == 0 {
-						if mu := reFetchUID.FindStringSubmatch(tail); len(mu) == 2 {
-							v, _ := strconv.ParseUint(mu[1], 10, 32)
-							item.UID = uint32(v)
+				if m := reFetchFlags.FindStringSubmatch(s); len(m) == 2 {
+					fl := strings.ToLower(m[1])
+					item.IsRead = strings.Contains(fl, `\seen`)
+					item.IsStarred = strings.Contains(fl, `\flagged`)
+				}
+				if item.Size == 0 {
+					if m := reFetchSize.FindStringSubmatch(s); len(m) == 2 {
+						item.Size, _ = strconv.Atoi(m[1])
+					}
+				}
+			}
+
+			curLine := line
+			parenDepth := countParenDelta(curLine)
+			parseMeta(curLine)
+
+			for {
+				if m := reLiteralEnd.FindStringSubmatch(curLine); len(m) == 2 {
+					litSize, _ := strconv.Atoi(m[1])
+					if litSize > 0 {
+						if litSize <= maxLiteralSize {
+							buf := make([]byte, litSize)
+							if _, err := io.ReadFull(c.br, buf); err != nil {
+								return results, err
+							}
+							if len(buf) > len(item.Raw) {
+								item.Raw = buf
+							}
+							if item.Size == 0 {
+								item.Size = len(buf)
+							}
+						} else {
+							// Drain oversized literal cleanly so the IMAP TCP stream never desynchronizes
+							if _, err := io.CopyN(io.Discard, c.br, int64(litSize)); err != nil {
+								return results, err
+							}
 						}
 					}
-					if mf := reFetchFlags.FindStringSubmatch(tail); len(mf) == 2 {
-						fl := strings.ToLower(mf[1])
-						item.IsRead = strings.Contains(fl, `\seen`)
-						item.IsStarred = strings.Contains(fl, `\flagged`)
-					}
 				}
+				if parenDepth <= 0 {
+					break
+				}
+				nextLine, err := c.readLine()
+				if err != nil {
+					return results, err
+				}
+				curLine = nextLine
+				parenDepth += countParenDelta(curLine)
+				parseMeta(curLine)
 			}
-			if item.UID > 0 {
+
+			// Only emit complete messages (ignore unsolicited flag-only FETCH updates with no body)
+			if item.UID > 0 && len(item.Raw) > 0 {
 				results = append(results, item)
 			}
 		}

@@ -20,9 +20,13 @@ import (
 
 type loginAuth struct {
 	username, password string
+	allowInsecure      bool
 }
 
-func (a *loginAuth) Start(_ *smtp.ServerInfo) (string, []byte, error) {
+func (a *loginAuth) Start(server *smtp.ServerInfo) (string, []byte, error) {
+	if (server == nil || !server.TLS) && !a.allowInsecure {
+		return "", nil, fmt.Errorf("拒绝在未加密连接上发送 SMTP 登录凭据")
+	}
 	return "LOGIN", []byte{}, nil
 }
 
@@ -41,10 +45,14 @@ func (a *loginAuth) Next(fromServer []byte, more bool) ([]byte, error) {
 }
 
 type xoauth2Auth struct {
-	email, token string
+	email, token  string
+	allowInsecure bool
 }
 
-func (a *xoauth2Auth) Start(_ *smtp.ServerInfo) (string, []byte, error) {
+func (a *xoauth2Auth) Start(server *smtp.ServerInfo) (string, []byte, error) {
+	if (server == nil || !server.TLS) && !a.allowInsecure {
+		return "", nil, fmt.Errorf("拒绝在未加密连接上发送 OAuth2 令牌")
+	}
 	raw := fmt.Sprintf("user=%s\x01auth=Bearer %s\x01\x01", a.email, a.token)
 	return "XOAUTH2", []byte(raw), nil
 }
@@ -54,6 +62,19 @@ func (a *xoauth2Auth) Next(_ []byte, more bool) ([]byte, error) {
 		return []byte{}, nil
 	}
 	return nil, nil
+}
+
+// ExtractMessageIDHeader reads the Message-ID header line from a generated outgoing MIME message.
+func ExtractMessageIDHeader(rawMIME []byte) string {
+	for _, line := range strings.Split(string(rawMIME), "\r\n") {
+		if line == "" {
+			break
+		}
+		if len(line) > 11 && strings.EqualFold(line[:11], "Message-ID:") {
+			return strings.TrimSpace(line[11:])
+		}
+	}
+	return ""
 }
 
 func SendSMTPMessage(
@@ -90,20 +111,23 @@ func SendSMTPMessage(
 	defer client.Quit()
 
 	if acc.SMTPSecurity == models.SecurityStartTLS {
-		if ok, _ := client.Extension("STARTTLS"); ok {
-			if err := client.StartTLS(&tls.Config{ServerName: acc.SMTPHost, MinVersion: tls.VersionTLS12}); err != nil {
-				return rawMIME, fmt.Errorf("SMTP STARTTLS 失败: %w", err)
-			}
+		ok, _ := client.Extension("STARTTLS")
+		if !ok {
+			return rawMIME, fmt.Errorf("SMTP 服务器不支持 STARTTLS 加密，已中止发送以保护凭据")
+		}
+		if err := client.StartTLS(&tls.Config{ServerName: acc.SMTPHost, MinVersion: tls.VersionTLS12}); err != nil {
+			return rawMIME, fmt.Errorf("SMTP STARTTLS 失败: %w", err)
 		}
 	}
 
+	allowInsecure := acc.SMTPSecurity == models.SecurityPlain
 	if acc.AuthMethod == models.AuthOAuth2 && oauthToken != "" {
-		if err := client.Auth(&xoauth2Auth{email: acc.EmailAddress, token: oauthToken}); err != nil {
+		if err := client.Auth(&xoauth2Auth{email: acc.EmailAddress, token: oauthToken, allowInsecure: allowInsecure}); err != nil {
 			return rawMIME, fmt.Errorf("SMTP XOAUTH2 认证失败: %w", err)
 		}
 	} else {
 		if err := client.Auth(smtp.PlainAuth("", acc.EmailAddress, password, acc.SMTPHost)); err != nil {
-			if err2 := client.Auth(&loginAuth{username: acc.EmailAddress, password: password}); err2 != nil {
+			if err2 := client.Auth(&loginAuth{username: acc.EmailAddress, password: password, allowInsecure: allowInsecure}); err2 != nil {
 				return rawMIME, fmt.Errorf("SMTP 登录认证失败: %w", err)
 			}
 		}

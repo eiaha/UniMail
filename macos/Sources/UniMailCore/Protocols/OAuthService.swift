@@ -443,13 +443,18 @@ public enum OAuthService {
         }
 
         let refreshed = try await refreshCoordinator.refresh(accountId: account.id) {
-            // Re-check vault inside single-flight lock in case another task just refreshed it
+            // Re-check vault inside single-flight lock in case another task or process just refreshed it
+            let latestBundle: OAuthTokenBundle
             if let latestRaw = try secretStore.loadPassword(forAccount: account.id),
-               let latest = OAuthTokenBundle.decode(from: latestRaw),
-               !latest.isExpiredOrExpiringSoon {
-                return latest
+               let latest = OAuthTokenBundle.decode(from: latestRaw) {
+                if !latest.isExpiredOrExpiringSoon {
+                    return latest
+                }
+                latestBundle = latest
+            } else {
+                latestBundle = bundle
             }
-            let next = try await refreshAccessToken(bundle: bundle)
+            let next = try await refreshAccessToken(bundle: latestBundle)
             let encoded = try next.encodedString()
             try secretStore.savePassword(encoded, forAccount: account.id)
             return next
@@ -586,6 +591,7 @@ private actor LoopbackOAuthServer {
     private let queue = DispatchQueue(label: "com.unimail.oauth.loopback")
     private var continuation: CheckedContinuation<(code: String, state: String?), Error>?
     private var bufferedResult: Result<(code: String, state: String?), Error>?
+    private var timeoutTask: Task<Void, Never>?
 
     init() throws {
         let params = NWParameters.tcp
@@ -616,6 +622,10 @@ private actor LoopbackOAuthServer {
                 case .failed(let error):
                     if flag.tryOnce() {
                         cont.resume(throwing: OAuthError.listenerFailed(error.localizedDescription))
+                    }
+                case .cancelled:
+                    if flag.tryOnce() {
+                        cont.resume(throwing: CancellationError())
                     }
                 default:
                     break
@@ -648,14 +658,21 @@ private actor LoopbackOAuthServer {
 
         return try await withCheckedThrowingContinuation { cont in
             self.continuation = cont
-            Task { [weak self] in
-                try? await Task.sleep(for: .seconds(timeoutSeconds))
+            self.timeoutTask?.cancel()
+            self.timeoutTask = Task { [weak self] in
+                do {
+                    try await Task.sleep(for: .seconds(timeoutSeconds))
+                } catch {
+                    return
+                }
                 await self?.finish(.failure(OAuthError.timeout))
             }
         }
     }
 
     func stop() {
+        timeoutTask?.cancel()
+        timeoutTask = nil
         listener?.cancel()
         listener = nil
         ipv6Listener?.cancel()
@@ -729,6 +746,8 @@ private actor LoopbackOAuthServer {
     }
 
     private func finish(_ result: Result<(code: String, state: String?), Error>) {
+        timeoutTask?.cancel()
+        timeoutTask = nil
         if let cont = continuation {
             continuation = nil
             cont.resume(with: result)

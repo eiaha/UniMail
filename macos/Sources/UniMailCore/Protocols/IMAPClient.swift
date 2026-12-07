@@ -48,7 +48,7 @@ public struct IMAPFetchedMessage: Sendable {
     public var isStarred: Bool { flags.contains("\\flagged") }
 }
 
-private struct IMAPResponseItem {
+struct IMAPResponseItem: Sendable {
     let line: String
     let literals: [Data]
 }
@@ -61,6 +61,7 @@ public actor IMAPClient {
     private let security: SecurityMode
     private var tagCounter = 0
     private var idSent = false
+    private var capabilities: Set<String> = []
 
     public init(host: String, port: Int, security: SecurityMode, timeout: TimeInterval = 20) {
         self.transport = AsyncSocketTransport(host: host, port: port, security: security, timeoutSeconds: timeout)
@@ -80,9 +81,11 @@ public actor IMAPClient {
         guard greeting.uppercased().hasPrefix("* OK") || greeting.uppercased().hasPrefix("* PREAUTH") else {
             throw IMAPError.greetingFailed(greeting)
         }
+        recordCapabilities(from: greeting)
         if security == .startTLS {
             _ = try await sendCommand("STARTTLS")
             try await transport.upgradeToTLS()
+            capabilities.removeAll()
         }
     }
 
@@ -117,6 +120,7 @@ public actor IMAPClient {
                 }
                 try await transport.writeLine("")
             } else if line.hasPrefix("\(tag) ") {
+                recordCapabilities(from: line)
                 let status = String(line.dropFirst(tag.count + 1))
                 if status.uppercased().hasPrefix("OK") {
                     break
@@ -126,6 +130,8 @@ public actor IMAPClient {
                     }
                     throw IMAPError.authenticationFailed("XOAUTH2 认证被拒绝：\(status)")
                 }
+            } else {
+                recordCapabilities(from: line)
             }
         }
 
@@ -283,38 +289,85 @@ public actor IMAPClient {
         let uidSet = uids.map(String.init).joined(separator: ",")
         let cmd = "UID FETCH \(uidSet) (UID FLAGS RFC822.SIZE BODY.PEEK[HEADER.FIELDS (FROM TO CC SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES CONTENT-TYPE)])"
         let responses = try await sendCommand(cmd)
-        return parseFetchResponses(responses)
+        return Self.parseFetchResponses(responses)
     }
 
     /// Fetches full RFC 822 raw message data (body + attachments) for a single UID.
     public func fetchFullMessage(uid: UInt32) async throws -> IMAPFetchedMessage? {
+        guard uid > 0 else { return nil }
         let cmd = "UID FETCH \(uid) (UID FLAGS RFC822.SIZE BODY.PEEK[])"
         let responses = try await sendCommand(cmd)
-        return parseFetchResponses(responses).first
+        return Self.parseFetchResponses(responses).first(where: { $0.uid == uid && !$0.rawData.isEmpty })
     }
 
     // MARK: - Flags & Mutations
 
     public func setSeen(uid: UInt32, isRead: Bool) async throws {
+        guard uid > 0 else { return }
         let op = isRead ? "+FLAGS.SILENT" : "-FLAGS.SILENT"
         _ = try await sendCommand("UID STORE \(uid) \(op) (\\Seen)")
     }
 
+    public func setSeen(uids: [UInt32], isRead: Bool) async throws {
+        let validUIDs = uids.filter { $0 > 0 }
+        guard !validUIDs.isEmpty else { return }
+        let uidSet = validUIDs.map(String.init).joined(separator: ",")
+        let op = isRead ? "+FLAGS.SILENT" : "-FLAGS.SILENT"
+        _ = try await sendCommand("UID STORE \(uidSet) \(op) (\\Seen)")
+    }
+
     public func setFlagged(uid: UInt32, isStarred: Bool) async throws {
+        guard uid > 0 else { return }
         let op = isStarred ? "+FLAGS.SILENT" : "-FLAGS.SILENT"
         _ = try await sendCommand("UID STORE \(uid) \(op) (\\Flagged)")
     }
 
-    public func deleteMessage(uid: UInt32) async throws {
-        _ = try await sendCommand("UID STORE \(uid) +FLAGS.SILENT (\\Deleted)")
-        _ = try await sendCommand("EXPUNGE")
+    public func setFlagged(uids: [UInt32], isStarred: Bool) async throws {
+        let validUIDs = uids.filter { $0 > 0 }
+        guard !validUIDs.isEmpty else { return }
+        let uidSet = validUIDs.map(String.init).joined(separator: ",")
+        let op = isStarred ? "+FLAGS.SILENT" : "-FLAGS.SILENT"
+        _ = try await sendCommand("UID STORE \(uidSet) \(op) (\\Flagged)")
     }
 
-    /// Moves a message to `destinationMailbox` using universally supported `UID COPY` + `\Deleted` + `EXPUNGE`.
+    public func deleteMessage(uid: UInt32) async throws {
+        try await deleteMessages(uids: [uid])
+    }
+
+    public func deleteMessages(uids: [UInt32]) async throws {
+        let validUIDs = uids.filter { $0 > 0 }
+        guard !validUIDs.isEmpty else { return }
+        let uidSet = validUIDs.map(String.init).joined(separator: ",")
+        _ = try await sendCommand("UID STORE \(uidSet) +FLAGS.SILENT (\\Deleted)")
+        if capabilities.contains("UIDPLUS") {
+            _ = try await sendCommand("UID EXPUNGE \(uidSet)")
+        } else {
+            _ = try await sendCommand("EXPUNGE")
+        }
+    }
+
+    /// Moves a message to `destinationMailbox`, preferring RFC 6851 `UID MOVE` when advertised,
+    /// otherwise falling back to `UID COPY` + `\Deleted` + `UID EXPUNGE`/`EXPUNGE`.
     public func moveMessage(uid: UInt32, to destinationMailbox: String) async throws {
-        _ = try await sendCommand("UID COPY \(uid) \(Self.quote(destinationMailbox))")
-        _ = try await sendCommand("UID STORE \(uid) +FLAGS.SILENT (\\Deleted)")
-        _ = try await sendCommand("EXPUNGE")
+        try await moveMessages(uids: [uid], to: destinationMailbox)
+    }
+
+    /// Moves a batch of messages to `destinationMailbox` with single-command `UID MOVE` or batched `UID STORE` + single expunge.
+    public func moveMessages(uids: [UInt32], to destinationMailbox: String) async throws {
+        let validUIDs = uids.filter { $0 > 0 }
+        guard !validUIDs.isEmpty else { return }
+        let uidSet = validUIDs.map(String.init).joined(separator: ",")
+        if capabilities.contains("MOVE") {
+            _ = try await sendCommand("UID MOVE \(uidSet) \(Self.quote(destinationMailbox))")
+            return
+        }
+        _ = try await sendCommand("UID COPY \(uidSet) \(Self.quote(destinationMailbox))")
+        _ = try await sendCommand("UID STORE \(uidSet) +FLAGS.SILENT (\\Deleted)")
+        if capabilities.contains("UIDPLUS") {
+            _ = try await sendCommand("UID EXPUNGE \(uidSet)")
+        } else {
+            _ = try await sendCommand("EXPUNGE")
+        }
     }
 
     /// Permanently empties all messages in the currently selected mailbox (used for Empty Trash / Empty Junk).
@@ -346,12 +399,18 @@ public actor IMAPClient {
     public func supportsIDLE() async throws -> Bool {
         let items = try await sendCommand("CAPABILITY")
         for item in items {
-            let tokens = item.line.uppercased().split(separator: " ")
-            if tokens.contains("IDLE") {
-                return true
+            recordCapabilities(from: item.line)
+        }
+        return capabilities.contains("IDLE")
+    }
+
+    /// Queries server capabilities (best-effort) so `MOVE`/`UIDPLUS` optimizations can be used when advertised.
+    public func refreshCapabilities() async {
+        if let items = try? await sendCommand("CAPABILITY") {
+            for item in items {
+                recordCapabilities(from: item.line)
             }
         }
-        return false
     }
 
     /// Enters RFC 2177 `IDLE` mode on the currently selected mailbox and waits for server push notifications
@@ -362,9 +421,12 @@ public actor IMAPClient {
         let tag = String(format: "A%04d", tagCounter)
         try await transport.writeLine("\(tag) IDLE")
 
-        // Wait for `+ idling` continuation
+        var mailboxChanged = false
+        // Wait for `+ idling` continuation (recording any untagged changes arriving before `+`
+        // so we STILL send DONE and consume the tagged completion without desyncing the session)
         while true {
-            let cont = try await transport.readLine()
+            let item = try await readLogicalResponse()
+            let cont = item.line
             if cont.hasPrefix("+") {
                 break
             } else if cont.hasPrefix("\(tag) ") {
@@ -372,22 +434,30 @@ public actor IMAPClient {
                 throw IMAPError.commandFailed(command: "IDLE", response: rest)
             } else if cont.hasPrefix("*") {
                 let upper = cont.uppercased()
-                if upper.contains(" EXISTS") || upper.contains(" RECENT") || upper.contains(" EXPUNGE") {
-                    return true
+                if upper.hasPrefix("* BYE") {
+                    return false
+                }
+                if Self.isIdleChangeLine(upper) {
+                    mailboxChanged = true
                 }
             }
         }
 
-        var mailboxChanged = false
+        if mailboxChanged {
+            try await sendDoneAndConsumeTaggedCompletion(tag: tag)
+            return true
+        }
+
         while true {
-            let line: String
+            let item: IMAPResponseItem
             do {
-                line = try await transport.readLine()
+                item = try await readLogicalResponse()
             } catch TransportError.timeout {
                 // Socket read timeout reached cleanly — close & re-enter IDLE cycle
                 await transport.close()
                 return false
             }
+            let line = item.line
             let upper = line.uppercased()
             if line.hasPrefix("\(tag) ") {
                 return mailboxChanged
@@ -395,17 +465,27 @@ public actor IMAPClient {
             if upper.hasPrefix("* BYE") {
                 return false
             }
-            if upper.hasPrefix("* ") && (upper.contains(" EXISTS") || upper.contains(" RECENT") || upper.contains(" EXPUNGE")) {
+            if upper.hasPrefix("* ") && Self.isIdleChangeLine(upper) {
                 mailboxChanged = true
-                // Exit IDLE cleanly with DONE
-                try await transport.writeLine("DONE")
-                while true {
-                    let doneLine = try await transport.readLine()
-                    if doneLine.hasPrefix("\(tag) ") {
-                        break
-                    }
-                }
+                try await sendDoneAndConsumeTaggedCompletion(tag: tag)
                 return true
+            }
+        }
+    }
+
+    private static func isIdleChangeLine(_ upperLine: String) -> Bool {
+        upperLine.contains(" EXISTS")
+            || upperLine.contains(" RECENT")
+            || upperLine.contains(" EXPUNGE")
+            || upperLine.contains(" FETCH")
+    }
+
+    private func sendDoneAndConsumeTaggedCompletion(tag: String) async throws {
+        try await transport.writeLine("DONE")
+        while true {
+            let doneItem = try await readLogicalResponse()
+            if doneItem.line.hasPrefix("\(tag) ") {
+                break
             }
         }
     }
@@ -452,6 +532,20 @@ public actor IMAPClient {
         }
     }
 
+    private func recordCapabilities(from line: String) {
+        let upper = line.uppercased()
+        if upper.hasPrefix("* CAPABILITY ") {
+            let tokens = upper.dropFirst("* CAPABILITY ".count).split(whereSeparator: \.isWhitespace)
+            for token in tokens {
+                capabilities.insert(String(token))
+            }
+        } else if let match = upper.firstMatch(of: /\[CAPABILITY\s+([^\]]+)\]/) {
+            for token in match.1.split(whereSeparator: \.isWhitespace) {
+                capabilities.insert(String(token))
+            }
+        }
+    }
+
     // MARK: - Core Command & Literal-Aware Reader
 
     private func sendCommand(_ command: String, redactedName: String? = nil) async throws -> [IMAPResponseItem] {
@@ -464,6 +558,7 @@ public actor IMAPClient {
         while true {
             let item = try await readLogicalResponse()
             let line = item.line
+            recordCapabilities(from: line)
 
             if line.hasPrefix("\(tag) ") {
                 let status = String(line.dropFirst(tag.count + 1))
@@ -499,8 +594,11 @@ public actor IMAPClient {
         return IMAPResponseItem(line: combinedLine, literals: literals)
     }
 
-    private func parseFetchResponses(_ items: [IMAPResponseItem]) -> [IMAPFetchedMessage] {
-        var results: [IMAPFetchedMessage] = []
+    /// Merges multiple untagged `* N FETCH` responses sharing the same UID
+    /// (unioning `flags`, taking non-zero `size`, and keeping the largest non-empty literal).
+    static func parseFetchResponses(_ items: [IMAPResponseItem]) -> [IMAPFetchedMessage] {
+        var order: [UInt32] = []
+        var mergedByUID: [UInt32: (flags: Set<String>, size: Int, rawData: Data)] = [:]
 
         for item in items {
             let line = item.line
@@ -509,7 +607,8 @@ public actor IMAPClient {
             }
 
             guard let uidMatch = line.firstMatch(of: /(?i)\bUID\s+(\d+)/),
-                  let uid = UInt32(uidMatch.1) else {
+                  let uid = UInt32(uidMatch.1),
+                  uid > 0 else {
                 continue
             }
 
@@ -528,18 +627,32 @@ public actor IMAPClient {
 
             // Prefer the largest literal (the HEADER or BODY[] payload)
             let rawData = item.literals.max(by: { $0.count < $1.count }) ?? Data()
-            if size == 0 {
-                size = rawData.count
-            }
 
-            results.append(IMAPFetchedMessage(
-                uid: uid,
-                flags: flags,
-                size: size,
-                rawData: rawData
-            ))
+            if var existing = mergedByUID[uid] {
+                existing.flags.formUnion(flags)
+                if size > 0 {
+                    existing.size = max(existing.size, size)
+                }
+                if rawData.count > existing.rawData.count {
+                    existing.rawData = rawData
+                }
+                mergedByUID[uid] = existing
+            } else {
+                order.append(uid)
+                mergedByUID[uid] = (flags: flags, size: size, rawData: rawData)
+            }
         }
-        return results
+
+        return order.compactMap { uid in
+            guard let entry = mergedByUID[uid] else { return nil }
+            let effectiveSize = entry.size > 0 ? entry.size : entry.rawData.count
+            return IMAPFetchedMessage(
+                uid: uid,
+                flags: entry.flags,
+                size: effectiveSize,
+                rawData: entry.rawData
+            )
+        }
     }
 
     // MARK: - Static Parsers (Internal/Public for Unit Testing)
@@ -548,11 +661,40 @@ public actor IMAPClient {
         guard line.hasSuffix("}"), let openBrace = line.lastIndex(of: "{") else {
             return nil
         }
+        // Status lines (`* OK ...`, `* NO ...`, `* BAD ...`, `* BYE ...`, `+ ...`, `A0001 OK ...`)
+        // never end with RFC 3501 data literals.
+        if line.hasPrefix("+") { return nil }
+        if line.range(of: #"^(?:\*|[A-Za-z0-9]+)\s+(?:OK|NO|BAD|BYE|PREAUTH)\b"#, options: [.regularExpression, .caseInsensitive]) != nil {
+            return nil
+        }
+
+        // Literal marker `{N}` must be preceded by whitespace, `(`, or start of line, and not inside quotes
+        if openBrace > line.startIndex {
+            let prevChar = line[line.index(before: openBrace)]
+            guard prevChar == " " || prevChar == "(" else { return nil }
+        }
+        var inQuotes = false
+        var escaped = false
+        for ch in line[..<openBrace] {
+            if escaped {
+                escaped = false
+            } else if ch == "\\" && inQuotes {
+                escaped = true
+            } else if ch == "\"" {
+                inQuotes.toggle()
+            }
+        }
+        guard !inQuotes else { return nil }
+
         let numStr = String(line[line.index(after: openBrace)..<line.index(before: line.endIndex)])
         // Support literal+ `{123+}` as well
         let cleaned = numStr.hasSuffix("+") ? String(numStr.dropLast()) : numStr
-        guard !cleaned.isEmpty, cleaned.allSatisfy(\.isNumber) else { return nil }
-        return Int(cleaned)
+        guard !cleaned.isEmpty, cleaned.count <= 10, cleaned.allSatisfy(\.isNumber),
+              let length = Int(cleaned),
+              length >= 0, length <= 100 * 1024 * 1024 else {
+            return nil
+        }
+        return length
     }
 
     public static func parseListLine(_ line: String, literals: [Data] = []) -> IMAPMailboxInfo? {
@@ -602,7 +744,11 @@ public actor IMAPClient {
     }
 
     public static func quote(_ value: String) -> String {
-        let escaped = value
+        let sanitized = value
+            .replacingOccurrences(of: "\r", with: "")
+            .replacingOccurrences(of: "\n", with: "")
+            .replacingOccurrences(of: "\0", with: "")
+        let escaped = sanitized
             .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")
         return "\"\(escaped)\""

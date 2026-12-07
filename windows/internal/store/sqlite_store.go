@@ -41,11 +41,24 @@ func Open(dataDir string) (*MailStore, error) {
 	return s, nil
 }
 
+func (s *MailStore) CheckpointWAL() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.db != nil {
+		_, err := s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+		return err
+	}
+	return nil
+}
+
 func (s *MailStore) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.db != nil {
-		return s.db.Close()
+		_, _ = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+		err := s.db.Close()
+		s.db = nil
+		return err
 	}
 	return nil
 }
@@ -85,6 +98,7 @@ func (s *MailStore) migrate() error {
 		role TEXT NOT NULL,
 		unread_count INTEGER NOT NULL DEFAULT 0,
 		total_count INTEGER NOT NULL DEFAULT 0,
+		uid_validity INTEGER NOT NULL DEFAULT 0,
 		FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE
 	);
 
@@ -172,15 +186,31 @@ func (s *MailStore) migrate() error {
 		value TEXT NOT NULL
 	);
 	`
-	_, err := s.db.Exec(schema)
-	return err
+	if _, err := s.db.Exec(schema); err != nil {
+		return err
+	}
+	// Idempotent schema evolution for existing v3.x databases
+	_, _ = s.db.Exec(`ALTER TABLE folders ADD COLUMN uid_validity INTEGER NOT NULL DEFAULT 0`)
+	return nil
 }
 
 func (s *MailStore) BackupTo(destPath string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	_, _ = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
 	escaped := strings.ReplaceAll(destPath, "'", "''")
 	_, err := s.db.Exec(fmt.Sprintf("VACUUM INTO '%s'", escaped))
+	return err
+}
+
+func (s *MailStore) UpdateAccountSyncStatus(accountID string, syncDate *time.Time, lastErr string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if syncDate != nil {
+		_, err := s.db.Exec(`UPDATE accounts SET last_sync_date = ?, last_error = ? WHERE id = ?`, syncDate.UTC().Format(time.RFC3339), lastErr, accountID)
+		return err
+	}
+	_, err := s.db.Exec(`UPDATE accounts SET last_error = ? WHERE id = ?`, lastErr, accountID)
 	return err
 }
 
@@ -367,6 +397,43 @@ func (s *MailStore) FetchFolders() ([]models.MailFolder, error) {
 	return out, nil
 }
 
+func (s *MailStore) GetFolderUIDValidity(folderID string) uint32 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var uv uint32
+	_ = s.db.QueryRow(`SELECT COALESCE(uid_validity, 0) FROM folders WHERE id = ?`, folderID).Scan(&uv)
+	return uv
+}
+
+func (s *MailStore) SetFolderUIDValidity(folderID string, uidValidity uint32) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`UPDATE folders SET uid_validity = ? WHERE id = ?`, uidValidity, folderID)
+	return err
+}
+
+// ResetFolderForUIDValidityChange purges stale UID-backed messages when the IMAP server changes a folder's UIDVALIDITY.
+func (s *MailStore) ResetFolderForUIDValidityChange(folderID string, newUIDValidity uint32) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`
+		DELETE FROM messages
+		WHERE folder_id = ? AND uid > 0 AND id NOT LIKE '%::local-%' AND id NOT LIKE '%::draft-%'
+	`, folderID); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE folders SET uid_validity = ? WHERE id = ?`, newUIDValidity, folderID); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	return tx.Commit()
+}
+
 // --- Messages ---
 
 func (s *MailStore) UpsertMessages(messages []models.MailMessage) error {
@@ -388,6 +455,11 @@ func (s *MailStore) UpsertMessages(messages []models.MailMessage) error {
 		ON CONFLICT(id) DO UPDATE SET
 			folder_id=excluded.folder_id,
 			folder_role=excluded.folder_role,
+			uid=CASE WHEN excluded.uid > 0 THEN excluded.uid ELSE messages.uid END,
+			to_json=excluded.to_json,
+			cc_json=excluded.cc_json,
+			bcc_json=excluded.bcc_json,
+			date_unix=excluded.date_unix,
 			subject=excluded.subject,
 			snippet=CASE WHEN excluded.snippet != '' THEN excluded.snippet ELSE messages.snippet END,
 			text_body=CASE WHEN excluded.is_body_loaded = 1 THEN excluded.text_body ELSE messages.text_body END,
@@ -421,6 +493,31 @@ func (s *MailStore) UpsertMessages(messages []models.MailMessage) error {
 	defer attStmt.Close()
 
 	for _, m := range messages {
+		// Reconcile any local uid=0 placeholder (moved or locally sent) matching (folder_id, message_id_header)
+		if m.UID > 0 && strings.TrimSpace(m.MessageIDHeader) != "" {
+			var phID, phLabel, phNote string
+			var phSnooze int64
+			errPh := tx.QueryRow(`
+				SELECT id, label, note, snooze_until
+				FROM messages
+				WHERE folder_id = ? AND uid = 0 AND message_id_header = ? AND id != ?
+				LIMIT 1
+			`, m.FolderID, m.MessageIDHeader, m.ID).Scan(&phID, &phLabel, &phNote, &phSnooze)
+			if errPh == nil && phID != "" {
+				if m.Label == "" && phLabel != "" {
+					m.Label = phLabel
+				}
+				if m.Note == "" && phNote != "" {
+					m.Note = phNote
+				}
+				if m.SnoozeUntil == nil && phSnooze > 0 {
+					t := time.Unix(phSnooze, 0)
+					m.SnoozeUntil = &t
+				}
+				_, _ = tx.Exec(`DELETE FROM messages WHERE id = ?`, phID)
+			}
+		}
+
 		toJSON, _ := json.Marshal(nonNilAddrs(m.To))
 		ccJSON, _ := json.Marshal(nonNilAddrs(m.Cc))
 		bccJSON, _ := json.Marshal(nonNilAddrs(m.Bcc))
@@ -656,7 +753,7 @@ func (s *MailStore) UpdateMessageStarred(id string, isStarred bool) error {
 func (s *MailStore) MoveMessageFolder(id, folderID string, role models.FolderRole) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, err := s.db.Exec(`UPDATE messages SET folder_id = ?, folder_role = ? WHERE id = ?`, folderID, string(role), id)
+	_, err := s.db.Exec(`UPDATE messages SET folder_id = ?, folder_role = ?, uid = 0 WHERE id = ?`, folderID, string(role), id)
 	return err
 }
 
@@ -692,7 +789,7 @@ func (s *MailStore) HighestUID(folderID string) uint32 {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	var uid sql.NullInt64
-	_ = s.db.QueryRow(`SELECT MAX(uid) FROM messages WHERE folder_id = ?`, folderID).Scan(&uid)
+	_ = s.db.QueryRow(`SELECT MAX(uid) FROM messages WHERE folder_id = ? AND uid > 0 AND id NOT LIKE '%::local-%' AND id NOT LIKE '%::draft-%'`, folderID).Scan(&uid)
 	if uid.Valid && uid.Int64 > 0 {
 		return uint32(uid.Int64)
 	}
@@ -704,7 +801,7 @@ func (s *MailStore) ExistingUIDs(folderID string) map[uint32]bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := make(map[uint32]bool)
-	rows, err := s.db.Query(`SELECT uid FROM messages WHERE folder_id = ? AND uid > 0`, folderID)
+	rows, err := s.db.Query(`SELECT uid FROM messages WHERE folder_id = ? AND uid > 0 AND id NOT LIKE '%::local-%' AND id NOT LIKE '%::draft-%'`, folderID)
 	if err != nil {
 		return out
 	}
@@ -1097,18 +1194,34 @@ func (s *MailStore) TotalInboxUnread() int {
 	return n
 }
 
+func (s *MailStore) CountStarred() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var n int
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE is_starred = 1 AND folder_role != 'trash'`).Scan(&n)
+	return n
+}
+
+func (s *MailStore) CountTodos() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var n int
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE (snooze_until > 0 OR label != '' OR note != '') AND folder_role != 'trash'`).Scan(&n)
+	return n
+}
+
 func (s *MailStore) LowestUID(folderID string) uint32 {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	var uid uint32
-	_ = s.db.QueryRow(`SELECT COALESCE(MIN(uid), 0) FROM messages WHERE folder_id = ? AND uid > 0`, folderID).Scan(&uid)
+	_ = s.db.QueryRow(`SELECT COALESCE(MIN(uid), 0) FROM messages WHERE folder_id = ? AND uid > 0 AND id NOT LIKE '%::local-%' AND id NOT LIKE '%::draft-%'`, folderID).Scan(&uid)
 	return uid
 }
 
 // ReconcileFolderState aligns local synced messages in a folder with remote IMAP truth:
-// 1. Deletes local UID-backed messages that no longer exist on the IMAP server (e.g., deleted/moved on phone or Mac).
+// 1. When searchSucceeded is true, deletes local UID-backed messages that no longer exist on the IMAP server (including legitimately empty folders).
 // 2. Updates local is_read / is_starred flags to match remote \Seen / \Flagged state.
-func (s *MailStore) ReconcileFolderState(folderID string, liveRemoteUIDs map[uint32]bool, remoteFlags map[uint32][2]bool) (int, error) {
+func (s *MailStore) ReconcileFolderState(folderID string, liveRemoteUIDs map[uint32]bool, searchSucceeded bool, remoteFlags map[uint32][2]bool) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -1148,7 +1261,7 @@ func (s *MailStore) ReconcileFolderState(folderID string, liveRemoteUIDs map[uin
 	}
 	changed := 0
 	for _, r := range locals {
-		if len(liveRemoteUIDs) > 0 && !liveRemoteUIDs[r.uid] {
+		if searchSucceeded && !liveRemoteUIDs[r.uid] {
 			if _, err := tx.Exec(`DELETE FROM messages WHERE id = ?`, r.id); err == nil {
 				changed++
 			}
@@ -1180,8 +1293,64 @@ func (s *MailStore) DeleteFolder(folderID string) error {
 func (s *MailStore) RenameFolder(folderID, newIMAPName, newDisplayName string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, err := s.db.Exec(`UPDATE folders SET imap_name = ?, display_name = ? WHERE id = ?`, newIMAPName, newDisplayName, folderID)
-	return err
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	var accountID string
+	if err := tx.QueryRow(`SELECT account_id FROM folders WHERE id = ?`, folderID).Scan(&accountID); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	newFolderID := accountID + "::" + newIMAPName
+	if newFolderID == folderID {
+		if _, err := tx.Exec(`UPDATE folders SET imap_name = ?, display_name = ? WHERE id = ?`, newIMAPName, newDisplayName, folderID); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+	} else {
+		if _, err := tx.Exec(`UPDATE folders SET id = ?, imap_name = ?, display_name = ? WHERE id = ?`, newFolderID, newIMAPName, newDisplayName, folderID); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE messages SET folder_id = ? WHERE folder_id = ?`, newFolderID, folderID); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *MailStore) FetchUnreadForMarkAllRead(view, accountID, folderID string) ([]models.MailMessage, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	where := []string{"is_read = 0", "uid > 0", "id NOT LIKE '%::local-%'", "id NOT LIKE '%::draft-%'"}
+	args := []any{}
+	if accountID != "" {
+		where = append(where, "account_id = ?")
+		args = append(args, accountID)
+	}
+	if folderID != "" {
+		where = append(where, "folder_id = ?")
+		args = append(args, folderID)
+	} else if view == "unifiedInbox" || view == "inbox" {
+		where = append(where, "folder_role = 'inbox'")
+	}
+	rows, err := s.db.Query(`SELECT id, account_id, folder_id, folder_role, uid FROM messages WHERE `+strings.Join(where, " AND "), args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []models.MailMessage
+	for rows.Next() {
+		var m models.MailMessage
+		var role string
+		if rows.Scan(&m.ID, &m.AccountID, &m.FolderID, &role, &m.UID) == nil {
+			m.FolderRole = models.FolderRole(role)
+			out = append(out, m)
+		}
+	}
+	return out, nil
 }
 
 func (s *MailStore) EmptyTrash(accountID string) (int, error) {

@@ -364,7 +364,7 @@ struct MessageListView: View {
                                         }
                                     } header: {
                                         HStack {
-                                            Text(L(section.title))
+                                            Text(viewModel.localizedSectionTitle(for: section.title, count: section.items.count))
                                                 .font(.system(size: 10.5, weight: .semibold, design: viewModel.visualVibe.listFontDesign))
                                                 .foregroundStyle(.tertiary)
                                             Spacer()

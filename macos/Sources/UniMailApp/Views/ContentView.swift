@@ -46,25 +46,31 @@ struct ContentView: View {
                    !AppUpdateService.shared.dismissedBanner {
                     let updater = AppUpdateService.shared
                     let ready = updater.isReadyToRestart
+                    let updateError = (!updater.isDownloading && !ready) ? updater.lastUpdateError : nil
+                    let hasError = (updateError != nil)
                     VStack(spacing: 0) {
                         HStack(spacing: 10) {
-                            Image(systemName: ready ? "sparkles" : "arrow.down.circle.fill")
-                                .foregroundStyle(ready ? Color.green : Color.accentColor)
+                            Image(systemName: hasError ? "exclamationmark.triangle.fill" : (ready ? "sparkles" : "arrow.down.circle.fill"))
+                                .foregroundStyle(hasError ? Color.red : (ready ? Color.green : Color.accentColor))
                             Text(
-                                ready
-                                    ? L("UniMail v\(release.version) 已下载就绪，重启即可生效", en: "UniMail v\(release.version) ready — restart to update", ja: "UniMail v\(release.version) 準備完了（再起動で適用）")
-                                    : updater.isDownloading
-                                        ? L("正在下载 UniMail v\(release.version) · \(updater.formattedProgressDetail)", en: "Downloading UniMail v\(release.version) · \(updater.formattedProgressDetail)", ja: "UniMail v\(release.version) をダウンロード中 · \(updater.formattedProgressDetail)")
-                                        : L("发现新版本 UniMail v\(release.version)", en: "New version available: UniMail v\(release.version)", ja: "新バージョン UniMail v\(release.version) が利用可能")
+                                hasError
+                                    ? (updateError ?? updater.statusMessage ?? L("更新失败，请稍后重试", en: "Update failed — please try again", ja: "アップデートに失敗しました"))
+                                    : ready
+                                        ? L("UniMail v\(release.version) 已下载就绪，重启即可生效", en: "UniMail v\(release.version) ready — restart to update", ja: "UniMail v\(release.version) 準備完了（再起動で適用）")
+                                        : updater.isDownloading
+                                            ? L("正在下载 UniMail v\(release.version) · \(updater.formattedProgressDetail)", en: "Downloading UniMail v\(release.version) · \(updater.formattedProgressDetail)", ja: "UniMail v\(release.version) をダウンロード中 · \(updater.formattedProgressDetail)")
+                                            : L("发现新版本 UniMail v\(release.version)", en: "New version available: UniMail v\(release.version)", ja: "新バージョン UniMail v\(release.version) が利用可能")
                             )
                                 .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(hasError ? Color.red : Color.primary)
+                                .lineLimit(1)
                                 .monospacedDigit()
                             if updater.isDownloading {
                                 ProgressView(value: updater.downloadProgress, total: 1.0)
                                     .progressViewStyle(.linear)
                                     .frame(width: 110)
                                     .tint(Color.accentColor)
-                            } else if let notes = release.notes, !notes.isEmpty {
+                            } else if !hasError, let notes = release.notes, !notes.isEmpty {
                                 Text(notes)
                                     .font(.system(size: 12))
                                     .foregroundStyle(.secondary)
@@ -79,15 +85,17 @@ struct ContentView: View {
                                         ? L("正在重启更新…", en: "Restarting…", ja: "再起動中…")
                                         : updater.isDownloading
                                             ? "\(updater.progressPercent)%"
-                                            : ready
-                                                ? L("立即重启更新", en: "Restart to Update", ja: "再起動して更新")
-                                                : L("更新并重启", en: "Update & Restart", ja: "更新して再起動")
+                                            : hasError
+                                                ? L("重试更新", en: "Retry Update", ja: "再試行")
+                                                : ready
+                                                    ? L("立即重启更新", en: "Restart to Update", ja: "再起動して更新")
+                                                    : L("更新并重启", en: "Update & Restart", ja: "更新して再起動")
                                 )
                                     .font(.system(size: 11.5, weight: .semibold))
                                     .monospacedDigit()
                                     .padding(.horizontal, 11)
                                     .padding(.vertical, 4)
-                                    .background(ready ? Color.green : Color.accentColor, in: Capsule())
+                                    .background(hasError ? Color.red : (ready ? Color.green : Color.accentColor), in: Capsule())
                                     .foregroundStyle(.white)
                             }
                             .buttonStyle(.plain)
@@ -118,7 +126,7 @@ struct ContentView: View {
                             .frame(height: 2.5)
                         }
                     }
-                    .background((ready ? Color.green : Color.accentColor).opacity(0.09))
+                    .background((hasError ? Color.red : (ready ? Color.green : Color.accentColor)).opacity(0.09))
                     Divider()
                 }
 
@@ -135,10 +143,13 @@ struct ContentView: View {
                         let sidebarVisible = showSidebar && !viewModel.isZenFocusMode
                         let listVisible = (viewModel.activeToolPage == nil) && !viewModel.isZenFocusMode
                         let minDetailW: CGFloat = 320
+                        let sidebarDividerW: CGFloat = sidebarVisible ? 1 : 0
+                        let listDividerW: CGFloat = listVisible ? 1 : 0
+                        let totalDividerW = sidebarDividerW + listDividerW
 
-                        let maxSidebarAllowed = max(180, min(360, totalW - (listVisible ? 260 : 0) - minDetailW))
+                        let maxSidebarAllowed = max(180, min(360, totalW - (listVisible ? 260 : 0) - minDetailW - totalDividerW))
                         let effSidebarW = sidebarVisible ? min(max(sidebarWidth, 180), maxSidebarAllowed) : 0
-                        let maxListAllowed = max(260, min(580, totalW - effSidebarW - minDetailW))
+                        let maxListAllowed = max(260, min(580, totalW - effSidebarW - minDetailW - totalDividerW))
                         let effListW = listVisible ? min(max(listWidth, 260), maxListAllowed) : 0
 
                         HStack(spacing: 0) {
@@ -817,7 +828,34 @@ private struct WindowDragSurface: NSViewRepresentable {
     }
 }
 
-/// Crisp 1pt hairline divider with a generous 7pt drag hit-target, native left-right resize cursor,
+/// Native AppKit cursor rect view for left-right resize — immune to NSCursor push/pop stack imbalance.
+private struct ResizeCursorRectView: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView {
+        CursorNSView()
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        nsView.window?.invalidateCursorRects(for: nsView)
+    }
+
+    private final class CursorNSView: NSView {
+        override func resetCursorRects() {
+            super.resetCursorRects()
+            addCursorRect(bounds, cursor: .resizeLeftRight)
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            window?.invalidateCursorRects(for: self)
+        }
+
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            nil
+        }
+    }
+}
+
+/// Crisp 1pt hairline divider with a centered 5pt drag hit-target, native AppKit resize cursor rect,
 /// live width clamping, UserDefaults persistence, and double-click to reset to default width.
 private struct PaneResizeDivider: View {
     @Binding var width: CGFloat
@@ -836,40 +874,31 @@ private struct PaneResizeDivider: View {
                 .fill(isDragging || isHovering ? Color.accentColor.opacity(0.65) : UniTheme.hairline)
                 .frame(width: isDragging || isHovering ? 2 : 1)
         }
-        .frame(width: 7)
+        .frame(width: 5)
         .frame(maxHeight: .infinity)
+        .background(ResizeCursorRectView())
         .contentShape(Rectangle())
-        .padding(.horizontal, -3)
+        .padding(.horizontal, -2)
         .zIndex(5)
         .onHover { hovering in
-            if hovering && !isHovering {
-                isHovering = true
-                NSCursor.resizeLeftRight.push()
-            } else if !hovering && isHovering {
-                isHovering = false
-                if !isDragging {
-                    NSCursor.pop()
+            isHovering = hovering
+        }
+        .highPriorityGesture(
+            TapGesture(count: 2)
+                .onEnded {
+                    let clamped = min(maxWidth, max(minWidth, defaultWidth))
+                    width = clamped
+                    UserDefaults.standard.set(Double(clamped), forKey: defaultsKey)
                 }
-            }
-        }
-        .onDisappear {
-            if isHovering || isDragging {
-                isHovering = false
-                isDragging = false
-                NSCursor.pop()
-            }
-        }
+        )
         .gesture(
-            DragGesture(minimumDistance: 1, coordinateSpace: .global)
+            DragGesture(minimumDistance: 3, coordinateSpace: .global)
                 .onChanged { value in
                     if dragStartWidth == nil {
-                        dragStartWidth = width
-                        if !isHovering {
-                            NSCursor.resizeLeftRight.push()
-                        }
+                        dragStartWidth = min(maxWidth, max(minWidth, width))
                         isDragging = true
                     }
-                    let base = dragStartWidth ?? width
+                    let base = dragStartWidth ?? min(maxWidth, max(minWidth, width))
                     let clamped = min(maxWidth, max(minWidth, round(base + value.translation.width)))
                     if width != clamped {
                         width = clamped
@@ -877,20 +906,10 @@ private struct PaneResizeDivider: View {
                 }
                 .onEnded { _ in
                     dragStartWidth = nil
-                    if isDragging {
-                        isDragging = false
-                        if !isHovering {
-                            NSCursor.pop()
-                        }
-                    }
+                    isDragging = false
                     UserDefaults.standard.set(Double(width), forKey: defaultsKey)
                 }
         )
-        .onTapGesture(count: 2) {
-            let clamped = min(maxWidth, max(minWidth, defaultWidth))
-            width = clamped
-            UserDefaults.standard.set(Double(clamped), forKey: defaultsKey)
-        }
     }
 }
 

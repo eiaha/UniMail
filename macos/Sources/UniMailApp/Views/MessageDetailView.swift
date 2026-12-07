@@ -6,6 +6,7 @@ import UniMailCore
 
 struct MessageDetailView: View {
     @Bindable var viewModel: MailViewModel
+    var standaloneWindowId: UUID? = nil
     var standaloneMessage: MailMessage? = nil
     var isStandaloneLoading: Bool = false
     var standaloneThreadMessages: [MailMessage]? = nil
@@ -20,6 +21,14 @@ struct MessageDetailView: View {
 
     private var isStandaloneWindow: Bool {
         standaloneMessage != nil || onCloseStandaloneWindow != nil
+    }
+
+    private var isInKeyWindow: Bool {
+        guard let keyWindow = NSApp.keyWindow else { return false }
+        if let standaloneWindowId {
+            return keyWindow.identifier?.rawValue == standaloneWindowId.uuidString
+        }
+        return keyWindow === NSApp.mainWindow
     }
 
     private var activeMessage: MailMessage? {
@@ -1085,7 +1094,8 @@ struct MessageDetailView: View {
                 InlineQuickReplyBar(
                     viewModel: viewModel,
                     message: message,
-                    originAccount: originAccount
+                    originAccount: originAccount,
+                    standaloneWindowId: standaloneWindowId
                 )
             }
             .onChange(of: message.id) { _, _ in
@@ -1097,6 +1107,7 @@ struct MessageDetailView: View {
                 inEmailFindText = ""
             }
             .onChange(of: viewModel.focusInEmailFindTrigger) { _, _ in
+                guard isInKeyWindow else { return }
                 showingInEmailFind = true
                 isInEmailFindFocused = true
             }
@@ -1262,17 +1273,28 @@ struct MessageDetailView: View {
         }
         richText.append(NSAttributedString(string: "\n────────────────────────────────────────────────────────────\n\n", attributes: metaLabelAttrs))
 
-        if let html = message.htmlBody, !html.isEmpty,
-           let htmlData = html.data(using: .utf8),
-           let parsedHTML = try? NSAttributedString(
-               data: htmlData,
-               options: [
-                   .documentType: NSAttributedString.DocumentType.html,
-                   .characterEncoding: String.Encoding.utf8.rawValue
-               ],
-               documentAttributes: nil
-           ) {
-            richText.append(parsedHTML)
+        if let html = message.htmlBody, !html.isEmpty {
+            var printHTML = Self.sanitizeHTMLForExternalOrPrint(html)
+            if viewModel.stripTrackingPixels {
+                printHTML = HTMLPrivacyInspector.inspectAndSanitize(printHTML).sanitizedHTML
+            }
+            if !viewModel.autoLoadRemoteImages {
+                printHTML = Self.stripRemoteResourcesForPrint(printHTML)
+            }
+            if let htmlData = printHTML.data(using: .utf8),
+               let parsedHTML = try? NSAttributedString(
+                   data: htmlData,
+                   options: [
+                       .documentType: NSAttributedString.DocumentType.html,
+                       .characterEncoding: String.Encoding.utf8.rawValue
+                   ],
+                   documentAttributes: nil
+               ) {
+                richText.append(parsedHTML)
+            } else {
+                let plain = message.textBody ?? MIMEParser.stripHTML(message.htmlBody ?? message.snippet)
+                richText.append(NSAttributedString(string: plain, attributes: bodyAttrs))
+            }
         } else {
             let plain = message.textBody ?? MIMEParser.stripHTML(message.htmlBody ?? message.snippet)
             richText.append(NSAttributedString(string: plain, attributes: bodyAttrs))
@@ -1323,11 +1345,22 @@ struct MessageDetailView: View {
 
     private func openHTMLInDefaultBrowser(_ message: MailMessage) {
         guard let html = message.htmlBody else { return }
-        let safeTitle = message.subject.replacingOccurrences(of: "/", with: "-")
+        let escapedTitle = Self.escapeHTML(message.subject)
+        let unwrapped = QuotedEmailHTMLBuilder.extractEmbeddableHTML(from: html)
+        let sanitizedBody = Self.sanitizeHTMLForExternalOrPrint(unwrapped)
         let fileURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("UniMail-\(UUID().uuidString.prefix(6)).html")
+            .appendingPathComponent("UniMail-\(UUID().uuidString.prefix(8)).html")
         let doc = """
-        <!DOCTYPE html><html><head><meta charset="utf-8"><title>\(safeTitle)</title></head><body>\(html)</body></html>
+        <!DOCTYPE html>
+        <html>
+        <head>
+        <meta charset="utf-8">
+        <meta name="referrer" content="no-referrer">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; img-src https: data:; style-src 'unsafe-inline';">
+        <title>\(escapedTitle)</title>
+        </head>
+        <body>\(sanitizedBody)</body>
+        </html>
         """
         do {
             try doc.write(to: fileURL, atomically: true, encoding: .utf8)
@@ -1335,6 +1368,61 @@ struct MessageDetailView: View {
         } catch {
             viewModel.showBanner("打开浏览器预览失败：\(error.localizedDescription)", isError: true)
         }
+    }
+
+    private static func escapeHTML(_ text: String) -> String {
+        text
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
+            .replacingOccurrences(of: "'", with: "&#39;")
+    }
+
+    private static func sanitizeHTMLForExternalOrPrint(_ html: String) -> String {
+        let patterns: [(String, String)] = [
+            (#"<script\b[^>]*>[\s\S]*?</script\s*>"#, ""),
+            (#"<script\b[^>]*>"#, ""),
+            (#"<iframe\b[^>]*>[\s\S]*?</iframe\s*>"#, ""),
+            (#"<iframe\b[^>]*>"#, ""),
+            (#"<object\b[^>]*>[\s\S]*?</object\s*>"#, ""),
+            (#"<embed\b[^>]*>"#, ""),
+            (#"<meta\b[^>]*\bhttp-equiv\s*=\s*(?:"[^"]*refresh[^"]*"|'[^']*refresh[^']*'|refresh\b)[^>]*>"#, ""),
+            (#"<base\b[^>]*>"#, ""),
+            (#"\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)"#, ""),
+            (#"(href|src)\s*=\s*(?:"\s*javascript:[^"]*"|'\s*javascript:[^']*')"#, "$1=\"#\"")
+        ]
+        var result = html
+        for (pattern, replacement) in patterns {
+            if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive, .dotMatchesLineSeparators]) {
+                result = regex.stringByReplacingMatches(
+                    in: result,
+                    range: NSRange(result.startIndex..., in: result),
+                    withTemplate: replacement
+                )
+            }
+        }
+        return result
+    }
+
+    private static func stripRemoteResourcesForPrint(_ html: String) -> String {
+        let patterns: [(String, String)] = [
+            (#"<img\b[^>]*\bsrc\s*=\s*(?:"(?:https?:)?//[^"]*"|'(?:https?:)?//[^']*'|(?:https?:)?//[^\s>]+)[^>]*>"#, ""),
+            (#"<link\b[^>]*\bhref\s*=\s*(?:"(?:https?:)?//[^"]*"|'(?:https?:)?//[^']*'|(?:https?:)?//[^\s>]+)[^>]*>"#, ""),
+            (#"url\(\s*["']?(?:https?:)?//[^)"']+["']?\s*\)"#, "none"),
+            (#"\bbackground\s*=\s*(?:"(?:https?:)?//[^"]*"|'(?:https?:)?//[^']*')"#, "")
+        ]
+        var result = html
+        for (pattern, replacement) in patterns {
+            if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive, .dotMatchesLineSeparators]) {
+                result = regex.stringByReplacingMatches(
+                    in: result,
+                    range: NSRange(result.startIndex..., in: result),
+                    withTemplate: replacement
+                )
+            }
+        }
+        return result
     }
 
     private func saveAttachment(_ attachment: MailAttachment) {
@@ -1429,7 +1517,16 @@ private struct InlineQuickReplyBar: View {
     @Bindable var viewModel: MailViewModel
     let message: MailMessage
     let originAccount: MailAccount?
+    var standaloneWindowId: UUID? = nil
     @Environment(\.colorScheme) private var colorScheme
+
+    private var isInKeyWindow: Bool {
+        guard let keyWindow = NSApp.keyWindow else { return false }
+        if let standaloneWindowId {
+            return keyWindow.identifier?.rawValue == standaloneWindowId.uuidString
+        }
+        return keyWindow === NSApp.mainWindow
+    }
 
     @State private var quickReplyText: String = ""
     @State private var replyFromAccountId: UUID? = nil
@@ -1557,6 +1654,7 @@ private struct InlineQuickReplyBar: View {
             isQuickReplyFocused = false
         }
         .onChange(of: viewModel.focusQuickReplyTrigger) { _, _ in
+            guard isInKeyWindow else { return }
             isQuickReplyFocused = true
         }
     }

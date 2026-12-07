@@ -48,9 +48,9 @@ export const WorkspaceTools: React.FC<ToolRouterProps> = ({
     case 'rules':
       return <RulesTool accounts={accounts} onToast={onToast} onRefreshMail={onRefreshMail} />;
     case 'contacts':
-      return <ContactsTool onComposeWith={onComposeWith} onToast={onToast} />;
+      return <ContactsTool onComposeWith={onComposeWith} onToast={onToast} onRefreshMail={onRefreshMail} />;
     case 'templates':
-      return <TemplatesTool onComposeWith={onComposeWith} onToast={onToast} />;
+      return <TemplatesTool onComposeWith={onComposeWith} onToast={onToast} onRefreshMail={onRefreshMail} />;
     case 'themes':
       return (
         <ThemeGalleryTool
@@ -58,6 +58,7 @@ export const WorkspaceTools: React.FC<ToolRouterProps> = ({
           onUpdatePrefs={onUpdatePrefs}
           onSwitchLanguage={onSwitchLanguage}
           onToast={onToast}
+          onRefreshMail={onRefreshMail}
         />
       );
     case 'storage':
@@ -307,7 +308,8 @@ const RulesTool: React.FC<{ accounts: MailAccount[]; onToast: (m: string) => voi
 const ContactsTool: React.FC<{
   onComposeWith: (opts: { to?: string }) => void;
   onToast: (m: string) => void;
-}> = ({ onComposeWith, onToast }) => {
+  onRefreshMail: () => void;
+}> = ({ onComposeWith, onToast, onRefreshMail }) => {
   const { t, tr } = useI18n();
   const [contacts, setContacts] = useState<ContactSummary[]>([]);
   const [q, setQ] = useState('');
@@ -347,6 +349,7 @@ const ContactsTool: React.FC<{
                 onClick={async () => {
                   const isVip = await api.toggleVIPContact(c.address);
                   reload();
+                  onRefreshMail();
                   onToast(isVip ? t('已标记为 VIP 联系人') : t('已取消 VIP'));
                 }}
               >
@@ -367,7 +370,8 @@ const ContactsTool: React.FC<{
 const TemplatesTool: React.FC<{
   onComposeWith: (opts: { subject?: string; body?: string }) => void;
   onToast: (m: string) => void;
-}> = ({ onComposeWith, onToast }) => {
+  onRefreshMail: () => void;
+}> = ({ onComposeWith, onToast, onRefreshMail }) => {
   const { t, tr } = useI18n();
   const [templates, setTemplates] = useState<MailTemplate[]>([]);
   const [name, setName] = useState('');
@@ -384,6 +388,7 @@ const TemplatesTool: React.FC<{
     setSubject('');
     setBody('');
     reload();
+    onRefreshMail();
     onToast(t('已保存新模板'));
   };
 
@@ -440,7 +445,7 @@ const TemplatesTool: React.FC<{
                   {t('使用此模板写信')}
                 </button>
                 {!tpl.isBuiltIn && (
-                  <button type="button" className="btn-icon btn-danger" onClick={async () => { await api.deleteTemplate(tpl.id); reload(); }}>
+                  <button type="button" className="btn-icon btn-danger" onClick={async () => { await api.deleteTemplate(tpl.id); reload(); onRefreshMail(); }}>
                     <Trash2 size={14} />
                   </button>
                 )}
@@ -459,7 +464,8 @@ const ThemeGalleryTool: React.FC<{
   onUpdatePrefs: (patch: Partial<AppPreferences>) => void;
   onSwitchLanguage: (lang: AppLanguagePref) => void;
   onToast: (m: string) => void;
-}> = ({ prefs, onUpdatePrefs, onSwitchLanguage, onToast }) => {
+  onRefreshMail: () => void;
+}> = ({ prefs, onUpdatePrefs, onSwitchLanguage, onToast, onRefreshMail }) => {
   const { t, tr, pref: langPref, lang } = useI18n();
   const [pinDraft, setPinDraft] = useState('');
   const sysDetected = LANGUAGE_LABELS[resolveSystemLang()];
@@ -651,9 +657,11 @@ const ThemeGalleryTool: React.FC<{
               type="button"
               className="btn"
               onClick={async () => {
-                await api.setPrivacyPIN(pinDraft);
+                const nextPin = pinDraft;
+                await api.setPrivacyPIN(nextPin);
                 setPinDraft('');
-                onToast(pinDraft ? t('已保存本地隐私密码') : t('已清除隐私密码'));
+                onRefreshMail();
+                onToast(nextPin ? t('已保存本地隐私密码') : t('已清除隐私密码'));
               }}
             >
               {t('更新 PIN')}

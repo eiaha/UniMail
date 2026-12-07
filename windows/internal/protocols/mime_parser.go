@@ -230,8 +230,18 @@ func parseMIMEPart(messageID, contentType, transferEncoding, disposition, conten
 		filename = DecodeMIMEHeader(params["name"])
 	}
 	cleanCID := strings.Trim(strings.TrimSpace(contentID), "<>")
+	isTextBodyType := mediaType == "text/plain" || mediaType == "text/html"
 	isInline := dispType == "inline" || (cleanCID != "" && strings.HasPrefix(mediaType, "image/"))
-	isAttachment := dispType == "attachment" || (filename != "" && !strings.HasPrefix(mediaType, "text/")) || isInline
+	var isAttachment bool
+	if isTextBodyType {
+		// Do NOT treat text/plain or text/html with Content-Disposition: inline (and no filename) as an attachment.
+		isAttachment = dispType == "attachment" || filename != ""
+		if !isAttachment {
+			isInline = false
+		}
+	} else {
+		isAttachment = dispType == "attachment" || filename != "" || isInline
+	}
 
 	if isAttachment {
 		if filename == "" {

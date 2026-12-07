@@ -1,6 +1,7 @@
 import Foundation
 import Security
 import CryptoKit
+import Darwin
 
 public protocol SecretStore: Sendable {
     func savePassword(_ password: String, forAccount accountId: UUID) throws
@@ -34,9 +35,10 @@ public final class LocalEncryptedSecretStore: SecretStore, @unchecked Sendable {
     private let directoryURL: URL
     private let vaultURL: URL
     private let keyURL: URL
+    private let lockFileURL: URL
     private let legacyKeychain: KeychainService?
     private var cache: [String: String]?
-    private var cacheStamp: (mtime: Date?, size: Int64?) = (nil, nil)
+    private var cacheStamp: (mtime: Date?, size: Int64?, inode: UInt64?) = (nil, nil, nil)
 
     public init(directoryURL: URL? = nil, migrateFromLegacyKeychain: Bool = true) {
         let baseDir: URL
@@ -48,26 +50,53 @@ public final class LocalEncryptedSecretStore: SecretStore, @unchecked Sendable {
         self.directoryURL = baseDir
         self.vaultURL = baseDir.appendingPathComponent("vault.enc")
         self.keyURL = baseDir.appendingPathComponent(".vault.key")
+        self.lockFileURL = baseDir.appendingPathComponent(".vault.lock")
         self.legacyKeychain = migrateFromLegacyKeychain ? KeychainService() : nil
+    }
+
+    private func withFileLock<T>(exclusive: Bool, _ body: () throws -> T) throws -> T {
+        try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
+        let fd = open(lockFileURL.path, O_CREAT | O_RDWR, 0o600)
+        guard fd >= 0 else {
+            return try body()
+        }
+        defer {
+            flock(fd, LOCK_UN)
+            close(fd)
+        }
+        let mode: Int32 = exclusive ? LOCK_EX : LOCK_SH
+        while flock(fd, mode) != 0 {
+            if errno == EINTR { continue }
+            break
+        }
+        return try body()
     }
 
     public func savePassword(_ password: String, forAccount accountId: UUID) throws {
         lock.lock()
         defer { lock.unlock() }
 
-        var map = try loadVaultMapLocked()
-        map[accountId.uuidString] = password
-        try persistVaultMapLocked(map)
-        cache = map
+        try withFileLock(exclusive: true) {
+            var map = try loadVaultMapLocked()
+            map[accountId.uuidString] = password
+            try persistVaultMapLocked(map)
+            cache = map
+        }
     }
 
     public func loadPassword(forAccount accountId: UUID) throws -> String? {
         lock.lock()
         defer { lock.unlock() }
 
-        var map = try loadVaultMapLocked()
         let key = accountId.uuidString
-        if let found = map[key], !found.isEmpty {
+        let found: String? = try withFileLock(exclusive: false) {
+            let map = try loadVaultMapLocked()
+            if let existing = map[key], !existing.isEmpty {
+                return existing
+            }
+            return nil
+        }
+        if let found {
             return found
         }
 
@@ -75,9 +104,12 @@ public final class LocalEncryptedSecretStore: SecretStore, @unchecked Sendable {
         if let legacy = legacyKeychain,
            let migrated = try? legacy.loadPassword(forAccount: accountId),
            !migrated.isEmpty {
-            map[key] = migrated
-            try? persistVaultMapLocked(map)
-            cache = map
+            try? withFileLock(exclusive: true) {
+                var map = try loadVaultMapLocked()
+                map[key] = migrated
+                try persistVaultMapLocked(map)
+                cache = map
+            }
             return migrated
         }
         return nil
@@ -87,10 +119,12 @@ public final class LocalEncryptedSecretStore: SecretStore, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
 
-        var map = try loadVaultMapLocked()
-        map.removeValue(forKey: accountId.uuidString)
-        try persistVaultMapLocked(map)
-        cache = map
+        try withFileLock(exclusive: true) {
+            var map = try loadVaultMapLocked()
+            map.removeValue(forKey: accountId.uuidString)
+            try persistVaultMapLocked(map)
+            cache = map
+        }
         try? legacyKeychain?.deletePassword(forAccount: accountId)
     }
 
@@ -108,23 +142,25 @@ public final class LocalEncryptedSecretStore: SecretStore, @unchecked Sendable {
         return newKey
     }
 
-    private func currentVaultFileStamp() -> (mtime: Date?, size: Int64?) {
+    private func currentVaultFileStamp() -> (mtime: Date?, size: Int64?, inode: UInt64?) {
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: vaultURL.path) else {
-            return (nil, nil)
+            return (nil, nil, nil)
         }
         let mtime = attrs[.modificationDate] as? Date
         let size = (attrs[.size] as? NSNumber)?.int64Value
-        return (mtime, size)
+        let inode = (attrs[.systemFileNumber] as? NSNumber)?.uint64Value
+        return (mtime, size, inode)
     }
 
     private func loadVaultMapLocked() throws -> [String: String] {
         let stamp = currentVaultFileStamp()
-        if let cache, stamp.mtime == cacheStamp.mtime && stamp.size == cacheStamp.size {
+        if let cache,
+           stamp.mtime == cacheStamp.mtime && stamp.size == cacheStamp.size && stamp.inode == cacheStamp.inode {
             return cache
         }
         guard FileManager.default.fileExists(atPath: vaultURL.path) else {
             cache = [:]
-            cacheStamp = (nil, nil)
+            cacheStamp = (nil, nil, nil)
             return [:]
         }
         let key = try loadOrCreateSymmetricKeyLocked()

@@ -535,8 +535,32 @@ final class MailViewModel {
     }
 
     private var delayedMarkReadTask: Task<Void, Never>? = nil
+    private var loadingDetailMessageId: String? = nil
+    private var manualReadOverrideIds: Set<String> = []
 
-    var isLocked: Bool = false
+    struct MessageMutationPatch: Equatable {
+        var isRead: Bool? = nil
+        var isStarred: Bool? = nil
+        var colorLabel: MailLabelColor?? = nil
+        var snoozeUntil: Date?? = nil
+        var privateNote: String?? = nil
+        var readReceiptSent: Bool? = nil
+    }
+
+    /// Lightweight mutation mirror so open standalone reader windows stay live-synced
+    /// even after the main window switches to a different folder.
+    var messageMutationPatches: [String: MessageMutationPatch] = [:]
+
+    var isLocked: Bool = false {
+        didSet {
+            guard isLocked != oldValue else { return }
+            if isLocked {
+                cancelDelayedMarkRead()
+            }
+            MessageReaderWindowManager.shared.setPrivacyLocked(isLocked)
+            ComposeWindowManager.shared.setPrivacyLocked(isLocked)
+        }
+    }
     var lockErrorMessage: String? = nil
     var idleConnectedAccountIds: Set<UUID> = []
 
@@ -738,10 +762,45 @@ final class MailViewModel {
     }
 
     func openTool(_ page: WorkspaceToolPage) {
+        cancelDelayedMarkRead()
+        searchDebounceTask?.cancel()
+        searchDebounceTask = nil
+        reloadGeneration &+= 1
         selection = .tool(page)
         isSelectionMode = false
         checkedMessageIds.removeAll()
         if isZenFocusMode { isZenFocusMode = false }
+    }
+
+    private func cancelDelayedMarkRead() {
+        delayedMarkReadTask?.cancel()
+        delayedMarkReadTask = nil
+    }
+
+    private func canAutoMarkReadMainWindow() -> Bool {
+        NSApp.isActive && !isLocked && activeToolPage == nil && (NSApp.mainWindow?.isVisible ?? false)
+    }
+
+    private func recordMessageMutation(
+        id: String,
+        isRead: Bool? = nil,
+        isStarred: Bool? = nil,
+        colorLabel: MailLabelColor?? = nil,
+        snoozeUntil: Date?? = nil,
+        privateNote: String?? = nil,
+        readReceiptSent: Bool? = nil
+    ) {
+        var patch = messageMutationPatches[id] ?? MessageMutationPatch()
+        if let isRead { patch.isRead = isRead }
+        if let isStarred { patch.isStarred = isStarred }
+        if let colorLabel { patch.colorLabel = colorLabel }
+        if let snoozeUntil { patch.snoozeUntil = snoozeUntil }
+        if let privateNote { patch.privateNote = privateNote }
+        if let readReceiptSent { patch.readReceiptSent = readReceiptSent }
+        if messageMutationPatches.count > 1000 && messageMutationPatches[id] == nil {
+            messageMutationPatches.removeAll(keepingCapacity: true)
+        }
+        messageMutationPatches[id] = patch
     }
 
     var selectionTitle: String {
@@ -1058,6 +1117,8 @@ final class MailViewModel {
     }
 
     func reloadMessages() async {
+        searchDebounceTask?.cancel()
+        searchDebounceTask = nil
         guard let store else { return }
         if case .tool = selection { return }
         reloadGeneration &+= 1
@@ -1128,6 +1189,18 @@ final class MailViewModel {
             // Discard stale query results if a newer navigation/search reload started while awaiting SQLite
             guard gen == reloadGeneration else { return }
             self.messages = fetched
+            if !messageMutationPatches.isEmpty {
+                for row in fetched where messageMutationPatches[row.id] != nil {
+                    messageMutationPatches[row.id] = MessageMutationPatch(
+                        isRead: row.isRead,
+                        isStarred: row.isStarred,
+                        colorLabel: .some(row.colorLabel),
+                        snoozeUntil: .some(row.snoozeUntil),
+                        privateNote: .some(row.privateNote),
+                        readReceiptSent: row.readReceiptSent
+                    )
+                }
+            }
             rebuildMessageDerivedCaches()
 
             let previousId = selectedMessageId
@@ -1140,9 +1213,10 @@ final class MailViewModel {
             }
 
             if let currentId = selectedMessageId {
-                // Keep already-loaded right-pane email detail intact during background sync/reloads
-                // so WKWebView, attachments, and header height never tear down or jump!
-                if previousId == currentId,
+                // Never re-invoke selectMessage while this exact message is already downloading its body from IMAP
+                if loadingDetailMessageId == currentId {
+                    // Keep the in-flight detail load undisturbed
+                } else if previousId == currentId,
                    var existing = self.selectedMessageDetail,
                    existing.id == currentId,
                    existing.isBodyLoaded {
@@ -1152,13 +1226,15 @@ final class MailViewModel {
                         || existing.hasAttachments != freshRow.hasAttachments
                         || existing.colorLabel != freshRow.colorLabel
                         || existing.snoozeUntil != freshRow.snoozeUntil
-                        || existing.privateNote != freshRow.privateNote) {
+                        || existing.privateNote != freshRow.privateNote
+                        || existing.readReceiptSent != freshRow.readReceiptSent) {
                         existing.isRead = freshRow.isRead
                         existing.isStarred = freshRow.isStarred
                         existing.hasAttachments = freshRow.hasAttachments
                         existing.colorLabel = freshRow.colorLabel
                         existing.snoozeUntil = freshRow.snoozeUntil
                         existing.privateNote = freshRow.privateNote
+                        existing.readReceiptSent = freshRow.readReceiptSent
                         self.selectedMessageDetail = existing
                     }
                     let thread = (try? await store.fetchRelatedThreadMessages(for: existing)) ?? []
@@ -1180,20 +1256,29 @@ final class MailViewModel {
     }
 
     private func triggerAutoMarkReadIfConfigured(for message: MailMessage, account acc: MailAccount, folder targetFolder: MailFolder?) async {
-        delayedMarkReadTask?.cancel()
-        delayedMarkReadTask = nil
+        cancelDelayedMarkRead()
         guard !message.isRead else { return }
         switch autoMarkReadDelay {
         case .manual:
             return
         case .immediate:
+            guard canAutoMarkReadMainWindow() else { return }
             await commitAutoMarkRead(message: message, account: acc, folder: targetFolder)
         case .twoSeconds, .fiveSeconds:
             let delaySeconds = autoMarkReadDelay.rawValue
             let targetId = message.id
             delayedMarkReadTask = Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .seconds(delaySeconds))
-                guard !Task.isCancelled, let self, self.selectedMessageId == targetId else { return }
+                guard !Task.isCancelled,
+                      let self,
+                      self.selectedMessageId == targetId,
+                      self.canAutoMarkReadMainWindow(),
+                      !self.manualReadOverrideIds.contains(targetId) else {
+                    return
+                }
+                if let detail = self.selectedMessageDetail, detail.id == targetId, detail.isRead {
+                    return
+                }
                 await self.commitAutoMarkRead(message: message, account: acc, folder: targetFolder)
             }
         }
@@ -1215,8 +1300,7 @@ final class MailViewModel {
     }
 
     func selectMessage(id: String?, autoMarkRead: Bool = true) async {
-        delayedMarkReadTask?.cancel()
-        delayedMarkReadTask = nil
+        cancelDelayedMarkRead()
         self.selectedMessageId = id
         guard let id, let engine else {
             self.selectedMessageDetail = nil
@@ -1225,6 +1309,7 @@ final class MailViewModel {
             self.relatedCorrespondenceMessages = []
             return
         }
+        manualReadOverrideIds.remove(id)
 
         // Fast-path: exact same email is already loaded in full — never overwrite with a body-less summary
         if let existing = self.selectedMessageDetail, existing.id == id, existing.isBodyLoaded {
@@ -1238,6 +1323,7 @@ final class MailViewModel {
         var resolvedMsg = messages.first(where: { $0.id == id })
         if resolvedMsg == nil, let store {
             resolvedMsg = try? await store.fetchMessageDetail(id: id)
+            guard self.selectedMessageId == id else { return }
         }
         guard let listMsg = resolvedMsg,
               let acc = account(for: listMsg.accountId) else {
@@ -1265,14 +1351,16 @@ final class MailViewModel {
             guard self.selectedMessageId == id else { return }
 
             var finalDetail = fullDetail
-            if autoMarkRead && autoMarkReadDelay == .immediate { finalDetail.isRead = true }
+            if autoMarkRead && autoMarkReadDelay == .immediate && canAutoMarkReadMainWindow() && !manualReadOverrideIds.contains(id) {
+                finalDetail.isRead = true
+            }
             self.isLoadingDetail = false
             self.selectedMessageDetail = finalDetail
             self.selectedMessageHighlights = computeHighlights(for: finalDetail)
             self.relatedThreadMessages = thread
             self.relatedCorrespondenceMessages = correspondence
 
-            if autoMarkRead && !listMsg.isRead {
+            if autoMarkRead && !listMsg.isRead && !manualReadOverrideIds.contains(id) {
                 await triggerAutoMarkReadIfConfigured(for: listMsg, account: acc, folder: targetFolder)
             }
             return
@@ -1288,27 +1376,51 @@ final class MailViewModel {
         self.relatedThreadMessages = preThread
         self.relatedCorrespondenceMessages = preCorrespondence
         self.isLoadingDetail = true
-
-        if autoMarkRead && !listMsg.isRead {
-            await triggerAutoMarkReadIfConfigured(for: listMsg, account: acc, folder: targetFolder)
+        self.loadingDetailMessageId = id
+        defer {
+            if self.loadingDetailMessageId == id {
+                self.loadingDetailMessageId = nil
+            }
         }
 
         do {
             if let detailed = try await engine.loadMessageDetail(messageId: id, account: acc, folder: targetFolder) {
+                // Preserve any manual flag/label/note mutations made while the body was downloading
+                var finalDetail = detailed
+                if let liveDetail = self.selectedMessageDetail, liveDetail.id == id {
+                    finalDetail.isRead = liveDetail.isRead
+                    finalDetail.isStarred = liveDetail.isStarred
+                    finalDetail.colorLabel = liveDetail.colorLabel
+                    finalDetail.snoozeUntil = liveDetail.snoozeUntil
+                    finalDetail.privateNote = liveDetail.privateNote
+                    finalDetail.readReceiptSent = liveDetail.readReceiptSent
+                } else if let liveRow = self.messages.first(where: { $0.id == id }) {
+                    finalDetail.isRead = liveRow.isRead
+                    finalDetail.isStarred = liveRow.isStarred
+                    finalDetail.colorLabel = liveRow.colorLabel
+                    finalDetail.snoozeUntil = liveRow.snoozeUntil
+                    finalDetail.privateNote = liveRow.privateNote
+                    finalDetail.readReceiptSent = liveRow.readReceiptSent
+                }
+
                 if self.selectedMessageId == id {
-                    var finalDetail = detailed
-                    if autoMarkRead && autoMarkReadDelay == .immediate { finalDetail.isRead = true }
                     self.selectedMessageDetail = finalDetail
                     self.selectedMessageHighlights = computeHighlights(for: finalDetail)
                 }
                 if let idx = self.messages.firstIndex(where: { $0.id == id }) {
                     var summaryCopy = self.messages[idx]
-                    summaryCopy.snippet = detailed.snippet
-                    summaryCopy.hasAttachments = detailed.hasAttachments
+                    summaryCopy.snippet = finalDetail.snippet
+                    summaryCopy.hasAttachments = finalDetail.hasAttachments
                     summaryCopy.isBodyLoaded = true
-                    if autoMarkRead && autoMarkReadDelay == .immediate { summaryCopy.isRead = true }
                     self.messages[idx] = summaryCopy
                     rebuildMessageDerivedCaches()
+                }
+                // Start auto-mark-read only AFTER body finishes loading, without clobbering manual toggles
+                if self.selectedMessageId == id,
+                   autoMarkRead,
+                   !finalDetail.isRead,
+                   !manualReadOverrideIds.contains(id) {
+                    await triggerAutoMarkReadIfConfigured(for: finalDetail, account: acc, folder: targetFolder)
                 }
             }
         } catch {
@@ -1324,6 +1436,7 @@ final class MailViewModel {
     /// Opens an email in its own independent macOS reader window (Foxmail-style double-click behavior).
     /// Drafts automatically open in the independent Compose window instead.
     func openMessageInStandaloneWindow(_ message: MailMessage) {
+        guard !isLocked else { return }
         if message.folderRole == .drafts {
             openDraft(message)
             return
@@ -1411,16 +1524,17 @@ final class MailViewModel {
         }
     }
 
-    /// Loads full body, attachments, and marks read for a standalone reader window without hijacking main selection.
+    /// Loads full body, attachments, and marks read (unless configured `.manual`) for a standalone reader window without hijacking main selection.
     func loadFullMessageForStandaloneWindow(_ message: MailMessage) async -> MailMessage? {
         guard let engine, let acc = account(for: message.accountId) else {
             return message
         }
         let id = message.id
         let targetFolder = folder(for: message.folderId)
+        let shouldAutoMarkRead = (autoMarkReadDelay != .manual) && !message.isRead
 
-        // Optimistically mark read in SQLite + UI + remote IMAP
-        if !message.isRead, let store {
+        // Mark read only when user did not configure .manual auto-mark-read
+        if shouldAutoMarkRead, let store {
             try? await store.setMessageRead(id: id, isRead: true)
             await refreshCountsAndRow(messageId: id, isRead: true)
             let bgEngine = engine
@@ -1432,29 +1546,33 @@ final class MailViewModel {
         // Fast-path: already loaded in main detail or cached locally in SQLite
         if let current = selectedMessageDetail, current.id == id, current.isBodyLoaded {
             var copy = current
-            copy.isRead = true
+            if shouldAutoMarkRead { copy.isRead = true }
             return copy
         }
         if (message.isBodyLoaded || acc.isDemo), let store {
             if var cached = try? await store.fetchMessageDetail(id: id) {
-                cached.isRead = true
+                if shouldAutoMarkRead { cached.isRead = true }
                 return cached
             }
             var copy = message
-            copy.isRead = true
+            if shouldAutoMarkRead { copy.isRead = true }
             return copy
         }
 
         // Fetch full MIME from IMAP
         do {
             if var detailed = try await engine.loadMessageDetail(messageId: id, account: acc, folder: targetFolder) {
-                detailed.isRead = true
+                if shouldAutoMarkRead {
+                    detailed.isRead = true
+                } else if let liveRow = self.messages.first(where: { $0.id == id }) {
+                    detailed.isRead = liveRow.isRead
+                }
                 if let idx = self.messages.firstIndex(where: { $0.id == id }) {
                     var summaryCopy = self.messages[idx]
                     summaryCopy.snippet = detailed.snippet
                     summaryCopy.hasAttachments = detailed.hasAttachments
                     summaryCopy.isBodyLoaded = true
-                    summaryCopy.isRead = true
+                    if shouldAutoMarkRead { summaryCopy.isRead = true }
                     self.messages[idx] = summaryCopy
                     rebuildMessageDerivedCaches()
                 }
@@ -1468,7 +1586,7 @@ final class MailViewModel {
             showBanner("独立窗口正文加载失败：\(error.localizedDescription)", isError: true)
         }
         var fallback = message
-        fallback.isRead = true
+        if shouldAutoMarkRead { fallback.isRead = true }
         return fallback
     }
 
@@ -1600,6 +1718,8 @@ final class MailViewModel {
     // MARK: - Message Actions (100% Instant Local-First Optimistic UI + Background IMAP Sync)
 
     func toggleRead(_ message: MailMessage) async {
+        cancelDelayedMarkRead()
+        manualReadOverrideIds.insert(message.id)
         guard let store, let engine, let acc = account(for: message.accountId) else { return }
         let newState = !message.isRead
         let targetFolder = folder(for: message.folderId)
@@ -1650,9 +1770,28 @@ final class MailViewModel {
             await MainActor.run {
                 self?.pendingRemoteMutationTask = nil
                 self?.pendingRemoteMutationFlush = nil
+                self?.lastUndoableAction = nil
+                if self?.bannerNotice?.canUndoDelete == true {
+                    self?.bannerNotice = nil
+                }
             }
             await operation()
         }
+    }
+
+    /// Synchronously flushes any pending delayed IMAP delete/archive/move before process termination.
+    func flushPendingRemoteMutationSynchronously() {
+        guard let flush = pendingRemoteMutationFlush else { return }
+        pendingRemoteMutationTask?.cancel()
+        pendingRemoteMutationTask = nil
+        pendingRemoteMutationFlush = nil
+        lastUndoableAction = nil
+        let semaphore = DispatchSemaphore(value: 0)
+        Task.detached(priority: .userInitiated) {
+            await flush()
+            semaphore.signal()
+        }
+        _ = semaphore.wait(timeout: .now() + 4.0)
     }
 
     func deleteMessage(_ message: MailMessage) async {
@@ -1915,6 +2054,7 @@ final class MailViewModel {
         do {
             try await store.batchSetMessagesRead(ids: unreadTargets.map(\.id), isRead: true)
             for idx in messages.indices { messages[idx].isRead = true }
+            for msg in unreadTargets { recordMessageMutation(id: msg.id, isRead: true) }
             if selectedMessageDetail != nil { selectedMessageDetail?.isRead = true }
             rebuildMessageDerivedCaches()
             await refreshSidebarCountsOnly()
@@ -1942,6 +2082,7 @@ final class MailViewModel {
             let (accMap, folderMap) = accountsAndFoldersMaps()
             try await store.batchSetMessagesRead(ids: unread.map(\.id), isRead: true)
             let unreadIds = Set(unread.map(\.id))
+            for id in unreadIds { recordMessageMutation(id: id, isRead: true) }
             for idx in messages.indices where unreadIds.contains(messages[idx].id) {
                 messages[idx].isRead = true
             }
@@ -1968,6 +2109,7 @@ final class MailViewModel {
         let (accMap, folderMap) = accountsAndFoldersMaps()
         do {
             try await store.batchSetMessagesRead(ids: targets.map(\.id), isRead: isRead)
+            for id in targetIds { recordMessageMutation(id: id, isRead: isRead) }
             for idx in messages.indices where targetIds.contains(messages[idx].id) {
                 messages[idx].isRead = isRead
             }
@@ -1996,6 +2138,7 @@ final class MailViewModel {
         let (accMap, folderMap) = accountsAndFoldersMaps()
         do {
             try await store.batchSetMessagesStarred(ids: targets.map(\.id), isStarred: isStarred)
+            for id in targetIds { recordMessageMutation(id: id, isStarred: isStarred) }
             for idx in messages.indices where targetIds.contains(messages[idx].id) {
                 messages[idx].isStarred = isStarred
             }
@@ -2073,7 +2216,7 @@ final class MailViewModel {
     }
 
     func triggerQuickReplyFocus() {
-        guard selectedMessageDetail != nil else { return }
+        guard selectedMessageDetail != nil || MessageReaderWindowManager.shared.isKeyWindowStandalone else { return }
         focusQuickReplyTrigger += 1
     }
 
@@ -2085,8 +2228,9 @@ final class MailViewModel {
         searchDebounceTask?.cancel()
         searchDebounceTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(160))
-            guard !Task.isCancelled else { return }
-            await self?.reloadMessages()
+            guard !Task.isCancelled, let self else { return }
+            self.searchDebounceTask = nil
+            await self.reloadMessages()
         }
     }
 
@@ -2195,6 +2339,7 @@ final class MailViewModel {
     }
 
     func lockAppNow() {
+        cancelDelayedMarkRead()
         lockErrorMessage = nil
         isLocked = true
     }
@@ -2230,9 +2375,13 @@ final class MailViewModel {
             if let idx = messages.firstIndex(where: { $0.id == message.id }) {
                 messages[idx].readReceiptSent = true
             }
+            if let vIdx = visibleMessages.firstIndex(where: { $0.id == message.id }) {
+                visibleMessages[vIdx].readReceiptSent = true
+            }
             if selectedMessageDetail?.id == message.id {
                 selectedMessageDetail?.readReceiptSent = true
             }
+            recordMessageMutation(id: message.id, readReceiptSent: true)
             showBanner("已向 \(message.readReceiptTo ?? message.from.address) 发送已读回执", isError: false)
         } catch {
             showBanner("发送已读回执失败：\(error.localizedDescription)", isError: true)
@@ -2245,9 +2394,13 @@ final class MailViewModel {
         if let idx = messages.firstIndex(where: { $0.id == message.id }) {
             messages[idx].readReceiptSent = true
         }
+        if let vIdx = visibleMessages.firstIndex(where: { $0.id == message.id }) {
+            visibleMessages[vIdx].readReceiptSent = true
+        }
         if selectedMessageDetail?.id == message.id {
             selectedMessageDetail?.readReceiptSent = true
         }
+        recordMessageMutation(id: message.id, readReceiptSent: true)
     }
 
     // MARK: - Archive, On-Demand Folder Sync & Load Older History
@@ -2573,13 +2726,14 @@ final class MailViewModel {
     }
 
     func presentCompose(_ context: ComposeContext) {
+        guard !isLocked else { return }
         ComposeWindowManager.shared.open(context: context, viewModel: self)
     }
 
     // MARK: - Contacts, Block Sender / Spam, EML Export & Persistent Scheduled Sends
 
     func triggerInEmailFind() {
-        guard selectedMessageDetail != nil else { return }
+        guard selectedMessageDetail != nil || MessageReaderWindowManager.shared.isKeyWindowStandalone else { return }
         focusInEmailFindTrigger += 1
     }
 
@@ -2758,6 +2912,7 @@ final class MailViewModel {
                         if self.selectedMessageDetail?.id == item.id {
                             self.selectedMessageDetail?.snoozeUntil = nil
                         }
+                        self.recordMessageMutation(id: item.id, snoozeUntil: .some(nil))
                         if self.enableNewMailNotifications {
                             DesktopNotificationService.notifySnoozeReminder(message: item)
                         }
@@ -2787,6 +2942,7 @@ final class MailViewModel {
             if selectedMessageDetail?.id == message.id {
                 selectedMessageDetail?.colorLabel = label
             }
+            recordMessageMutation(id: message.id, colorLabel: .some(label))
             if case .todoReminders = selection {
                 await reloadMessages()
             } else {
@@ -2813,6 +2969,7 @@ final class MailViewModel {
             if selectedMessageDetail?.id == message.id {
                 selectedMessageDetail?.snoozeUntil = date
             }
+            recordMessageMutation(id: message.id, snoozeUntil: .some(date))
             if case .todoReminders = selection {
                 await reloadMessages()
             } else {
@@ -2841,6 +2998,7 @@ final class MailViewModel {
             if selectedMessageDetail?.id == message.id {
                 selectedMessageDetail?.privateNote = finalNote
             }
+            recordMessageMutation(id: message.id, privateNote: .some(finalNote))
             if case .todoReminders = selection {
                 await reloadMessages()
             } else {
@@ -2860,6 +3018,7 @@ final class MailViewModel {
         let targetIds = Set(targets.map(\.id))
         do {
             try await store.batchSetMessagesLabel(ids: targets.map(\.id), label: label)
+            for id in targetIds { recordMessageMutation(id: id, colorLabel: .some(label)) }
             for idx in messages.indices where targetIds.contains(messages[idx].id) {
                 messages[idx].colorLabel = label
             }
@@ -3117,12 +3276,19 @@ final class MailViewModel {
             if wasUnread != isNowUnread {
                 unreadInCurrentList = max(0, unreadInCurrentList + (isNowUnread ? 1 : -1))
             }
-            // Update only the matching grouped row in-place instead of re-running 200 regex extractions!
-            let updatedRow = messages[idx]
-            for gIdx in groupedMessages.indices {
-                if let itemIdx = groupedMessages[gIdx].items.firstIndex(where: { $0.id == messageId }) {
-                    groupedMessages[gIdx].items[itemIdx] = updatedRow
-                    break
+            if sortOrder == .unreadFirst || groupByConversation {
+                rebuildMessageDerivedCaches()
+            } else {
+                // Update matching visible & grouped row in-place instead of re-running 200 regex extractions!
+                let updatedRow = messages[idx]
+                if let vIdx = visibleMessages.firstIndex(where: { $0.id == messageId }) {
+                    visibleMessages[vIdx] = updatedRow
+                }
+                for gIdx in groupedMessages.indices {
+                    if let itemIdx = groupedMessages[gIdx].items.firstIndex(where: { $0.id == messageId }) {
+                        groupedMessages[gIdx].items[itemIdx] = updatedRow
+                        break
+                    }
                 }
             }
         }
@@ -3130,7 +3296,20 @@ final class MailViewModel {
             if let isRead { selectedMessageDetail?.isRead = isRead }
             if let isStarred { selectedMessageDetail?.isStarred = isStarred }
         }
+        recordMessageMutation(id: messageId, isRead: isRead, isStarred: isStarred)
         await refreshSidebarCountsOnly()
+    }
+
+    private func stopBackgroundSyncTasks() {
+        for task in idleTasksByAccount.values {
+            task.cancel()
+        }
+        idleTasksByAccount.removeAll()
+        idleConnectedAccountIds.removeAll()
+        autoSyncTask?.cancel()
+        autoSyncTask = nil
+        scheduledSendPollTask?.cancel()
+        scheduledSendPollTask = nil
     }
 
     // MARK: - Storage Location Migration & iCloud Backup / Restore
@@ -3156,6 +3335,8 @@ final class MailViewModel {
         defer { isBusyStorageOperation = false }
 
         let oldDir = activeStorageDirectory
+        // Stop IDLE watchers, auto-sync, and scheduled-send poller before closing/migrating SQLite
+        stopBackgroundSyncTasks()
         do {
             try await StorageLocationManager.migrateData(
                 from: oldDir,
@@ -3176,13 +3357,20 @@ final class MailViewModel {
 
             selectedMessageId = nil
             selectedMessageDetail = nil
+            messageMutationPatches.removeAll()
             selection = .unifiedInbox
             accountFilterId = nil
             await reloadAll()
+            restartIMAPIdleWatchers()
+            restartAutoSyncScheduler()
+            startScheduledSendDispatcher()
 
             let actionText = migrateExisting ? "已迁移全部数据并切换保存目录" : "已切换至新保存目录（未迁移旧数据）"
             showBanner(actionText, isError: false)
         } catch {
+            restartIMAPIdleWatchers()
+            restartAutoSyncScheduler()
+            startScheduledSendDispatcher()
             showBanner("切换目录失败：\(error.localizedDescription)", isError: true)
         }
     }
@@ -3214,6 +3402,8 @@ final class MailViewModel {
         isBusyStorageOperation = true
         defer { isBusyStorageOperation = false }
 
+        // Stop IDLE watchers, auto-sync, and scheduled-send poller before closing/replacing SQLite
+        stopBackgroundSyncTasks()
         do {
             // Close active SQLite connection cleanly before replacing database file
             await self.store?.close()
@@ -3230,9 +3420,13 @@ final class MailViewModel {
 
             selectedMessageId = nil
             selectedMessageDetail = nil
+            messageMutationPatches.removeAll()
             selection = .unifiedInbox
             accountFilterId = nil
             await reloadAll()
+            restartIMAPIdleWatchers()
+            restartAutoSyncScheduler()
+            startScheduledSendDispatcher()
 
             showBanner("已从 iCloud 恢复 \(summary.accountCount) 个邮箱账号与 \(summary.messageCount) 封邮件", isError: false)
         } catch {
@@ -3241,6 +3435,9 @@ final class MailViewModel {
                 self.store = fallbackDB
                 self.engine = MailSyncEngine(store: fallbackDB, secretStore: secretStore)
             }
+            restartIMAPIdleWatchers()
+            restartAutoSyncScheduler()
+            startScheduledSendDispatcher()
             showBanner("从 iCloud 恢复失败：\(error.localizedDescription)", isError: true)
         }
     }

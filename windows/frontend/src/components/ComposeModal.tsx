@@ -9,6 +9,7 @@ import {
 } from '../types/mail';
 import { api } from '../services/bridge';
 import { useI18n } from '../i18n';
+import { isSafeExternalUrl, sanitizeEmailHtml } from '../utils/sanitizeHtml';
 
 interface ComposeModalProps {
   init: ComposeDraftInit;
@@ -39,14 +40,16 @@ const TokenInput: React.FC<{
   contacts: ContactSummary[];
   onChange: (next: EmailAddress[]) => void;
   placeholder?: string;
-}> = ({ label, tokens, contacts, onChange, placeholder }) => {
+  flushRef?: React.MutableRefObject<(() => EmailAddress[]) | null>;
+}> = ({ label, tokens, contacts, onChange, placeholder, flushRef }) => {
   const [draft, setDraft] = useState('');
   const [focused, setFocused] = useState(false);
+  const [dismissedAc, setDismissedAc] = useState(false);
   const [activeIdx, setActiveIdx] = useState(0);
 
   const suggestions = useMemo(() => {
     const q = draft.trim().toLowerCase();
-    if (!focused || !q || contacts.length === 0) return [];
+    if (!focused || dismissedAc || !q || contacts.length === 0) return [];
     const existing = new Set(tokens.map((t) => t.address.toLowerCase()));
     return contacts
       .filter((c) => {
@@ -59,7 +62,7 @@ const TokenInput: React.FC<{
         return b.messageCount - a.messageCount;
       })
       .slice(0, 7);
-  }, [draft, focused, contacts, tokens]);
+  }, [draft, focused, dismissedAc, contacts, tokens]);
 
   useEffect(() => {
     setActiveIdx(0);
@@ -71,16 +74,17 @@ const TokenInput: React.FC<{
       onChange([...tokens, { name: c.name || '', address: c.address }]);
     }
     setDraft('');
+    setDismissedAc(false);
     setActiveIdx(0);
   };
 
-  const commit = (raw: string) => {
+  const commit = (raw: string): EmailAddress[] => {
     const parts = raw
       .replace(/[;；，]/g, ',')
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
-    if (parts.length === 0) return;
+    if (parts.length === 0) return tokens;
     const next = [...tokens];
     for (const p of parts) {
       if (!next.some((t) => t.address.toLowerCase() === p.toLowerCase())) {
@@ -89,7 +93,13 @@ const TokenInput: React.FC<{
     }
     onChange(next);
     setDraft('');
+    setDismissedAc(false);
+    return next;
   };
+
+  if (flushRef) {
+    flushRef.current = () => commit(draft);
+  }
 
   return (
     <div style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 8, padding: '6px 14px', borderBottom: '1px solid var(--hairline)' }}>
@@ -128,13 +138,23 @@ const TokenInput: React.FC<{
           value={draft}
           placeholder={tokens.length === 0 ? placeholder : ''}
           style={{ border: 'none', outline: 'none', background: 'transparent', color: 'var(--ink)', fontSize: 13, flex: 1, minWidth: 140 }}
-          onFocus={() => setFocused(true)}
-          onChange={(e) => setDraft(e.target.value)}
+          onFocus={() => {
+            setFocused(true);
+            setDismissedAc(false);
+          }}
+          onChange={(e) => {
+            setDraft(e.target.value);
+            setDismissedAc(false);
+          }}
           onBlur={() => {
             setFocused(false);
             commit(draft);
           }}
           onKeyDown={(e) => {
+            // Allow Ctrl+Enter / Cmd+Enter to bubble up to ComposeModal's send shortcut
+            if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+              return;
+            }
             if (suggestions.length > 0) {
               if (e.key === 'ArrowDown') {
                 e.preventDefault();
@@ -154,7 +174,8 @@ const TokenInput: React.FC<{
               if (e.key === 'Escape') {
                 e.preventDefault();
                 e.stopPropagation();
-                setFocused(false);
+                e.nativeEvent.stopPropagation();
+                setDismissedAc(true);
                 return;
               }
             }
@@ -171,7 +192,7 @@ const TokenInput: React.FC<{
       </div>
 
       {suggestions.length > 0 && (
-        <div className="compose-autocomplete">
+        <div className="compose-autocomplete" onMouseDown={(e) => e.preventDefault()}>
           {suggestions.map((c, idx) => (
             <button
               key={c.address}
@@ -249,13 +270,24 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
   const editorRef = useRef<HTMLDivElement>(null);
   const savedRangeRef = useRef<Range | null>(null);
   const lastSavedSignature = useRef<string>('');
+  const toFlushRef = useRef<(() => EmailAddress[]) | null>(null);
+  const ccFlushRef = useRef<(() => EmailAddress[]) | null>(null);
+  const bccFlushRef = useRef<(() => EmailAddress[]) | null>(null);
+  const safeCloseRef = useRef<() => Promise<void>>(async () => {});
 
   const activeAccount = accounts.find((a) => a.id === accountId) ?? accounts[0];
 
-  // Hydrate initial rich HTML once on mount
+  const sanitizedQuotedHtml = useMemo(
+    () => (init.quotedHtml ? sanitizeEmailHtml(init.quotedHtml) : ''),
+    [init.quotedHtml],
+  );
+
+  // Hydrate initial rich HTML once on mount (strictly DOM-sanitized to prevent Draft XSS)
   useEffect(() => {
     if (editorRef.current) {
-      editorRef.current.innerHTML = init.bodyHtml ? init.bodyHtml : plainToInitialHTML(init.bodyText);
+      editorRef.current.innerHTML = init.bodyHtml
+        ? sanitizeEmailHtml(init.bodyHtml, { stripStyles: true })
+        : plainToInitialHTML(init.bodyText);
       // Place caret at top of editor for reply/forward convenience
       if (init.mode === 'reply' || init.mode === 'replyAll' || init.mode === 'forward') {
         editorRef.current.focus();
@@ -330,10 +362,12 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
       }
     }
     const sel = window.getSelection();
+    const safeHref = isSafeExternalUrl(u) ? u : `https://${u}`;
+    const escAttr = (s: string) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     if (sel && sel.isCollapsed) {
-      document.execCommand('insertHTML', false, `<a href="${u}" target="_blank" rel="noopener">${u}</a>`);
+      document.execCommand('insertHTML', false, `<a href="${escAttr(safeHref)}" target="_blank" rel="noopener">${escAttr(safeHref)}</a>`);
     } else {
-      document.execCommand('createLink', false, u);
+      document.execCommand('createLink', false, safeHref);
     }
     setShowLinkInput(false);
     setLinkUrl('https://');
@@ -443,14 +477,21 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
     return { fullPlain, fullHtml, rawHtml: content.html, rawPlain: content.plain };
   };
 
+  const flushPendingRecipients = () => ({
+    effectiveTo: toFlushRef.current ? toFlushRef.current() : to,
+    effectiveCc: ccFlushRef.current ? ccFlushRef.current() : cc,
+    effectiveBcc: bccFlushRef.current ? bccFlushRef.current() : bcc,
+  });
+
   const handleSaveDraft = async () => {
     try {
+      const { effectiveTo, effectiveCc, effectiveBcc } = flushPendingRecipients();
       const { fullPlain, fullHtml } = await buildBodies();
       const id = await api.saveDraft({
         accountId,
-        to,
-        cc,
-        bcc,
+        to: effectiveTo,
+        cc: effectiveCc,
+        bcc: effectiveBcc,
         subject: subject || t('(无主题草稿)'),
         textBody: fullPlain,
         htmlBody: fullHtml,
@@ -467,18 +508,19 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
 
   // Safe Close: if user has unsaved content, auto-save draft before closing so nothing is ever lost
   const handleSafeClose = async () => {
+    const { effectiveTo, effectiveCc, effectiveBcc } = flushPendingRecipients();
     const { html, plain } = readEditorContent();
     const cleanedPlain = plain.replace(/^--\s*$/gm, '').trim();
-    const hasContent = Boolean(dirtyTick > 0 && (subject.trim() || cleanedPlain.length > 0 || to.length > 0));
-    const sig = `${accountId}|${subject}|${to.map((x) => x.address).join(',')}|${html}`;
+    const hasContent = Boolean(dirtyTick > 0 && (subject.trim() || cleanedPlain.length > 0 || effectiveTo.length > 0));
+    const sig = `${accountId}|${subject}|${effectiveTo.map((x) => x.address).join(',')}|${html}`;
     if (hasContent && sig !== lastSavedSignature.current) {
       try {
         const { fullPlain, fullHtml } = await buildBodies(html, plain);
         await api.saveDraft({
           accountId,
-          to,
-          cc,
-          bcc,
+          to: effectiveTo,
+          cc: effectiveCc,
+          bcc: effectiveBcc,
           subject: subject || t('(无主题草稿)'),
           textBody: fullPlain,
           htmlBody: fullHtml,
@@ -493,14 +535,39 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
     }
     onClose();
   };
+  safeCloseRef.current = handleSafeClose;
+
+  // Handle Escape on window so closing always triggers safe-close (even when editor is unfocused)
+  // and dismisses open toolbar popovers first before closing the modal
+  useEffect(() => {
+    const onWinKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (showLinkInput || showColors || showTemplates) {
+        setShowLinkInput(false);
+        setShowColors(false);
+        setShowTemplates(false);
+        return;
+      }
+      void safeCloseRef.current();
+    };
+    window.addEventListener('keydown', onWinKey);
+    return () => window.removeEventListener('keydown', onWinKey);
+  }, [showLinkInput, showColors, showTemplates]);
 
   const handleSend = async (bypassAttachmentWarn = false) => {
-    if (to.length === 0) {
+    const { effectiveTo, effectiveCc, effectiveBcc } = flushPendingRecipients();
+    if (effectiveTo.length === 0) {
       setErrMsg(t('请至少填写一位有效收件人'));
       return;
     }
-    if (to.some((r) => !emailRe.test(r.address))) {
+    if (effectiveTo.some((r) => !emailRe.test(r.address))) {
       setErrMsg(t('收件人中包含格式不正确的邮箱地址'));
+      return;
+    }
+    if (effectiveCc.some((r) => !emailRe.test(r.address)) || effectiveBcc.some((r) => !emailRe.test(r.address))) {
+      setErrMsg(tr('抄送或密送中包含格式不正确的邮箱地址', 'Cc or Bcc contains an invalid email address', 'Cc または Bcc に無効なメールアドレスが含まれています'));
       return;
     }
     const { html, plain } = readEditorContent();
@@ -518,9 +585,9 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
       const allAtts = [...attachments, ...(init.inlineAttachments ?? [])];
       const req: SendEmailRequest = {
         accountId,
-        to,
-        cc,
-        bcc,
+        to: effectiveTo,
+        cc: effectiveCc,
+        bcc: effectiveBcc,
         subject: subject || t('(无主题)'),
         textBody: fullPlain,
         htmlBody: fullHtml,
@@ -534,9 +601,9 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
         const reopenSnapshot: ComposeDraftInit = {
           ...init,
           accountId,
-          to,
-          cc,
-          bcc,
+          to: effectiveTo,
+          cc: effectiveCc,
+          bcc: effectiveBcc,
           subject,
           bodyText: rawPlain,
           bodyHtml: rawHtml,
@@ -583,10 +650,6 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
           if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
             e.preventDefault();
             void handleSend();
-          } else if (e.key === 'Escape') {
-            e.preventDefault();
-            e.stopPropagation();
-            void handleSafeClose();
           }
         }}
       >
@@ -679,7 +742,7 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
         {/* Recipients & Subject */}
         <div>
           <div style={{ position: 'relative' }}>
-            <TokenInput label={t('收件人')} tokens={to} contacts={contacts} onChange={(v) => { setTo(v); markDirty(); }} placeholder={t('输入姓名或邮箱地址，回车确认')} />
+            <TokenInput label={t('收件人')} tokens={to} contacts={contacts} flushRef={toFlushRef} onChange={(v) => { setTo(v); markDirty(); }} placeholder={t('输入姓名或邮箱地址，回车确认')} />
             {!showCcBcc && (
               <button
                 type="button"
@@ -692,8 +755,8 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
           </div>
           {showCcBcc && (
             <>
-              <TokenInput label={t('抄送')} tokens={cc} contacts={contacts} onChange={(v) => { setCc(v); markDirty(); }} placeholder={t('抄送邮箱...')} />
-              <TokenInput label={t('密送')} tokens={bcc} contacts={contacts} onChange={(v) => { setBcc(v); markDirty(); }} placeholder={t('密送邮箱...')} />
+              <TokenInput label={t('抄送')} tokens={cc} contacts={contacts} flushRef={ccFlushRef} onChange={(v) => { setCc(v); markDirty(); }} placeholder={t('抄送邮箱...')} />
+              <TokenInput label={t('密送')} tokens={bcc} contacts={contacts} flushRef={bccFlushRef} onChange={(v) => { setBcc(v); markDirty(); }} placeholder={t('密送邮箱...')} />
             </>
           )}
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '7px 14px', borderBottom: '1px solid var(--hairline)' }}>
@@ -794,7 +857,18 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
                     className="input-field"
                     value={linkUrl}
                     onChange={(e) => setLinkUrl(e.target.value)}
-                    onKeyDown={(e) => { if (e.key === 'Enter') insertLink(); if (e.key === 'Escape') setShowLinkInput(false); }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        insertLink();
+                      }
+                      if (e.key === 'Escape') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        e.nativeEvent.stopPropagation();
+                        setShowLinkInput(false);
+                      }
+                    }}
                   />
                   <button type="button" className="btn btn-primary" style={{ padding: '4px 10px', fontSize: 12 }} onClick={insertLink}>
                     {t('保存')}
@@ -889,7 +963,7 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
                 title={t('引用邮件预览')}
                 style={{ flex: 1, width: '100%', border: 'none', background: '#ffffff' }}
                 sandbox="allow-same-origin"
-                srcDoc={`<!DOCTYPE html><html><head><meta charset="utf-8"><style>body{margin:12px;font-family:"Segoe UI","Microsoft YaHei UI",sans-serif;font-size:13.5px;line-height:1.65;color:#1d1d1f;}img{max-width:100%;height:auto;}</style></head><body>${init.quotedHtml}</body></html>`}
+                srcDoc={`<!DOCTYPE html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="script-src 'none'; object-src 'none'; base-uri 'none';"><style>body{margin:12px;font-family:"Segoe UI","Microsoft YaHei UI",sans-serif;font-size:13.5px;line-height:1.65;color:#1d1d1f;}img{max-width:100%;height:auto;}</style></head><body>${sanitizedQuotedHtml}</body></html>`}
               />
             </div>
           )}

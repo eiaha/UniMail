@@ -295,13 +295,38 @@ public actor MailStore {
 
     private static let excludeArchiveMirrorDuplicateSQL = """
         NOT (
-            m.folder_role = 'archive'
-            AND COALESCE(m.message_id_header, '') != ''
-            AND EXISTS (
-                SELECT 1 FROM messages m2
-                WHERE m2.account_id = m.account_id
-                  AND m2.message_id_header = m.message_id_header
-                  AND m2.folder_role != 'archive'
+            COALESCE(m.message_id_header, '') != ''
+            AND (
+                (
+                    m.folder_role = 'archive'
+                    AND EXISTS (
+                        SELECT 1 FROM messages m2
+                        WHERE m2.account_id = m.account_id
+                          AND m2.message_id_header = m.message_id_header
+                          AND m2.folder_role NOT IN ('archive', 'trash', 'junk', 'sent', 'drafts', 'flagged')
+                    )
+                )
+                OR (
+                    m.folder_role = 'flagged'
+                    AND EXISTS (
+                        SELECT 1 FROM messages m2
+                        WHERE m2.account_id = m.account_id
+                          AND m2.message_id_header = m.message_id_header
+                          AND m2.folder_role NOT IN ('flagged', 'trash', 'junk')
+                    )
+                )
+                OR (
+                    m.folder_role = 'custom'
+                    AND EXISTS (
+                        SELECT 1 FROM messages m2
+                        WHERE m2.account_id = m.account_id
+                          AND m2.message_id_header = m.message_id_header
+                          AND (
+                              m2.folder_role = 'inbox'
+                              OR (m2.folder_role = 'custom' AND m2.id < m.id)
+                          )
+                    )
+                )
             )
         )
     """
@@ -530,8 +555,15 @@ public actor MailStore {
             role = excluded.role,
             unread_count = excluded.unread_count,
             total_count = excluded.total_count,
-            uid_validity = excluded.uid_validity,
-            highest_uid = MAX(folders.highest_uid, excluded.highest_uid);
+            uid_validity = CASE
+                WHEN excluded.uid_validity > 0 THEN excluded.uid_validity
+                ELSE folders.uid_validity
+            END,
+            highest_uid = CASE
+                WHEN folders.uid_validity != excluded.uid_validity AND excluded.uid_validity > 0
+                THEN excluded.highest_uid
+                ELSE MAX(folders.highest_uid, excluded.highest_uid)
+            END;
         """
         for folder in folders {
             let stmt = try prepare(sql)
@@ -596,6 +628,41 @@ public actor MailStore {
     }
 
     private func upsertMessageInternal(_ message: MailMessage, recalculateCounts: Bool) throws {
+        // Reconcile local uid = 0 placeholder rows (from local move/archive/send) when the real server row (uid > 0) arrives
+        var inheritedColorLabel = message.colorLabel?.rawValue
+        var inheritedSnoozeUntil = message.snoozeUntil?.timeIntervalSince1970
+        var inheritedPrivateNote = message.privateNote
+        var inheritedReadReceiptSent = message.readReceiptSent
+        var placeholderIdsToDelete: [String] = []
+
+        if message.uid > 0, let rawHdr = message.messageIdHeader, !rawHdr.isEmpty {
+            let findStmt = try prepare("""
+                SELECT id, color_label, snooze_until, private_note, read_receipt_sent
+                FROM messages
+                WHERE account_id = ? AND folder_id = ? AND message_id_header = ? AND uid = 0 AND id != ?;
+            """)
+            defer { sqlite3_finalize(findStmt) }
+            bindText(findStmt, 1, message.accountId.uuidString)
+            bindText(findStmt, 2, message.folderId)
+            bindText(findStmt, 3, rawHdr)
+            bindText(findStmt, 4, message.id)
+            while sqlite3_step(findStmt) == SQLITE_ROW {
+                placeholderIdsToDelete.append(colText(findStmt, 0))
+                if inheritedColorLabel == nil {
+                    inheritedColorLabel = colOptionalText(findStmt, 1)
+                }
+                if inheritedSnoozeUntil == nil && sqlite3_column_type(findStmt, 2) != SQLITE_NULL {
+                    inheritedSnoozeUntil = sqlite3_column_double(findStmt, 2)
+                }
+                if inheritedPrivateNote == nil {
+                    inheritedPrivateNote = colOptionalText(findStmt, 3)
+                }
+                if sqlite3_column_int(findStmt, 4) != 0 {
+                    inheritedReadReceiptSent = true
+                }
+            }
+        }
+
         let sql = """
         INSERT INTO messages (
             id, account_id, folder_id, folder_role, uid,
@@ -603,8 +670,8 @@ public actor MailStore {
             subject, from_name, from_address, to_json, cc_json,
             date, snippet, text_body, html_body,
             is_read, is_starred, has_attachments, is_body_loaded, size,
-            read_receipt_to
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            read_receipt_to, color_label, snooze_until, private_note, read_receipt_sent
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             folder_role = excluded.folder_role,
             subject = excluded.subject,
@@ -621,7 +688,11 @@ public actor MailStore {
             has_attachments = CASE WHEN excluded.is_body_loaded = 1 THEN excluded.has_attachments ELSE messages.has_attachments END,
             is_body_loaded = MAX(messages.is_body_loaded, excluded.is_body_loaded),
             size = excluded.size,
-            read_receipt_to = COALESCE(excluded.read_receipt_to, messages.read_receipt_to);
+            read_receipt_to = COALESCE(excluded.read_receipt_to, messages.read_receipt_to),
+            color_label = COALESCE(messages.color_label, excluded.color_label),
+            snooze_until = COALESCE(messages.snooze_until, excluded.snooze_until),
+            private_note = COALESCE(messages.private_note, excluded.private_note),
+            read_receipt_sent = MAX(messages.read_receipt_sent, excluded.read_receipt_sent);
         """
         let stmt = try prepare(sql)
         defer { sqlite3_finalize(stmt) }
@@ -652,8 +723,29 @@ public actor MailStore {
         sqlite3_bind_int(stmt, 21, message.isBodyLoaded ? 1 : 0)
         sqlite3_bind_int(stmt, 22, Int32(message.size))
         bindOptionalText(stmt, 23, message.readReceiptTo)
+        bindOptionalText(stmt, 24, inheritedColorLabel)
+        if let snooze = inheritedSnoozeUntil {
+            sqlite3_bind_double(stmt, 25, snooze)
+        } else {
+            sqlite3_bind_null(stmt, 25)
+        }
+        bindOptionalText(stmt, 26, inheritedPrivateNote)
+        sqlite3_bind_int(stmt, 27, inheritedReadReceiptSent ? 1 : 0)
 
         try stepDone(stmt)
+
+        // Delete reconciled uid = 0 placeholder row(s) so moved/archived/sent messages never duplicate
+        for pid in placeholderIdsToDelete {
+            let delFTS = try prepare("DELETE FROM messages_fts WHERE message_id = ?;")
+            defer { sqlite3_finalize(delFTS) }
+            bindText(delFTS, 1, pid)
+            try stepDone(delFTS)
+
+            let delMsg = try prepare("DELETE FROM messages WHERE id = ?;")
+            defer { sqlite3_finalize(delMsg) }
+            bindText(delMsg, 1, pid)
+            try stepDone(delMsg)
+        }
 
         // Replace attachments if message body was loaded
         if message.isBodyLoaded {
@@ -686,11 +778,117 @@ public actor MailStore {
             }
         }
 
-        // Update FTS5 index
+        // Update FTS5 index (preserving existing loaded text_body when header-only upsert runs)
         try upsertFTS(for: message)
         if recalculateCounts {
             try recalculateFolderCounts(folderId: message.folderId)
         }
+    }
+
+    /// Updates ONLY body, parsed header, and attachment columns + `is_body_loaded = 1`
+    /// WITHOUT touching `is_read` or `is_starred`, returning the fresh row with current flags.
+    public func updateMessageBody(
+        id: String,
+        subject: String,
+        from: EmailAddress,
+        to: [EmailAddress],
+        cc: [EmailAddress],
+        snippet: String,
+        textBody: String?,
+        htmlBody: String?,
+        hasAttachments: Bool,
+        attachments: [MailAttachment],
+        readReceiptTo: String? = nil
+    ) throws -> MailMessage? {
+        try exec("BEGIN TRANSACTION;")
+        do {
+            let toJSON = (try? String(data: encoder.encode(to), encoding: .utf8)) ?? "[]"
+            let ccJSON = (try? String(data: encoder.encode(cc), encoding: .utf8)) ?? "[]"
+
+            let upd = try prepare("""
+                UPDATE messages SET
+                    subject = ?,
+                    from_name = ?,
+                    from_address = ?,
+                    to_json = ?,
+                    cc_json = ?,
+                    snippet = CASE WHEN ? != '' THEN ? ELSE snippet END,
+                    text_body = ?,
+                    html_body = ?,
+                    has_attachments = ?,
+                    is_body_loaded = 1,
+                    read_receipt_to = COALESCE(?, read_receipt_to)
+                WHERE id = ?;
+            """)
+            defer { sqlite3_finalize(upd) }
+            bindText(upd, 1, subject)
+            bindOptionalText(upd, 2, from.name)
+            bindText(upd, 3, from.address)
+            bindText(upd, 4, toJSON)
+            bindText(upd, 5, ccJSON)
+            bindText(upd, 6, snippet)
+            bindText(upd, 7, snippet)
+            bindOptionalText(upd, 8, textBody)
+            bindOptionalText(upd, 9, htmlBody)
+            sqlite3_bind_int(upd, 10, hasAttachments ? 1 : 0)
+            bindOptionalText(upd, 11, readReceiptTo)
+            bindText(upd, 12, id)
+            try stepDone(upd)
+
+            let delAtt = try prepare("DELETE FROM attachments WHERE message_id = ?;")
+            defer { sqlite3_finalize(delAtt) }
+            bindText(delAtt, 1, id)
+            try stepDone(delAtt)
+
+            for att in attachments {
+                let insAtt = try prepare("""
+                    INSERT INTO attachments (id, message_id, filename, mime_type, size, content_id, is_inline, data)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+                """)
+                defer { sqlite3_finalize(insAtt) }
+                bindText(insAtt, 1, att.id)
+                bindText(insAtt, 2, id)
+                bindText(insAtt, 3, att.filename)
+                bindText(insAtt, 4, att.mimeType)
+                sqlite3_bind_int(insAtt, 5, Int32(att.size))
+                bindOptionalText(insAtt, 6, att.contentId)
+                sqlite3_bind_int(insAtt, 7, att.isInline ? 1 : 0)
+                if let data = att.data {
+                    _ = data.withUnsafeBytes { buf in
+                        sqlite3_bind_blob(insAtt, 8, buf.baseAddress, Int32(data.count), SQLITE_TRANSIENT)
+                    }
+                } else {
+                    sqlite3_bind_null(insAtt, 8)
+                }
+                try stepDone(insAtt)
+            }
+
+            let delFTS = try prepare("DELETE FROM messages_fts WHERE message_id = ?;")
+            defer { sqlite3_finalize(delFTS) }
+            bindText(delFTS, 1, id)
+            try stepDone(delFTS)
+
+            let insFTS = try prepare("""
+                INSERT INTO messages_fts (message_id, subject, sender, recipients, body)
+                VALUES (?, ?, ?, ?, ?);
+            """)
+            defer { sqlite3_finalize(insFTS) }
+            let sender = "\(from.name ?? "") \(from.address)"
+            let recipients = (to + cc).map { "\($0.name ?? "") \($0.address)" }.joined(separator: " ")
+            let body = (textBody?.isEmpty == false) ? textBody! : snippet
+            bindText(insFTS, 1, id)
+            bindText(insFTS, 2, subject)
+            bindText(insFTS, 3, sender)
+            bindText(insFTS, 4, recipients)
+            bindText(insFTS, 5, body)
+            try stepDone(insFTS)
+
+            try exec("COMMIT;")
+        } catch {
+            try? exec("ROLLBACK;")
+            throw error
+        }
+        return try fetchMessageDetail(id: id)
     }
 
     public func upsertMessages(_ messages: [MailMessage]) throws {
@@ -739,6 +937,16 @@ public actor MailStore {
     }
 
     private func upsertFTS(for message: MailMessage) throws {
+        var resolvedBody = message.textBody ?? message.snippet
+        if message.textBody == nil {
+            let bodyStmt = try prepare("SELECT COALESCE(NULLIF(text_body, ''), snippet) FROM messages WHERE id = ?;")
+            defer { sqlite3_finalize(bodyStmt) }
+            bindText(bodyStmt, 1, message.id)
+            if sqlite3_step(bodyStmt) == SQLITE_ROW {
+                resolvedBody = colText(bodyStmt, 0)
+            }
+        }
+
         let del = try prepare("DELETE FROM messages_fts WHERE message_id = ?;")
         defer { sqlite3_finalize(del) }
         bindText(del, 1, message.id)
@@ -752,13 +960,12 @@ public actor MailStore {
 
         let sender = "\(message.from.name ?? "") \(message.from.address)"
         let recipients = (message.to + message.cc).map { "\($0.name ?? "") \($0.address)" }.joined(separator: " ")
-        let body = message.textBody ?? message.snippet
 
         bindText(ins, 1, message.id)
         bindText(ins, 2, message.subject)
         bindText(ins, 3, sender)
         bindText(ins, 4, recipients)
-        bindText(ins, 5, body)
+        bindText(ins, 5, resolvedBody)
         try stepDone(ins)
     }
 
@@ -862,9 +1069,17 @@ public actor MailStore {
             bindText(stmt, Int32(idx + 1), val)
         }
 
+        let deduplicateSmartView = (folderId == nil && folderRole == nil)
         var messages: [MailMessage] = []
+        var seenSmartKeys = Set<String>()
         while sqlite3_step(stmt) == SQLITE_ROW {
             if let msg = decodeMessageRow(stmt) {
+                if deduplicateSmartView, let hdr = msg.messageIdHeader, !hdr.isEmpty {
+                    let key = "\(msg.accountId.uuidString)::\(hdr)"
+                    if !seenSmartKeys.insert(key).inserted {
+                        continue
+                    }
+                }
                 messages.append(msg)
             }
         }
@@ -1293,8 +1508,20 @@ public actor MailStore {
         let stmt = try prepare("""
             SELECT
                 SUM(CASE WHEN m.folder_role = 'inbox' AND m.is_read = 0 THEN 1 ELSE 0 END),
-                SUM(CASE WHEN m.is_read = 0 AND m.folder_role NOT IN ('trash', 'junk', 'sent', 'drafts') AND \(Self.excludeArchiveMirrorDuplicateSQL) THEN 1 ELSE 0 END),
-                SUM(CASE WHEN m.is_starred = 1 AND m.folder_role NOT IN ('trash', 'junk') AND \(Self.excludeArchiveMirrorDuplicateSQL) THEN 1 ELSE 0 END)
+                COUNT(DISTINCT CASE
+                    WHEN m.is_read = 0
+                     AND m.folder_role NOT IN ('trash', 'junk', 'sent', 'drafts')
+                     AND \(Self.excludeArchiveMirrorDuplicateSQL)
+                    THEN CASE WHEN COALESCE(m.message_id_header, '') != '' THEN m.account_id || '::' || m.message_id_header ELSE m.id END
+                    ELSE NULL
+                END),
+                COUNT(DISTINCT CASE
+                    WHEN m.is_starred = 1
+                     AND m.folder_role NOT IN ('trash', 'junk')
+                     AND \(Self.excludeArchiveMirrorDuplicateSQL)
+                    THEN CASE WHEN COALESCE(m.message_id_header, '') != '' THEN m.account_id || '::' || m.message_id_header ELSE m.id END
+                    ELSE NULL
+                END)
             FROM messages m;
         """)
         defer { sqlite3_finalize(stmt) }
@@ -1482,8 +1709,15 @@ public actor MailStore {
         folderId: String,
         remoteFlags: [UInt32: (isRead: Bool, isStarred: Bool)],
         minUID: UInt32,
-        maxUID: UInt32
+        maxUID: UInt32,
+        remoteExists: Int = 1
     ) throws -> Int {
+        // Safety guard: never wipe local messages if the server still reports messages exist
+        // in the mailbox (remoteExists > 0) yet UID FETCH returned an empty flag map.
+        if remoteFlags.isEmpty && remoteExists > 0 {
+            return 0
+        }
+
         let stmt = try prepare("""
             SELECT id, uid, is_read, is_starred, account_id, message_id_header
             FROM messages
@@ -1863,8 +2097,15 @@ public actor MailStore {
             bindText(stmt, Int32(idx + 1), val)
         }
         var out: [MailMessage] = []
+        var seenKeys = Set<String>()
         while sqlite3_step(stmt) == SQLITE_ROW {
-            if let msg = decodeMessageRow(stmt) { out.append(msg) }
+            if let msg = decodeMessageRow(stmt) {
+                if let hdr = msg.messageIdHeader, !hdr.isEmpty {
+                    let key = "\(msg.accountId.uuidString)::\(hdr)"
+                    if !seenKeys.insert(key).inserted { continue }
+                }
+                out.append(msg)
+            }
         }
         return out
     }
@@ -1886,15 +2127,23 @@ public actor MailStore {
         defer { sqlite3_finalize(stmt) }
         sqlite3_bind_double(stmt, 1, now.timeIntervalSince1970)
         var out: [MailMessage] = []
+        var seenKeys = Set<String>()
         while sqlite3_step(stmt) == SQLITE_ROW {
-            if let msg = decodeMessageRow(stmt) { out.append(msg) }
+            if let msg = decodeMessageRow(stmt) {
+                if let hdr = msg.messageIdHeader, !hdr.isEmpty {
+                    let key = "\(msg.accountId.uuidString)::\(hdr)"
+                    if !seenKeys.insert(key).inserted { continue }
+                }
+                out.append(msg)
+            }
         }
         return out
     }
 
     public func todoAndLabeledCount() throws -> Int {
         let stmt = try prepare("""
-            SELECT COUNT(*) FROM messages m
+            SELECT COUNT(DISTINCT CASE WHEN COALESCE(m.message_id_header, '') != '' THEN m.account_id || '::' || m.message_id_header ELSE m.id END)
+            FROM messages m
             WHERE (m.snooze_until IS NOT NULL OR m.color_label IS NOT NULL OR (m.private_note IS NOT NULL AND m.private_note != ''))
               AND m.folder_role NOT IN ('trash', 'junk')
               AND \(Self.excludeArchiveMirrorDuplicateSQL);

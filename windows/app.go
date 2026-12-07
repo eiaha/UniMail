@@ -25,20 +25,21 @@ import (
 )
 
 type App struct {
-	ctx                context.Context
-	dataDir            string
-	store              *store.MailStore
-	vault              *security.Vault
-	engine             *services.SyncEngine
-	mu                 sync.Mutex
-	undoStack          []undoEntry
-	syncTicker         *time.Ticker
-	syncStop           chan struct{}
-	forceQuit          bool
-	windowHidden       bool
+	ctx                  context.Context
+	dataDir              string
+	store                *store.MailStore
+	vault                *security.Vault
+	engine               *services.SyncEngine
+	mu                   sync.Mutex
+	undoStack            []undoEntry
+	syncTicker           *time.Ticker
+	syncStop             chan struct{}
+	forceQuit            bool
+	windowHidden         bool
 	remoteMu             sync.Mutex
 	pendingRemoteTimer   *time.Timer
 	pendingRemoteFn      func()
+	pendingRemoteGen     uint64
 	updateMu             sync.Mutex
 	stagedUpdatePath     string
 	stagedUpdatePortable bool
@@ -56,15 +57,18 @@ func (a *App) scheduleUndoableRemoteMutation(fn func()) {
 		a.pendingRemoteTimer = nil
 		a.pendingRemoteFn = nil
 	}
+	a.pendingRemoteGen++
+	myGen := a.pendingRemoteGen
 	a.pendingRemoteFn = fn
 	a.pendingRemoteTimer = time.AfterFunc(5*time.Second, func() {
 		a.remoteMu.Lock()
-		run := a.pendingRemoteFn
-		a.pendingRemoteTimer = nil
-		a.pendingRemoteFn = nil
+		if a.pendingRemoteGen == myGen {
+			a.pendingRemoteTimer = nil
+			a.pendingRemoteFn = nil
+		}
 		a.remoteMu.Unlock()
-		if run != nil {
-			run()
+		if fn != nil {
+			fn()
 		}
 	})
 	a.remoteMu.Unlock()
@@ -78,6 +82,7 @@ func (a *App) cancelPendingRemoteMutation() bool {
 	defer a.remoteMu.Unlock()
 	if a.pendingRemoteTimer != nil {
 		stopped := a.pendingRemoteTimer.Stop()
+		a.pendingRemoteGen++
 		a.pendingRemoteTimer = nil
 		a.pendingRemoteFn = nil
 		return stopped
@@ -92,6 +97,7 @@ func (a *App) flushPendingRemoteMutation() {
 		if a.pendingRemoteTimer.Stop() {
 			run = a.pendingRemoteFn
 		}
+		a.pendingRemoteGen++
 		a.pendingRemoteTimer = nil
 		a.pendingRemoteFn = nil
 	}
@@ -102,17 +108,31 @@ func (a *App) flushPendingRemoteMutation() {
 }
 
 type undoEntry struct {
-	Description string
-	Snapshots   []models.MailMessage
+	Description    string
+	Snapshots      []models.MailMessage
+	TargetFolderID string
+	TargetRole     models.FolderRole
 }
 
 func NewApp() *App {
 	return &App{}
 }
 
+func (a *App) currentStore() *store.MailStore {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.store
+}
+
+func (a *App) currentEngine() *services.SyncEngine {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.engine
+}
+
 func (a *App) refreshTrayUnread() {
-	if a.store != nil {
-		UpdateTrayUnread(a.store.TotalInboxUnread())
+	if st := a.currentStore(); st != nil {
+		UpdateTrayUnread(st.TotalInboxUnread())
 	}
 }
 
@@ -179,11 +199,18 @@ func (a *App) OpenExternalURL(rawURL string) error {
 }
 
 func (a *App) openDataDir(dir string) error {
-	if a.engine != nil {
-		a.engine.StopIdleWatchers()
+	a.mu.Lock()
+	oldEngine := a.engine
+	oldStore := a.store
+	a.engine = nil
+	a.store = nil
+	a.mu.Unlock()
+
+	if oldEngine != nil {
+		oldEngine.StopIdleWatchers()
 	}
-	if a.store != nil {
-		_ = a.store.Close()
+	if oldStore != nil {
+		_ = oldStore.Close()
 	}
 	st, err := store.Open(dir)
 	if err != nil {
@@ -196,10 +223,7 @@ func (a *App) openDataDir(dir string) error {
 	}
 	_ = st.EnsureBuiltInTemplates()
 
-	a.dataDir = dir
-	a.store = st
-	a.vault = v
-	a.engine = services.NewSyncEngine(st, v, func(event string, payload any) {
+	eng := services.NewSyncEngine(st, v, func(event string, payload any) {
 		if event == "mail:synced" {
 			a.refreshTrayUnread()
 		}
@@ -232,6 +256,13 @@ func (a *App) openDataDir(dir string) error {
 			wailsRuntime.EventsEmit(a.ctx, event, payload)
 		}
 	})
+
+	a.mu.Lock()
+	a.dataDir = dir
+	a.store = st
+	a.vault = v
+	a.engine = eng
+	a.mu.Unlock()
 	return nil
 }
 
@@ -276,9 +307,11 @@ func (a *App) startup(ctx context.Context) {
 			}
 		},
 		func() {
-			ctxSync, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-			defer cancel()
-			_, _ = a.engine.SyncAllAccounts(ctxSync)
+			if eng := a.currentEngine(); eng != nil {
+				ctxSync, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+				defer cancel()
+				_, _ = eng.SyncAllAccounts(ctxSync)
+			}
 		},
 		func() {
 			a.BringToFront()
@@ -330,9 +363,11 @@ func (a *App) startup(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			}
-			syncCtx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-			defer cancel()
-			_, _ = a.engine.SyncAllAccounts(syncCtx)
+			if eng := a.currentEngine(); eng != nil {
+				syncCtx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+				defer cancel()
+				_, _ = eng.SyncAllAccounts(syncCtx)
+			}
 		}()
 	}
 }
@@ -340,11 +375,12 @@ func (a *App) startup(ctx context.Context) {
 func (a *App) beforeClose(ctx context.Context) (prevent bool) {
 	a.mu.Lock()
 	quitting := a.forceQuit
+	st := a.store
 	a.mu.Unlock()
 	if quitting || runtime.GOOS != "windows" {
 		return false
 	}
-	if a.store != nil && a.store.LoadPreferences().CloseToTray {
+	if st != nil && st.LoadPreferences().CloseToTray {
 		a.mu.Lock()
 		a.windowHidden = true
 		a.mu.Unlock()
@@ -363,41 +399,75 @@ func (a *App) QuitApplication() {
 	}
 }
 
+func (a *App) stopAutoSyncTimer() {
+	a.mu.Lock()
+	ticker := a.syncTicker
+	stop := a.syncStop
+	a.syncTicker = nil
+	a.syncStop = nil
+	a.mu.Unlock()
+	if ticker != nil {
+		ticker.Stop()
+	}
+	if stop != nil {
+		close(stop)
+	}
+}
+
 func (a *App) shutdown(ctx context.Context) {
 	a.flushPendingRemoteMutation()
 	stopSystemTray()
-	if a.syncStop != nil {
-		close(a.syncStop)
+	a.stopAutoSyncTimer()
+	a.mu.Lock()
+	eng := a.engine
+	st := a.store
+	a.engine = nil
+	a.store = nil
+	a.mu.Unlock()
+	if eng != nil {
+		eng.StopIdleWatchers()
 	}
-	if a.engine != nil {
-		a.engine.StopIdleWatchers()
-	}
-	if a.store != nil {
-		_ = a.store.Close()
+	if st != nil {
+		_ = st.Close()
 	}
 }
 
 func (a *App) restartAutoSyncTimer() {
-	if a.syncTicker != nil {
-		a.syncTicker.Stop()
+	a.stopAutoSyncTimer()
+	a.mu.Lock()
+	st := a.store
+	eng := a.engine
+	a.mu.Unlock()
+	if st == nil || eng == nil {
+		return
 	}
-	if a.syncStop != nil {
-		close(a.syncStop)
-		a.syncStop = nil
-	}
-	prefs := a.store.LoadPreferences()
+	prefs := st.LoadPreferences()
 	if prefs.AutoSyncInterval <= 0 {
 		return
 	}
-	a.syncTicker = time.NewTicker(time.Duration(prefs.AutoSyncInterval) * time.Minute)
+	ticker := time.NewTicker(time.Duration(prefs.AutoSyncInterval) * time.Minute)
 	stop := make(chan struct{})
+	ch := ticker.C
+
+	a.mu.Lock()
+	prevTicker := a.syncTicker
+	prevStop := a.syncStop
+	a.syncTicker = ticker
 	a.syncStop = stop
+	a.mu.Unlock()
+	if prevTicker != nil {
+		prevTicker.Stop()
+	}
+	if prevStop != nil {
+		close(prevStop)
+	}
+
 	go func() {
 		for {
 			select {
-			case <-a.syncTicker.C:
+			case <-ch:
 				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-				_, _ = a.engine.SyncAllAccounts(ctx)
+				_, _ = eng.SyncAllAccounts(ctx)
 				cancel()
 			case <-stop:
 				return
@@ -417,14 +487,20 @@ type BootstrapPayload struct {
 	MCP             models.MCPInfo          `json:"mcp"`
 	UndoLabel       string                  `json:"undoLabel"`
 	AttachmentCount int                     `json:"attachmentCount"`
+	StarredCount    int                     `json:"starredCount"`
+	TodoCount       int                     `json:"todoCount"`
 }
 
 func (a *App) GetBootstrap() (BootstrapPayload, error) {
-	accs, err := a.store.FetchAccounts()
+	st := a.currentStore()
+	if st == nil {
+		return BootstrapPayload{}, fmt.Errorf("存储尚未初始化")
+	}
+	accs, err := st.FetchAccounts()
 	if err != nil {
 		return BootstrapPayload{}, err
 	}
-	folders, err := a.store.FetchFolders()
+	folders, err := st.FetchFolders()
 	if err != nil {
 		return BootstrapPayload{}, err
 	}
@@ -434,7 +510,7 @@ func (a *App) GetBootstrap() (BootstrapPayload, error) {
 		undoLbl = a.undoStack[len(a.undoStack)-1].Description
 	}
 	a.mu.Unlock()
-	prefs := a.store.LoadPreferences()
+	prefs := st.LoadPreferences()
 	if runtime.GOOS == "windows" {
 		prefs.AutoStart = getWindowsAutoStart()
 	}
@@ -446,7 +522,9 @@ func (a *App) GetBootstrap() (BootstrapPayload, error) {
 		Providers:       models.ProviderPresets,
 		MCP:             a.GetMCPInfo(),
 		UndoLabel:       undoLbl,
-		AttachmentCount: a.store.CountAttachments(),
+		AttachmentCount: st.CountAttachments(),
+		StarredCount:    st.CountStarred(),
+		TodoCount:       st.CountTodos(),
 	}, nil
 }
 
@@ -520,6 +598,9 @@ func (a *App) SaveAccount(req SaveAccountRequest) (models.MailAccount, error) {
 }
 
 func (a *App) DeleteAccount(accountID string) error {
+	if eng := a.currentEngine(); eng != nil {
+		eng.StopIdleWatcher(accountID)
+	}
 	_ = a.vault.DeleteAccountSecrets(accountID)
 	err := a.store.DeleteAccount(accountID)
 	a.refreshTrayUnread()
@@ -646,8 +727,18 @@ func (a *App) SyncFolder(accountID, folderID string) (int, error) {
 }
 
 func (a *App) MarkAllRead(view, accountID, folderID string) (int, error) {
-	n, err := a.store.MarkAllRead(view, accountID, folderID)
+	st := a.currentStore()
+	if st == nil {
+		return 0, fmt.Errorf("存储尚未初始化")
+	}
+	unreadMsgs, _ := st.FetchUnreadForMarkAllRead(view, accountID, folderID)
+	n, err := st.MarkAllRead(view, accountID, folderID)
 	a.refreshTrayUnread()
+	if err == nil && len(unreadMsgs) > 0 {
+		if eng := a.currentEngine(); eng != nil {
+			go eng.PushRemoteBatchFlags(unreadMsgs, `\Seen`, true)
+		}
+	}
 	return n, err
 }
 
@@ -895,10 +986,15 @@ func (a *App) ToggleStar(messageID string, isStarred bool) error {
 	return nil
 }
 
-func (a *App) pushUndo(desc string, snaps []models.MailMessage) {
+func (a *App) pushUndo(desc string, snaps []models.MailMessage, targetFolderID string, targetRole models.FolderRole) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.undoStack = append(a.undoStack, undoEntry{Description: desc, Snapshots: snaps})
+	a.undoStack = append(a.undoStack, undoEntry{
+		Description:    desc,
+		Snapshots:      snaps,
+		TargetFolderID: targetFolderID,
+		TargetRole:     targetRole,
+	})
 	if len(a.undoStack) > 12 {
 		a.undoStack = a.undoStack[len(a.undoStack)-12:]
 	}
@@ -910,7 +1006,6 @@ func (a *App) ArchiveMessage(messageID string) error {
 		return err
 	}
 	snap := *msg
-	a.pushUndo("撤销归档「"+msg.Subject+"」", []models.MailMessage{snap})
 	folders, _ := a.store.FetchFolders()
 	destID := msg.AccountID + "::Archive"
 	for _, f := range folders {
@@ -919,12 +1014,16 @@ func (a *App) ArchiveMessage(messageID string) error {
 			break
 		}
 	}
+	a.pushUndo("撤销归档「"+msg.Subject+"」", []models.MailMessage{snap}, destID, models.RoleArchive)
 	if err := a.store.MoveMessageFolder(messageID, destID, models.RoleArchive); err != nil {
 		return err
 	}
 	a.refreshTrayUnread()
+	eng := a.currentEngine()
 	a.scheduleUndoableRemoteMutation(func() {
-		a.engine.PushRemoteMove([]models.MailMessage{snap}, destID, models.RoleArchive)
+		if eng != nil {
+			eng.PushRemoteMove([]models.MailMessage{snap}, destID, models.RoleArchive)
+		}
 	})
 	return nil
 }
@@ -935,15 +1034,17 @@ func (a *App) DeleteMessage(messageID string) error {
 		return err
 	}
 	snap := *msg
+	eng := a.currentEngine()
 	if msg.FolderRole == models.RoleTrash {
 		if err := a.store.DeleteMessageHard(messageID); err != nil {
 			return err
 		}
 		a.refreshTrayUnread()
-		go a.engine.PushRemoteDelete([]models.MailMessage{snap})
+		if eng != nil {
+			go eng.PushRemoteDelete([]models.MailMessage{snap})
+		}
 		return nil
 	}
-	a.pushUndo("撤销删除「"+msg.Subject+"」", []models.MailMessage{snap})
 	folders, _ := a.store.FetchFolders()
 	destID := msg.AccountID + "::Trash"
 	for _, f := range folders {
@@ -952,12 +1053,15 @@ func (a *App) DeleteMessage(messageID string) error {
 			break
 		}
 	}
+	a.pushUndo("撤销删除「"+msg.Subject+"」", []models.MailMessage{snap}, destID, models.RoleTrash)
 	if err := a.store.MoveMessageFolder(messageID, destID, models.RoleTrash); err != nil {
 		return err
 	}
 	a.refreshTrayUnread()
 	a.scheduleUndoableRemoteMutation(func() {
-		a.engine.PushRemoteDelete([]models.MailMessage{snap})
+		if eng != nil {
+			eng.PushRemoteDelete([]models.MailMessage{snap})
+		}
 	})
 	return nil
 }
@@ -968,19 +1072,22 @@ func (a *App) MoveMessage(messageID, targetFolderID, targetRole string) error {
 		return err
 	}
 	snap := *msg
-	a.pushUndo("撤销移动「"+msg.Subject+"」", []models.MailMessage{snap})
+	a.pushUndo("撤销移动「"+msg.Subject+"」", []models.MailMessage{snap}, targetFolderID, models.FolderRole(targetRole))
 	if err := a.store.MoveMessageFolder(messageID, targetFolderID, models.FolderRole(targetRole)); err != nil {
 		return err
 	}
 	a.refreshTrayUnread()
+	eng := a.currentEngine()
 	a.scheduleUndoableRemoteMutation(func() {
-		a.engine.PushRemoteMove([]models.MailMessage{snap}, targetFolderID, models.FolderRole(targetRole))
+		if eng != nil {
+			eng.PushRemoteMove([]models.MailMessage{snap}, targetFolderID, models.FolderRole(targetRole))
+		}
 	})
 	return nil
 }
 
 func (a *App) UndoLastAction() (string, error) {
-	a.cancelPendingRemoteMutation()
+	cancelled := a.cancelPendingRemoteMutation()
 	a.mu.Lock()
 	if len(a.undoStack) == 0 {
 		a.mu.Unlock()
@@ -988,9 +1095,18 @@ func (a *App) UndoLastAction() (string, error) {
 	}
 	last := a.undoStack[len(a.undoStack)-1]
 	a.undoStack = a.undoStack[:len(a.undoStack)-1]
+	st := a.store
+	eng := a.engine
 	a.mu.Unlock()
-	if err := a.store.UpsertMessages(last.Snapshots); err != nil {
+	if st == nil {
+		return "", fmt.Errorf("存储尚未初始化")
+	}
+	if err := st.UpsertMessages(last.Snapshots); err != nil {
 		return "", err
+	}
+	if !cancelled && eng != nil && (last.TargetFolderID != "" || last.TargetRole != "") {
+		// Remote mutation already ran before Undo; issue compensating remote move back to original folder.
+		go eng.PushRemoteRestore(last.Snapshots, last.TargetFolderID, last.TargetRole)
 	}
 	a.refreshTrayUnread()
 	return "已" + last.Description, nil
@@ -1042,7 +1158,16 @@ func (a *App) GetAttachmentPreview(attachmentID string) (*AttachmentPreviewResul
 		return nil, err
 	}
 	ext := strings.ToLower(filepath.Ext(att.Filename))
-	mimeType := strings.ToLower(strings.TrimSpace(att.MIMEType))
+	mediaType, _, parseErr := mime.ParseMediaType(strings.TrimSpace(att.MIMEType))
+	if parseErr != nil {
+		mediaType = strings.ToLower(strings.TrimSpace(att.MIMEType))
+	} else {
+		mediaType = strings.ToLower(strings.TrimSpace(mediaType))
+	}
+	if mediaType == "image/jpg" {
+		mediaType = "image/jpeg"
+	}
+
 	res := &AttachmentPreviewResult{
 		ID:       att.ID,
 		Filename: att.Filename,
@@ -1051,34 +1176,42 @@ func (a *App) GetAttachmentPreview(attachmentID string) (*AttachmentPreviewResul
 		Kind:     "unsupported",
 	}
 
-	isImage := strings.HasPrefix(mimeType, "image/") ||
-		ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".gif" || ext == ".webp" || ext == ".bmp" || ext == ".svg"
-	if isImage && len(att.RawData) > 0 && len(att.RawData) <= 15*1024*1024 {
-		mt := mimeType
-		if mt == "" || !strings.HasPrefix(mt, "image/") {
-			switch ext {
-			case ".jpg", ".jpeg":
-				mt = "image/jpeg"
-			case ".gif":
-				mt = "image/gif"
-			case ".webp":
-				mt = "image/webp"
-			case ".svg":
-				mt = "image/svg+xml"
-			case ".bmp":
-				mt = "image/bmp"
-			default:
-				mt = "image/png"
-			}
+	// Never serve SVG as an image data URL; render SVG safely as plain text (<= 512KB) or unsupported.
+	if mediaType == "image/svg+xml" || ext == ".svg" {
+		if len(att.RawData) <= 512*1024 {
+			res.Kind = "text"
+			res.TextContent = string(att.RawData)
 		}
-		res.Kind = "image"
-		res.MIMEType = mt
-		res.DataURL = fmt.Sprintf("data:%s;base64,%s", mt, base64.StdEncoding.EncodeToString(att.RawData))
 		return res, nil
 	}
 
-	isText := strings.HasPrefix(mimeType, "text/") ||
-		mimeType == "application/json" || mimeType == "application/xml" ||
+	safeRasterMIME := ""
+	switch mediaType {
+	case "image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp":
+		safeRasterMIME = mediaType
+	case "", "application/octet-stream":
+		switch ext {
+		case ".png":
+			safeRasterMIME = "image/png"
+		case ".jpg", ".jpeg":
+			safeRasterMIME = "image/jpeg"
+		case ".gif":
+			safeRasterMIME = "image/gif"
+		case ".webp":
+			safeRasterMIME = "image/webp"
+		case ".bmp":
+			safeRasterMIME = "image/bmp"
+		}
+	}
+	if safeRasterMIME != "" && len(att.RawData) > 0 && len(att.RawData) <= 15*1024*1024 {
+		res.Kind = "image"
+		res.MIMEType = safeRasterMIME
+		res.DataURL = fmt.Sprintf("data:%s;base64,%s", safeRasterMIME, base64.StdEncoding.EncodeToString(att.RawData))
+		return res, nil
+	}
+
+	isText := strings.HasPrefix(mediaType, "text/") ||
+		mediaType == "application/json" || mediaType == "application/xml" ||
 		ext == ".txt" || ext == ".md" || ext == ".json" || ext == ".csv" || ext == ".log" ||
 		ext == ".xml" || ext == ".yaml" || ext == ".yml" || ext == ".ini" || ext == ".conf" ||
 		ext == ".html" || ext == ".css" || ext == ".js" || ext == ".ts" || ext == ".tsx" ||
@@ -1438,8 +1571,10 @@ func (a *App) BatchAction(messageIDs []string, action string) (int, error) {
 			snaps = append(snaps, *m)
 		}
 	}
-	if action == "archive" || action == "delete" {
-		a.pushUndo(fmt.Sprintf("撤销批量操作 (%d 封)", len(snaps)), snaps)
+	if action == "archive" {
+		a.pushUndo(fmt.Sprintf("撤销批量操作 (%d 封)", len(snaps)), snaps, "", models.RoleArchive)
+	} else if action == "delete" {
+		a.pushUndo(fmt.Sprintf("撤销批量操作 (%d 封)", len(snaps)), snaps, "", models.RoleTrash)
 	}
 	folders, _ := a.store.FetchFolders()
 	count := 0
@@ -1480,15 +1615,20 @@ func (a *App) BatchAction(messageIDs []string, action string) (int, error) {
 		count++
 	}
 	a.refreshTrayUnread()
+	eng := a.currentEngine()
 	if action == "archive" && len(snaps) > 0 {
 		batchSnaps := append([]models.MailMessage(nil), snaps...)
 		a.scheduleUndoableRemoteMutation(func() {
-			a.engine.PushRemoteMove(batchSnaps, "", models.RoleArchive)
+			if eng != nil {
+				eng.PushRemoteMove(batchSnaps, "", models.RoleArchive)
+			}
 		})
 	} else if action == "delete" && len(snaps) > 0 {
 		batchSnaps := append([]models.MailMessage(nil), snaps...)
 		a.scheduleUndoableRemoteMutation(func() {
-			a.engine.PushRemoteDelete(batchSnaps)
+			if eng != nil {
+				eng.PushRemoteDelete(batchSnaps)
+			}
 		})
 	}
 	return count, nil
@@ -1509,32 +1649,53 @@ func (a *App) MigrateStorageDirTo(targetDir string) (string, error) {
 	if targetDir == "" {
 		return "", fmt.Errorf("请先输入或选择目标目录")
 	}
-	// Safely flush & close live DB before copying so SQLite WAL is 100% consistent
-	if a.engine != nil {
-		a.engine.StopIdleWatchers()
+	// Safely stop auto-sync & IDLE watchers, checkpoint WAL & close live DB before copying
+	a.stopAutoSyncTimer()
+	a.mu.Lock()
+	eng := a.engine
+	st := a.store
+	origDir := a.dataDir
+	a.engine = nil
+	a.store = nil
+	a.mu.Unlock()
+
+	if eng != nil {
+		eng.StopIdleWatchers()
 	}
-	if a.store != nil {
-		_ = a.store.Close()
-		a.store = nil
+	if st != nil {
+		_ = st.CheckpointWAL()
+		_ = st.Close()
 	}
 	if err := security.SetCustomDataDir(targetDir, true); err != nil {
-		_ = a.openDataDir(a.dataDir)
+		if a.openDataDir(origDir) == nil {
+			if e := a.currentEngine(); e != nil {
+				e.StartIdleWatchers()
+			}
+			a.restartAutoSyncTimer()
+		}
 		return "", err
 	}
 	if err := a.openDataDir(targetDir); err != nil {
 		return "", err
 	}
-	a.engine.StartIdleWatchers()
+	if e := a.currentEngine(); e != nil {
+		e.StartIdleWatchers()
+	}
 	a.restartAutoSyncTimer()
 	return targetDir, nil
 }
 
 func (a *App) ResetStorageToDefault() (string, error) {
 	def := security.DefaultDataDir()
+	// Migrate FIRST while ActiveDataDir() still resolves to the custom directory!
+	if _, err := a.MigrateStorageDirTo(def); err != nil {
+		return "", err
+	}
+	// Then remove storage-pointer.json so future launches resolve directly to default directory.
 	if err := security.ResetCustomDataDir(); err != nil {
 		return "", err
 	}
-	return a.MigrateStorageDirTo(def)
+	return def, nil
 }
 
 func (a *App) UseOneDriveStorage() (string, error) {
@@ -1546,21 +1707,37 @@ func (a *App) UseOneDriveStorage() (string, error) {
 }
 
 func (a *App) RestoreBackupNow(backupDir string) error {
-	if a.engine != nil {
-		a.engine.StopIdleWatchers()
+	a.stopAutoSyncTimer()
+	a.mu.Lock()
+	eng := a.engine
+	st := a.store
+	curDir := a.dataDir
+	a.engine = nil
+	a.store = nil
+	a.mu.Unlock()
+
+	if eng != nil {
+		eng.StopIdleWatchers()
 	}
-	if a.store != nil {
-		_ = a.store.Close()
-		a.store = nil
+	if st != nil {
+		_ = st.CheckpointWAL()
+		_ = st.Close()
 	}
-	if err := security.RestoreBackupSnapshot(backupDir, a.dataDir); err != nil {
-		_ = a.openDataDir(a.dataDir)
+	if err := security.RestoreBackupSnapshot(backupDir, curDir); err != nil {
+		if a.openDataDir(curDir) == nil {
+			if e := a.currentEngine(); e != nil {
+				e.StartIdleWatchers()
+			}
+			a.restartAutoSyncTimer()
+		}
 		return err
 	}
-	if err := a.openDataDir(a.dataDir); err != nil {
+	if err := a.openDataDir(curDir); err != nil {
 		return err
 	}
-	a.engine.StartIdleWatchers()
+	if e := a.currentEngine(); e != nil {
+		e.StartIdleWatchers()
+	}
 	a.restartAutoSyncTimer()
 	return nil
 }
@@ -1729,12 +1906,32 @@ func (a *App) ApplyStagedUpdateAndRestart() error {
 }
 
 func (a *App) DownloadAndInstallUpdate(downloadURL, expectedSHA256 string) (string, error) {
+	if err := services.ValidateUpdateURL(downloadURL); err != nil {
+		return "", err
+	}
+	reqSHA := strings.ToLower(strings.TrimSpace(expectedSHA256))
+	if reqSHA == "" {
+		return "", fmt.Errorf("更新包缺少有效的 SHA-256 校验值，已拒绝安装")
+	}
+
 	a.updateMu.Lock()
 	stagedPath := a.stagedUpdatePath
 	isPortable := a.stagedUpdatePortable
+	stagedRel := a.stagedUpdateRelease
 	a.updateMu.Unlock()
 
-	if stagedPath != "" {
+	matchesStaged := false
+	if stagedPath != "" && stagedRel != nil {
+		if isPortable {
+			matchesStaged = strings.TrimSpace(stagedRel.PortableURL) == strings.TrimSpace(downloadURL) &&
+				strings.EqualFold(strings.TrimSpace(stagedRel.PortableSHA256), reqSHA)
+		} else {
+			matchesStaged = strings.TrimSpace(stagedRel.DownloadURL) == strings.TrimSpace(downloadURL) &&
+				strings.EqualFold(strings.TrimSpace(stagedRel.SHA256), reqSHA)
+		}
+	}
+
+	if matchesStaged {
 		if _, err := os.Stat(stagedPath); err == nil {
 			if err := services.ApplyStagedUpdate(stagedPath, isPortable); err != nil {
 				return stagedPath, err

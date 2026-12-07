@@ -391,17 +391,25 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
     setRenderLimit(INITIAL_RENDER_WINDOW);
   }, [title, filter, searchText, accountFilterId, ascending]);
 
+  // Clear visibleIdsRef on unmount (e.g. Focus Mode) so keyboard navigation never references stale IDs
+  useEffect(() => {
+    return () => {
+      visibleIdsRef.current = [];
+    };
+  }, [visibleIdsRef]);
+
   // Auto-scroll active message row into view on keyboard ↑/↓, j/k, Shift+↑/↓ navigation
   useEffect(() => {
     if (!selectedId || !listScrollRef.current) return;
-    const rows = listScrollRef.current.querySelectorAll<HTMLElement>('[data-msg-id]');
-    for (const el of Array.from(rows)) {
-      if (el.dataset.msgId === selectedId) {
-        el.scrollIntoView({ block: 'nearest' });
-        break;
-      }
+    const escaped =
+      typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+        ? CSS.escape(selectedId)
+        : selectedId.replace(/["\\]/g, '\\$&');
+    const el = listScrollRef.current.querySelector<HTMLElement>(`[data-msg-id="${escaped}"]`);
+    if (el) {
+      el.scrollIntoView({ block: 'nearest' });
     }
-  }, [selectedId]);
+  }, [selectedId, renderLimit]);
 
   const accountMap = useMemo(() => {
     const m: Record<string, MailAccount> = {};
@@ -473,6 +481,11 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
     }
     return Array.from(map.entries()).map(([label, items]) => ({ label, items }));
   }, [displayedMessages, prefs.listDateGrouping, locale]);
+
+  const unreadIds = useMemo(
+    () => displayedMessages.filter((m) => !m.isRead).map((m) => m.id),
+    [displayedMessages],
+  );
 
   // Keep visual top-to-bottom order synced for Shift+Click & Shift+Arrow range selection
   const orderedIds = useMemo(() => grouped.flatMap((g) => g.items.map((m) => m.id)), [grouped]);
@@ -1004,21 +1017,17 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
             ))}
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, paddingBottom: 4 }}>
-            {(() => {
-              const unreadIds = displayedMessages.filter((m) => !m.isRead).map((m) => m.id);
-              if (unreadIds.length === 0) return null;
-              return (
-                <button
-                  type="button"
-                  className="btn-icon"
-                  style={{ width: 22, height: 22 }}
-                  title={tr(`将当前列表 ${unreadIds.length} 封未读全部标为已读`, `Mark all ${unreadIds.length} visible as read`, `表示中の未読 ${unreadIds.length} 件をすべて既読にする`)}
-                  onClick={() => onBatchAction(unreadIds, 'read')}
-                >
-                  <CheckCheck size={12.5} />
-                </button>
-              );
-            })()}
+            {unreadIds.length > 0 && (
+              <button
+                type="button"
+                className="btn-icon"
+                style={{ width: 22, height: 22 }}
+                title={tr(`将当前列表 ${unreadIds.length} 封未读全部标为已读`, `Mark all ${unreadIds.length} visible as read`, `表示中の未読 ${unreadIds.length} 件をすべて既読にする`)}
+                onClick={() => onBatchAction(unreadIds, 'read')}
+              >
+                <CheckCheck size={12.5} />
+              </button>
+            )}
             <button
               type="button"
               className="btn-icon"

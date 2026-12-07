@@ -279,8 +279,28 @@ public enum MIMEParser {
 
         var boundaryStarts: [Data.Index] = []
         while let found = bodyData.range(of: delimiter, options: [], in: searchRange) {
-            boundaryStarts.append(found.lowerBound)
             searchRange = found.upperBound..<bodyData.endIndex
+
+            // RFC 2046 §5.1.1: boundary delimiter must begin at start of buffer or immediately after LF
+            let validStart = (found.lowerBound == bodyData.startIndex)
+                || (bodyData[bodyData.index(before: found.lowerBound)] == 0x0A)
+            guard validStart else { continue }
+
+            // After `--boundary`, allow optional closing `--`, then optional LWSP (SP/HTAB),
+            // followed by CRLF, LF, CR, or end-of-buffer (prevents prefix collisions like Part_1 vs Part_1_2)
+            var pos = found.upperBound
+            if pos + 1 < bodyData.endIndex && bodyData[pos] == 0x2D && bodyData[pos + 1] == 0x2D {
+                pos += 2
+            }
+            while pos < bodyData.endIndex && (bodyData[pos] == 0x20 || bodyData[pos] == 0x09) {
+                pos += 1
+            }
+            let validEnd = (pos == bodyData.endIndex)
+                || (bodyData[pos] == 0x0A)
+                || (bodyData[pos] == 0x0D)
+            guard validEnd else { continue }
+
+            boundaryStarts.append(found.lowerBound)
         }
 
         guard boundaryStarts.count >= 2 else { return parts }
@@ -457,7 +477,14 @@ public enum MIMEParser {
 
             let decodedBytes: Data
             if encoding == "B" {
-                decodedBytes = Data(base64Encoded: payload, options: .ignoreUnknownCharacters) ?? Data(payload.utf8)
+                var paddedPayload = payload
+                let rem = paddedPayload.count % 4
+                if rem == 2 {
+                    paddedPayload += "=="
+                } else if rem == 3 {
+                    paddedPayload += "="
+                }
+                decodedBytes = Data(base64Encoded: paddedPayload, options: .ignoreUnknownCharacters) ?? Data(payload.utf8)
             } else {
                 decodedBytes = decodeQuotedPrintableHeader(payload)
             }
@@ -494,7 +521,29 @@ public enum MIMEParser {
     public static func decodeTransferEncoding(_ data: Data, encoding: String) -> Data {
         switch encoding {
         case "base64":
-            let cleaned = data.filter { $0 != 0x0D && $0 != 0x0A && $0 != 0x20 && $0 != 0x09 }
+            var cleaned = Data()
+            cleaned.reserveCapacity(data.count + 4)
+            for b in data {
+                let isValidBase64 =
+                    (b >= 0x41 && b <= 0x5A) // A-Z
+                    || (b >= 0x61 && b <= 0x7A) // a-z
+                    || (b >= 0x30 && b <= 0x39) // 0-9
+                    || b == 0x2B // '+'
+                    || b == 0x2F // '/'
+                    || b == 0x3D // '='
+                if isValidBase64 {
+                    cleaned.append(b)
+                }
+            }
+            let rem = cleaned.count % 4
+            if rem == 2 {
+                cleaned.append(0x3D)
+                cleaned.append(0x3D)
+            } else if rem == 3 {
+                cleaned.append(0x3D)
+            } else if rem == 1 {
+                cleaned.removeLast()
+            }
             return Data(base64Encoded: cleaned, options: .ignoreUnknownCharacters) ?? data
         case "quoted-printable":
             return decodeQuotedPrintableBody(data)
@@ -624,16 +673,42 @@ public enum MIMEParser {
     public static func parseAddressList(_ raw: String) -> [EmailAddress] {
         guard !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
 
-        // Split on commas outside quotes and angle brackets
+        // Strip parenthesized RFC 5322 comments outside quotes & split on commas outside quotes/angles/comments
         var items: [String] = []
         var current = ""
         var inQuotes = false
+        var escaped = false
         var angleDepth = 0
+        var commentDepth = 0
 
         for ch in raw {
+            if escaped {
+                if commentDepth == 0 {
+                    current.append(ch)
+                }
+                escaped = false
+                continue
+            }
+            if ch == "\\" && (inQuotes || commentDepth > 0) {
+                escaped = true
+                if commentDepth == 0 {
+                    current.append(ch)
+                }
+                continue
+            }
+            if commentDepth > 0 {
+                if ch == "(" {
+                    commentDepth += 1
+                } else if ch == ")" {
+                    commentDepth -= 1
+                }
+                continue
+            }
             if ch == "\"" {
                 inQuotes.toggle()
                 current.append(ch)
+            } else if ch == "(" && !inQuotes {
+                commentDepth += 1
             } else if ch == "<" && !inQuotes {
                 angleDepth += 1
                 current.append(ch)
@@ -657,12 +732,12 @@ public enum MIMEParser {
             guard !trimmed.isEmpty else { continue }
 
             if let lt = trimmed.lastIndex(of: "<"), let gt = trimmed.lastIndex(of: ">"), lt < gt {
-                let rawName = String(trimmed[..<lt])
-                    .trimmingCharacters(in: CharacterSet(charactersIn: " \t\"'"))
+                let rawNameSegment = String(trimmed[..<lt]).trimmingCharacters(in: .whitespacesAndNewlines)
+                let unquotedName = unquoteRFC5322DisplayName(rawNameSegment)
                 let email = String(trimmed[trimmed.index(after: lt)..<gt])
                     .trimmingCharacters(in: .whitespacesAndNewlines)
-                let decodedName = decodeRFC2047(rawName)
-                    .trimmingCharacters(in: CharacterSet(charactersIn: " \t\"'"))
+                let decodedName = decodeRFC2047(unquotedName)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
                 if !email.isEmpty {
                     addresses.append(EmailAddress(name: decodedName.isEmpty ? nil : decodedName, address: email))
                 }
@@ -671,6 +746,28 @@ public enum MIMEParser {
             }
         }
         return addresses
+    }
+
+    private static func unquoteRFC5322DisplayName(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.hasPrefix("\"") && s.hasSuffix("\"") && s.count >= 2 {
+            s = String(s.dropFirst().dropLast())
+            var out = ""
+            var esc = false
+            for ch in s {
+                if esc {
+                    out.append(ch)
+                    esc = false
+                } else if ch == "\\" {
+                    esc = true
+                } else {
+                    out.append(ch)
+                }
+            }
+            if esc { out.append("\\") }
+            return out
+        }
+        return s.trimmingCharacters(in: CharacterSet(charactersIn: " \t\"'"))
     }
 
     // MARK: - RFC 2822 Date Parsing

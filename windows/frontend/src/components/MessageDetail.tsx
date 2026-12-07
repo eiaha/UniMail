@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Reply, ReplyAll, Forward, Archive, Star, MailOpen, Trash2,
   ExternalLink, Maximize2, Minimize2, FileText, Download, FileDown, Printer, ShieldCheck,
@@ -12,6 +12,7 @@ import {
 import { ACCOUNT_COLOR_HEX } from '../themes/themes';
 import { api } from '../services/bridge';
 import { useI18n } from '../i18n';
+import { isSafeExternalUrl, sanitizeEmailHtml } from '../utils/sanitizeHtml';
 
 interface MessageDetailProps {
   detail: MessageDetailResult | null;
@@ -40,6 +41,110 @@ interface MessageDetailProps {
 }
 
 const ZOOM_STORAGE_KEY = 'unimail.readerZoom';
+
+function toLocalDateTimeInput(iso?: string): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function applyIframeFindHighlights(doc: Document, term: string): void {
+  if (!doc.body) return;
+  // 1. Cleanly unwrap any previous highlight marks
+  const prevMarks = doc.querySelectorAll('mark[data-unimail-find]');
+  prevMarks.forEach((mark) => {
+    const parent = mark.parentNode;
+    if (!parent) return;
+    parent.replaceChild(doc.createTextNode(mark.textContent || ''), mark);
+    parent.normalize();
+  });
+
+  const q = term.trim();
+  if (!q) return;
+  const qLower = q.toLowerCase();
+  const qLen = q.length;
+
+  // 2. Walk text nodes only (skipping STYLE/SCRIPT/NOSCRIPT/MARK)
+  const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT, {
+    acceptNode(node: Node): number {
+      const parent = node.parentElement;
+      if (!parent) return NodeFilter.FILTER_REJECT;
+      const tag = parent.tagName;
+      if (tag === 'STYLE' || tag === 'SCRIPT' || tag === 'NOSCRIPT' || tag === 'MARK') {
+        return NodeFilter.FILTER_REJECT;
+      }
+      const val = node.nodeValue;
+      if (!val || !val.toLowerCase().includes(qLower)) {
+        return NodeFilter.FILTER_SKIP;
+      }
+      return NodeFilter.FILTER_ACCEPT;
+    },
+  });
+
+  const matchingNodes: Text[] = [];
+  let cur: Node | null = walker.nextNode();
+  while (cur) {
+    matchingNodes.push(cur as Text);
+    cur = walker.nextNode();
+  }
+
+  let firstMark: HTMLElement | null = null;
+  for (const textNode of matchingNodes) {
+    const text = textNode.nodeValue || '';
+    const lower = text.toLowerCase();
+    const frag = doc.createDocumentFragment();
+    let lastIdx = 0;
+    let idx = lower.indexOf(qLower, lastIdx);
+    while (idx !== -1) {
+      if (idx > lastIdx) {
+        frag.appendChild(doc.createTextNode(text.slice(lastIdx, idx)));
+      }
+      const mark = doc.createElement('mark');
+      mark.setAttribute('data-unimail-find', '1');
+      mark.style.background = '#fde047';
+      mark.style.color = '#111';
+      mark.style.borderRadius = '3px';
+      mark.style.padding = '0 2px';
+      mark.textContent = text.slice(idx, idx + qLen);
+      if (!firstMark) firstMark = mark;
+      frag.appendChild(mark);
+      lastIdx = idx + qLen;
+      idx = lower.indexOf(qLower, lastIdx);
+    }
+    if (lastIdx < text.length) {
+      frag.appendChild(doc.createTextNode(text.slice(lastIdx)));
+    }
+    textNode.parentNode?.replaceChild(frag, textNode);
+  }
+  if (firstMark) {
+    firstMark.scrollIntoView({ block: 'nearest' });
+  }
+}
+
+function renderHighlightedPlainText(text: string, term: string): React.ReactNode {
+  const q = term.trim();
+  if (!q) return text;
+  const qLower = q.toLowerCase();
+  const lower = text.toLowerCase();
+  const parts: React.ReactNode[] = [];
+  let lastIdx = 0;
+  let idx = lower.indexOf(qLower, lastIdx);
+  let key = 0;
+  while (idx !== -1) {
+    if (idx > lastIdx) parts.push(text.slice(lastIdx, idx));
+    parts.push(
+      <mark key={key++} style={{ background: '#fde047', color: '#111', borderRadius: 3, padding: '0 2px' }}>
+        {text.slice(idx, idx + q.length)}
+      </mark>,
+    );
+    lastIdx = idx + q.length;
+    idx = lower.indexOf(qLower, lastIdx);
+  }
+  if (lastIdx < text.length) parts.push(text.slice(lastIdx));
+  return parts;
+}
 
 export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
   detail,
@@ -79,7 +184,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
   const [metaSnooze, setMetaSnooze] = useState('');
   const [showFindBar, setShowFindBar] = useState(false);
   const [findText, setFindText] = useState('');
-  const [forceLightPaper, setForceLightPaper] = useState(false);
+  const [paperMode, setPaperMode] = useState<'auto' | 'light' | 'dark'>('auto');
   const [unsubConfirmUrl, setUnsubConfirmUrl] = useState<string | null>(null);
   const [showTechHeaders, setShowTechHeaders] = useState(false);
   const [previewAtt, setPreviewAtt] = useState<AttachmentPreviewResult | null>(null);
@@ -98,6 +203,13 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const resizeObserverRef = useRef<ResizeObserver | null>(null);
   const resizeRafRef = useRef<number | null>(null);
+  const boundDocsRef = useRef<WeakSet<Document>>(new WeakSet());
+  const currentMsgIdRef = useRef<string | null>(null);
+  currentMsgIdRef.current = detail?.message.id ?? null;
+  const showFindBarRef = useRef(showFindBar);
+  showFindBarRef.current = showFindBar;
+  const findTextRef = useRef(findText);
+  findTextRef.current = findText;
 
   const adjustZoom = (next: number) => {
     const clamped = Math.min(160, Math.max(80, next));
@@ -116,15 +228,16 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
     setShowFindBar(false);
     setFindText('');
     setQuickReply('');
-    setForceLightPaper(false);
+    setPaperMode('auto');
     setUnsubConfirmUrl(null);
     setShowTechHeaders(false);
     setPreviewAtt(null);
+    setPreviewLoading(false);
     setIframeHeight(420);
     if (detail) {
       setMetaLabel(detail.message.label ?? '');
       setMetaNote(detail.message.note ?? '');
-      setMetaSnooze(detail.message.snoozeUntil ? detail.message.snoozeUntil.slice(0, 16) : '');
+      setMetaSnooze(toLocalDateTimeInput(detail.message.snoozeUntil));
     }
     return () => {
       resizeObserverRef.current?.disconnect();
@@ -135,6 +248,45 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
       }
     };
   }, [detail?.message.id]);
+
+  // Close child modals & Find bar on Escape (capturing so App global shortcuts never fire underneath)
+  useEffect(() => {
+    if (!previewAtt && !showTechHeaders && !unsubConfirmUrl && !showFindBar) return;
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (previewAtt) {
+        setPreviewAtt(null);
+      } else if (showTechHeaders) {
+        setShowTechHeaders(false);
+      } else if (unsubConfirmUrl) {
+        setUnsubConfirmUrl(null);
+      } else if (showFindBar) {
+        setShowFindBar(false);
+        setFindText('');
+      }
+    };
+    window.addEventListener('keydown', onEsc, true);
+    return () => window.removeEventListener('keydown', onEsc, true);
+  }, [previewAtt, showTechHeaders, unsubConfirmUrl, showFindBar]);
+
+  // Debounced DOM TreeWalker find-in-email highlighting (zero HTML regex mutation or iframe reload)
+  useEffect(() => {
+    const activeTerm = showFindBar ? findText : '';
+    const delay = activeTerm.trim() ? 120 : 0;
+    const timer = window.setTimeout(() => {
+      const doc = iframeRef.current?.contentDocument;
+      if (doc && doc.body) {
+        try {
+          applyIframeFindHighlights(doc, activeTerm);
+        } catch {
+          // ignore
+        }
+      }
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [showFindBar, findText, detail?.message.id]);
 
   // Ctrl+Alt+F opens In-Email Find; Ctrl+=/Ctrl+-/Ctrl+0 adjusts reader zoom
   useEffect(() => {
@@ -175,22 +327,33 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
     const esc = (s: string) =>
       s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
     const bodyHtml = detail.preparedHtml
-      ? detail.preparedHtml
+      ? sanitizeEmailHtml(detail.preparedHtml)
       : `<pre style="white-space:pre-wrap;font-family:inherit;line-height:1.7;">${esc(m.textBody || m.snippet || '')}</pre>`;
     const fromLine = m.from.name ? `${m.from.name} <${m.from.address}>` : m.from.address;
     const toLine = m.to.map((r) => (r.name ? `${r.name} <${r.address}>` : r.address)).join(', ');
     const frame = document.createElement('iframe');
+    frame.setAttribute('sandbox', 'allow-same-origin allow-modals');
     frame.style.position = 'fixed';
     frame.style.right = '0';
     frame.style.bottom = '0';
     frame.style.width = '0';
     frame.style.height = '0';
     frame.style.border = '0';
-    document.body.appendChild(frame);
-    const doc = frame.contentDocument;
-    if (doc) {
-      doc.open();
-      doc.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(m.subject)}</title><style>
+    let printed = false;
+    const triggerPrint = () => {
+      if (printed) return;
+      printed = true;
+      setTimeout(() => {
+        try {
+          frame.contentWindow?.focus();
+          frame.contentWindow?.print();
+        } finally {
+          setTimeout(() => frame.remove(), 1200);
+        }
+      }, 150);
+    };
+    frame.onload = triggerPrint;
+    frame.srcdoc = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="script-src 'none'; object-src 'none'; base-uri 'none';"><title>${esc(m.subject)}</title><style>
         body{font-family:"Segoe UI","Microsoft YaHei UI",sans-serif;color:#111;margin:28px;font-size:13.5px;line-height:1.65;}
         h1{font-size:20px;margin:0 0 12px 0;}
         .meta{color:#555;font-size:12px;border-bottom:1px solid #ddd;padding-bottom:10px;margin-bottom:18px;}
@@ -203,19 +366,8 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
           <div><b>Date:</b> ${esc(new Date(m.date).toLocaleString())}</div>
         </div>
         <div>${bodyHtml}</div>
-      </body></html>`);
-      doc.close();
-      setTimeout(() => {
-        try {
-          frame.contentWindow?.focus();
-          frame.contentWindow?.print();
-        } finally {
-          setTimeout(() => frame.remove(), 1200);
-        }
-      }, 150);
-    } else {
-      frame.remove();
-    }
+      </body></html>`;
+    document.body.appendChild(frame);
   };
 
   const syncIframeHeight = () => {
@@ -245,18 +397,26 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
       const doc = frame.contentDocument;
       if (!doc || !doc.body) return;
 
-      // 1. Intercept external links and open via native Win32 ShellExecuteW
-      doc.addEventListener('click', (ev) => {
-        const anchor = (ev.target as HTMLElement | null)?.closest('a');
-        if (!anchor) return;
-        const href = anchor.getAttribute('href') || '';
-        if (/^(https?:|mailto:)/i.test(href)) {
+      // 1. Intercept all link clicks unconditionally; only allowlist https?: / mailto: to ShellExecuteW
+      if (!boundDocsRef.current.has(doc)) {
+        boundDocsRef.current.add(doc);
+        doc.addEventListener('click', (ev) => {
+          const anchor = (ev.target as HTMLElement | null)?.closest('a');
+          if (!anchor) return;
           ev.preventDefault();
-          void api.openExternalURL(href).catch(() => {
-            window.open(href, '_blank', 'noopener,noreferrer');
-          });
-        }
-      });
+          const href = (anchor.getAttribute('href') || '').trim();
+          if (isSafeExternalUrl(href)) {
+            void api.openExternalURL(href).catch(() => {
+              window.open(href, '_blank', 'noopener,noreferrer');
+            });
+          }
+        });
+      }
+
+      // Re-apply active find highlights if Find bar is open when iframe finishes loading
+      if (showFindBarRef.current && findTextRef.current.trim()) {
+        applyIframeFindHighlights(doc, findTextRef.current);
+      }
 
       // 2. Observe dynamic layout & lazy image resizing so nothing is ever clipped
       resizeObserverRef.current?.disconnect();
@@ -281,21 +441,28 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
   const loadDrawer = async (tab: 'subject' | 'sender') => {
     setDrawerTab(tab);
     if (!drawerOpen) setDrawerOpen(true);
-    if (detail && !correspondence) {
+    const msgId = detail?.message.id;
+    if (msgId && !correspondence) {
       try {
-        const res = await api.getCorrespondence(detail.message.id);
-        setCorrespondence(res);
+        const res = await api.getCorrespondence(msgId);
+        if (currentMsgIdRef.current === msgId) {
+          setCorrespondence(res);
+        }
       } catch {
-        setCorrespondence({ sameSubject: [], sameSender: [] });
+        if (currentMsgIdRef.current === msgId) {
+          setCorrespondence({ sameSubject: [], sameSender: [] });
+        }
       }
     }
   };
 
   const openAttachmentPreview = async (attachmentId: string) => {
     if (previewLoading) return;
+    const msgId = currentMsgIdRef.current;
     setPreviewLoading(true);
     try {
       const res = await api.getAttachmentPreview(attachmentId);
+      if (currentMsgIdRef.current !== msgId) return;
       if (res && (res.kind === 'image' || res.kind === 'text')) {
         setPreviewZoom(100);
         setPreviewAtt(res);
@@ -303,11 +470,18 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
         onSaveAttachment(attachmentId);
       }
     } catch {
-      onSaveAttachment(attachmentId);
+      if (currentMsgIdRef.current === msgId) {
+        onSaveAttachment(attachmentId);
+      }
     } finally {
       setPreviewLoading(false);
     }
   };
+
+  const sanitizedHtml = useMemo(
+    () => (detail?.preparedHtml ? sanitizeEmailHtml(detail.preparedHtml) : ''),
+    [detail?.preparedHtml],
+  );
 
   if (loadingDetail && previewHeader && (!detail || detail.message.id !== previewHeader.id)) {
     const pSender = previewHeader.from.name || previewHeader.from.address;
@@ -397,30 +571,28 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
     setShowMetaEditor(false);
   };
 
-  const hasExplicitBg = /bgcolor\s*=|background(?:-color)?\s*:\s*(?:#fff|white|rgb\(255)/i.test(detail.preparedHtml);
-  const useLightPaper = forceLightPaper || hasExplicitBg;
+  const hasExplicitBg = /bgcolor\s*=|background(?:-color)?\s*:\s*(?:#fff|white|rgb\(\s*255)/i.test(sanitizedHtml);
+  const hasExplicitDarkText = /(?:^|[;"'\s])color\s*:\s*(?:#[0-5][0-9a-f]{2,5}\b|rgb\(\s*[0-8]?\d\s*,|black\b)/i.test(sanitizedHtml);
+  const autoLightPaper = hasExplicitBg || hasExplicitDarkText;
+  const useLightPaper = paperMode === 'light' ? true : paperMode === 'dark' ? false : autoLightPaper;
   const textColor = isDark && !useLightPaper ? '#f3f4f8' : '#1d1d1f';
   const bodyBg = useLightPaper ? '#ffffff' : 'transparent';
 
-  let renderedHTML = detail.preparedHtml;
-  if (showFindBar && findText.trim() && renderedHTML) {
-    const escaped = findText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    renderedHTML = renderedHTML.replace(
-      new RegExp(`(?![^<]*>)(${escaped})`, 'gi'),
-      '<mark style="background:#fde047;color:#111;border-radius:3px;padding:0 2px;">$1</mark>',
-    );
-  }
-
   const fontPx = ((14.5 * readerZoom) / 100).toFixed(1);
-  const iframeDoc = renderedHTML
-    ? `<!DOCTYPE html><html><head><meta charset="utf-8"><style>
+  const forceDarkOverrideCss =
+    isDark && paperMode === 'dark'
+      ? 'body, table, td, th, div, p, span, li { background-color: transparent !important; color: #f3f4f8 !important; }'
+      : '';
+  const iframeDoc = sanitizedHtml
+    ? `<!DOCTYPE html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="script-src 'none'; object-src 'none'; base-uri 'none';"><style>
         html,body{margin:0;padding:${useLightPaper ? '14px' : '2px 0'};background:${bodyBg};color:${textColor};font-family:"Segoe UI Variable","Segoe UI","Microsoft YaHei UI",-apple-system,sans-serif;font-size:${fontPx}px;line-height:1.72;word-break:break-word;overflow-x:auto;overflow-y:hidden;}
         img{max-width:100%;height:auto;}
         a{color:${isDark && !useLightPaper ? '#4fa8ff' : '#0071e3'};cursor:pointer;}
         table{border-collapse:collapse;}
         blockquote{border-left:3px solid ${isDark && !useLightPaper ? 'rgba(255,255,255,0.22)' : '#d0d7de'};margin:8px 0;padding:2px 0 2px 12px;opacity:0.86;}
         code{font-family:ui-monospace,Consolas,monospace;background:${isDark && !useLightPaper ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.06)'};padding:1px 5px;border-radius:4px;font-size:0.9em;}
-      </style></head><body>${renderedHTML}</body></html>`
+        ${forceDarkOverrideCss}
+      </style></head><body>${sanitizedHtml}</body></html>`
     : '';
 
   const drawerItems =
@@ -471,15 +643,15 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
             <button
               type="button"
               className="btn-icon"
-              style={forceLightPaper ? { color: '#f59e0b', background: 'rgba(245,158,11,0.14)' } : undefined}
-              onClick={() => setForceLightPaper((v) => !v)}
+              style={useLightPaper ? { color: '#f59e0b', background: 'rgba(245,158,11,0.14)' } : undefined}
+              onClick={() => setPaperMode(useLightPaper ? 'dark' : 'light')}
               title={
-                forceLightPaper
-                  ? tr('切回深色正文阅读', 'Switch back to Dark Reading', 'ダーク表示に戻す')
+                useLightPaper
+                  ? tr('切回深色正文阅读', 'Switch to Dark Reading', 'ダーク表示に切替')
                   : tr('以浅色纸面阅读此邮件', 'Read on Light Paper', '白背景で読む')
               }
             >
-              {forceLightPaper ? <Moon size={14} /> : <Sun size={14} />}
+              {useLightPaper ? <Moon size={14} /> : <Sun size={14} />}
             </button>
           )}
           <div style={{ width: 1, height: 16, background: 'var(--hairline)', margin: '0 3px' }} />
@@ -784,13 +956,15 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
                 height: `${iframeHeight}px`,
                 borderRadius: useLightPaper ? 10 : 0,
               }}
-              sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
+              sandbox="allow-same-origin"
               srcDoc={iframeDoc}
               onLoad={attachIframeBehaviors}
             />
           ) : (
             <div style={{ whiteSpace: 'pre-wrap', fontSize: `${fontPx}px`, lineHeight: 1.75, color: 'var(--ink)' }}>
-              {msg.textBody || msg.snippet}
+              {showFindBar && findText.trim()
+                ? renderHighlightedPlainText(msg.textBody || msg.snippet || '', findText)
+                : msg.textBody || msg.snippet}
             </div>
           )}
         </div>

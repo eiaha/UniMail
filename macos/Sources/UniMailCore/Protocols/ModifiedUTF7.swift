@@ -155,7 +155,7 @@ public enum FolderRoleDetector {
         if lowerAttrs.contains("\\drafts") { return .drafts }
         if lowerAttrs.contains("\\trash") { return .trash }
         if lowerAttrs.contains("\\junk") { return .junk }
-        if lowerAttrs.contains("\\archive") { return .archive }
+        if lowerAttrs.contains("\\archive") || lowerAttrs.contains("\\all") { return .archive }
         if lowerAttrs.contains("\\flagged") { return .flagged }
 
         // 2. Exact INBOX check (RFC 3501 case-insensitive)

@@ -8,18 +8,45 @@ import UniMailCore
 final class MessageReaderWindowManager: NSObject, NSWindowDelegate {
     static let shared = MessageReaderWindowManager()
 
-    private var windows: [String: NSWindow] = [:]
+    private var windows: [UUID: NSWindow] = [:]
+    private var displayedMessageIds: [UUID: String] = [:]
+    private var navigateHandlers: [UUID: @MainActor (Int) -> Void] = [:]
+    private var hiddenForLockWindowIds: Set<UUID> = []
     private var cascadeOffset: CGFloat = 0
 
+    var hasOpenWindows: Bool { !windows.isEmpty }
+
+    var isKeyWindowStandalone: Bool {
+        guard let rawId = NSApp.keyWindow?.identifier?.rawValue,
+              let uuid = UUID(uuidString: rawId) else {
+            return false
+        }
+        return windows[uuid] != nil
+    }
+
+    @discardableResult
+    func navigateKeyWindow(offset: Int) -> Bool {
+        guard let rawId = NSApp.keyWindow?.identifier?.rawValue,
+              let uuid = UUID(uuidString: rawId),
+              let handler = navigateHandlers[uuid] else {
+            return false
+        }
+        handler(offset)
+        return true
+    }
+
     func open(message: MailMessage, viewModel: MailViewModel) {
-        let initialKey = message.id
-        if let existing = windows[initialKey] {
-            existing.makeKeyAndOrderFront(nil)
+        guard !viewModel.isLocked else { return }
+
+        // Look up any existing window currently displaying this message ID (even after Prev/Next navigation)
+        if let existingId = displayedMessageIds.first(where: { $0.value == message.id })?.key,
+           let existingWindow = windows[existingId] {
+            existingWindow.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
         }
 
-        let windowKey = initialKey
+        let windowId = UUID()
         let targetSize = NSSize(width: 1000, height: 780)
 
         let window = NSWindow(
@@ -30,14 +57,21 @@ final class MessageReaderWindowManager: NSObject, NSWindowDelegate {
         )
 
         let contentView = StandaloneMessageWindowView(
+            windowId: windowId,
             initialMessage: message,
             viewModel: viewModel,
             onUpdateTitle: { [weak window] newTitle in
                 let trimmed = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
                 window?.title = trimmed.isEmpty ? L("（无主题）") : trimmed
             },
+            onUpdateCurrentMessageId: { [weak self] newMessageId in
+                self?.displayedMessageIds[windowId] = newMessageId
+            },
+            onRegisterNavigate: { [weak self] handler in
+                self?.navigateHandlers[windowId] = handler
+            },
             onCloseWindow: { [weak self] in
-                self?.close(windowKey: windowKey)
+                self?.close(windowId: windowId)
             }
         )
 
@@ -52,7 +86,7 @@ final class MessageReaderWindowManager: NSObject, NSWindowDelegate {
         window.setContentSize(targetSize)
         window.isReleasedWhenClosed = false
         window.delegate = self
-        window.identifier = NSUserInterfaceItemIdentifier(windowKey)
+        window.identifier = NSUserInterfaceItemIdentifier(windowId.uuidString)
 
         // Position centered over the main window (or screen) with neat cascade offset
         let screenVisible = (NSApp.mainWindow?.screen ?? NSScreen.main)?.visibleFrame
@@ -75,31 +109,57 @@ final class MessageReaderWindowManager: NSObject, NSWindowDelegate {
             window.center()
         }
 
-        windows[windowKey] = window
+        windows[windowId] = window
+        displayedMessageIds[windowId] = message.id
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    func close(windowKey: String) {
-        if let window = windows.removeValue(forKey: windowKey) {
+    func close(windowId: UUID) {
+        displayedMessageIds.removeValue(forKey: windowId)
+        navigateHandlers.removeValue(forKey: windowId)
+        hiddenForLockWindowIds.remove(windowId)
+        if let window = windows.removeValue(forKey: windowId) {
             window.delegate = nil
             window.close()
         }
     }
 
+    func setPrivacyLocked(_ locked: Bool) {
+        if locked {
+            for (id, window) in windows where window.isVisible {
+                hiddenForLockWindowIds.insert(id)
+                window.orderOut(nil)
+            }
+        } else {
+            let toRestore = hiddenForLockWindowIds
+            hiddenForLockWindowIds.removeAll()
+            for id in toRestore {
+                windows[id]?.orderFront(nil)
+            }
+        }
+    }
+
     func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow,
-              let key = window.identifier?.rawValue else {
+              let rawId = window.identifier?.rawValue,
+              let uuid = UUID(uuidString: rawId) else {
             return
         }
-        windows.removeValue(forKey: key)
+        windows.removeValue(forKey: uuid)
+        displayedMessageIds.removeValue(forKey: uuid)
+        navigateHandlers.removeValue(forKey: uuid)
+        hiddenForLockWindowIds.remove(uuid)
     }
 }
 
 private struct StandaloneMessageWindowView: View {
+    let windowId: UUID
     @Bindable var viewModel: MailViewModel
-    let onUpdateTitle: (String) -> Void
-    let onCloseWindow: () -> Void
+    let onUpdateTitle: @MainActor (String) -> Void
+    let onUpdateCurrentMessageId: @MainActor (String) -> Void
+    let onRegisterNavigate: @MainActor (@escaping @MainActor (Int) -> Void) -> Void
+    let onCloseWindow: @MainActor () -> Void
 
     @Environment(\.colorScheme) private var systemColorScheme
     @State private var currentMessage: MailMessage
@@ -108,13 +168,19 @@ private struct StandaloneMessageWindowView: View {
     @State private var correspondenceMessages: [MailMessage] = []
 
     init(
+        windowId: UUID,
         initialMessage: MailMessage,
         viewModel: MailViewModel,
-        onUpdateTitle: @escaping (String) -> Void,
-        onCloseWindow: @escaping () -> Void
+        onUpdateTitle: @MainActor @escaping (String) -> Void,
+        onUpdateCurrentMessageId: @MainActor @escaping (String) -> Void,
+        onRegisterNavigate: @MainActor @escaping (@escaping @MainActor (Int) -> Void) -> Void,
+        onCloseWindow: @MainActor @escaping () -> Void
     ) {
+        self.windowId = windowId
         self.viewModel = viewModel
         self.onUpdateTitle = onUpdateTitle
+        self.onUpdateCurrentMessageId = onUpdateCurrentMessageId
+        self.onRegisterNavigate = onRegisterNavigate
         self.onCloseWindow = onCloseWindow
         self._currentMessage = State(initialValue: initialMessage)
     }
@@ -123,7 +189,8 @@ private struct StandaloneMessageWindowView: View {
         viewModel.appearance.colorScheme ?? systemColorScheme
     }
 
-    /// Keeps flags (read, star, label, snooze, note) live-synced with main viewModel edits.
+    /// Keeps flags (read, star, label, snooze, note, readReceiptSent) live-synced with viewModel edits,
+    /// even after the main window switches to a different folder.
     private var liveSyncedMessage: MailMessage {
         var msg = currentMessage
         if let detail = viewModel.selectedMessageDetail, detail.id == msg.id {
@@ -132,6 +199,7 @@ private struct StandaloneMessageWindowView: View {
             msg.colorLabel = detail.colorLabel
             msg.snoozeUntil = detail.snoozeUntil
             msg.privateNote = detail.privateNote
+            msg.readReceiptSent = detail.readReceiptSent
             if !msg.isBodyLoaded && detail.isBodyLoaded {
                 msg = detail
             }
@@ -141,6 +209,14 @@ private struct StandaloneMessageWindowView: View {
             msg.colorLabel = listRow.colorLabel
             msg.snoozeUntil = listRow.snoozeUntil
             msg.privateNote = listRow.privateNote
+            msg.readReceiptSent = listRow.readReceiptSent
+        } else if let patch = viewModel.messageMutationPatches[msg.id] {
+            if let isRead = patch.isRead { msg.isRead = isRead }
+            if let isStarred = patch.isStarred { msg.isStarred = isStarred }
+            if let colorLabel = patch.colorLabel { msg.colorLabel = colorLabel }
+            if let snoozeUntil = patch.snoozeUntil { msg.snoozeUntil = snoozeUntil }
+            if let privateNote = patch.privateNote { msg.privateNote = privateNote }
+            if let readReceiptSent = patch.readReceiptSent { msg.readReceiptSent = readReceiptSent }
         }
         return msg
     }
@@ -165,12 +241,14 @@ private struct StandaloneMessageWindowView: View {
         guard target >= 0 && target < viewModel.visibleMessages.count else { return }
         let nextMsg = viewModel.visibleMessages[target]
         currentMessage = nextMsg
+        onUpdateCurrentMessageId(nextMsg.id)
         onUpdateTitle(nextMsg.subject)
     }
 
     var body: some View {
         MessageDetailView(
             viewModel: viewModel,
+            standaloneWindowId: windowId,
             standaloneMessage: liveSyncedMessage,
             isStandaloneLoading: isLoadingBody,
             standaloneThreadMessages: threadMessages,
@@ -181,10 +259,16 @@ private struct StandaloneMessageWindowView: View {
             onStandaloneNext: { navigateAdjacent(offset: 1) },
             onSelectStandaloneMessage: { nextMsg in
                 currentMessage = nextMsg
+                onUpdateCurrentMessageId(nextMsg.id)
                 onUpdateTitle(nextMsg.subject)
             },
             onCloseStandaloneWindow: onCloseWindow
         )
+        .overlay {
+            if viewModel.isLocked {
+                Rectangle().fill(.ultraThinMaterial)
+            }
+        }
         .frame(
             minWidth: 740,
             idealWidth: 1000,
@@ -195,8 +279,15 @@ private struct StandaloneMessageWindowView: View {
         )
         .preferredColorScheme(viewModel.appearance.colorScheme)
         .tint(viewModel.visualVibe.accentTint(for: effectiveColorScheme))
+        .onAppear {
+            onUpdateCurrentMessageId(currentMessage.id)
+            onRegisterNavigate { offset in
+                navigateAdjacent(offset: offset)
+            }
+        }
         .task(id: currentMessage.id) {
             let target = currentMessage
+            onUpdateCurrentMessageId(target.id)
             if !target.isBodyLoaded {
                 isLoadingBody = true
             }

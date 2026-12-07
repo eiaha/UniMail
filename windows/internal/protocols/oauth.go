@@ -7,12 +7,14 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"unimail-windows/internal/models"
@@ -91,24 +93,34 @@ func AuthorizeWithBrowser(ctx context.Context, providerID, customClientID, custo
 		err  error
 	}
 	resCh := make(chan cbResult, 1)
+	var sendOnce sync.Once
+	sendResult := func(r cbResult) {
+		sendOnce.Do(func() {
+			resCh <- r
+		})
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/callback", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		if errMsg := q.Get("error"); errMsg != "" {
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			_, _ = w.Write([]byte("<html><body style='font-family:sans-serif;text-align:center;padding:48px;'><h2>授权已取消或失败</h2><p>" + errMsg + "</p><p>您可以关闭此标签页并返回 UniMail。</p></body></html>"))
-			resCh <- cbResult{err: fmt.Errorf("OAuth 授权失败: %s", errMsg)}
+		if q.Get("state") != state {
+			http.Error(w, "Invalid OAuth state", http.StatusBadRequest)
 			return
 		}
-		if q.Get("state") != state {
-			resCh <- cbResult{err: fmt.Errorf("OAuth state 校验不匹配")}
+		if errMsg := q.Get("error"); errMsg != "" {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte("<html><body style='font-family:sans-serif;text-align:center;padding:48px;'><h2>授权已取消或失败</h2><p>" + html.EscapeString(errMsg) + "</p><p>您可以关闭此标签页并返回 UniMail。</p></body></html>"))
+			sendResult(cbResult{err: fmt.Errorf("OAuth 授权失败: %s", errMsg)})
 			return
 		}
 		code := q.Get("code")
+		if code == "" {
+			http.Error(w, "Missing OAuth authorization code", http.StatusBadRequest)
+			return
+		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write([]byte("<html><body style='font-family:Segoe UI,Microsoft YaHei UI,sans-serif;text-align:center;padding:56px;'><h2>UniMail 授权成功 ✓</h2><p>您现在可以关闭此浏览器标签页并返回 UniMail。</p></body></html>"))
-		resCh <- cbResult{code: code}
+		sendResult(cbResult{code: code})
 	})
 
 	srv := &http.Server{Handler: mux}

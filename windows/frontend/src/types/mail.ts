@@ -279,6 +279,7 @@ export interface UpdateRelease {
   downloadUrl: string;
   portableUrl?: string;
   sha256?: string;
+  portableSha256?: string;
   notes?: string;
 }
 
@@ -309,6 +310,8 @@ export interface BootstrapPayload {
   mcp: MCPInfo;
   undoLabel: string;
   attachmentCount?: number;
+  starredCount?: number;
+  todoCount?: number;
 }
 
 export interface SendEmailRequest {

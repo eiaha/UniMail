@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -23,6 +24,7 @@ type SyncEngine struct {
 	mu        sync.Mutex
 	idleStops map[string]context.CancelFunc
 	syncing   map[string]bool
+	oauthMu   map[string]*sync.Mutex
 }
 
 func NewSyncEngine(st *store.MailStore, v *security.Vault, onNotify func(string, any)) *SyncEngine {
@@ -32,6 +34,33 @@ func NewSyncEngine(st *store.MailStore, v *security.Vault, onNotify func(string,
 		onNotify:  onNotify,
 		idleStops: make(map[string]context.CancelFunc),
 		syncing:   make(map[string]bool),
+		oauthMu:   make(map[string]*sync.Mutex),
+	}
+}
+
+func (e *SyncEngine) getOAuthLock(accountID string) *sync.Mutex {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.oauthMu == nil {
+		e.oauthMu = make(map[string]*sync.Mutex)
+	}
+	m, ok := e.oauthMu[accountID]
+	if !ok {
+		m = &sync.Mutex{}
+		e.oauthMu[accountID] = m
+	}
+	return m
+}
+
+func (e *SyncEngine) checkUIDValidity(folderID string, uidValidity uint32) {
+	if uidValidity == 0 {
+		return
+	}
+	stored := e.store.GetFolderUIDValidity(folderID)
+	if stored > 0 && stored != uidValidity {
+		_ = e.store.ResetFolderForUIDValidityChange(folderID, uidValidity)
+	} else if stored == 0 {
+		_ = e.store.SetFolderUIDValidity(folderID, uidValidity)
 	}
 }
 
@@ -43,16 +72,26 @@ func (e *SyncEngine) emit(event string, payload any) {
 
 func (e *SyncEngine) resolveAuth(ctx context.Context, acc models.MailAccount) (password string, oauthToken string, err error) {
 	if acc.AuthMethod == models.AuthOAuth2 {
+		accLock := e.getOAuthLock(acc.ID)
+		accLock.Lock()
+		defer accLock.Unlock()
+
 		bundle, ok := e.vault.GetOAuthTokens(acc.ID)
 		if !ok {
 			return "", "", fmt.Errorf("未找到账号 %s 的 OAuth 令牌，请重新授权", acc.EmailAddress)
 		}
-		if bundle.IsExpired() && bundle.RefreshToken != "" {
-			refreshed, refErr := protocols.RefreshOAuthToken(ctx, *bundle)
-			if refErr == nil {
-				_ = e.vault.SaveOAuthTokens(acc.ID, *refreshed)
-				bundle = refreshed
+		if bundle.IsExpired() {
+			if bundle.RefreshToken == "" {
+				return "", "", fmt.Errorf("账号 %s 的 OAuth 令牌已过期，请重新授权", acc.EmailAddress)
 			}
+			refreshed, refErr := protocols.RefreshOAuthToken(ctx, *bundle)
+			if refErr != nil {
+				return "", "", fmt.Errorf("刷新账号 %s 的 OAuth 令牌失败: %w", acc.EmailAddress, refErr)
+			}
+			if saveErr := e.vault.SaveOAuthTokens(acc.ID, *refreshed); saveErr != nil {
+				return "", "", fmt.Errorf("保存刷新后的 OAuth 令牌失败: %w", saveErr)
+			}
+			bundle = refreshed
 		}
 		return "", bundle.AccessToken, nil
 	}
@@ -148,17 +187,19 @@ func (e *SyncEngine) SyncAccount(ctx context.Context, acc models.MailAccount) (i
 
 	cli, err := e.connectIMAP(ctx, acc)
 	if err != nil {
-		acc.LastError = err.Error()
-		_ = e.store.UpsertAccount(acc)
+		_ = e.store.UpdateAccountSyncStatus(acc.ID, nil, err.Error())
 		e.emit("mail:sync-status", map[string]any{"accountId": acc.ID, "status": "error", "error": err.Error()})
 		return 0, err
 	}
-	defer cli.Close()
+	defer func() {
+		if cli != nil {
+			_ = cli.Close()
+		}
+	}()
 
 	folders, err := cli.ListFolders(acc.ID)
 	if err != nil {
-		acc.LastError = err.Error()
-		_ = e.store.UpsertAccount(acc)
+		_ = e.store.UpdateAccountSyncStatus(acc.ID, nil, err.Error())
 		e.emit("mail:sync-status", map[string]any{"accountId": acc.ID, "status": "error", "error": err.Error()})
 		return 0, err
 	}
@@ -198,6 +239,7 @@ func (e *SyncEngine) SyncAccount(ctx context.Context, acc models.MailAccount) (i
 		if err := cli.Examine(f.IMAPName); err != nil {
 			continue
 		}
+		e.checkUIDValidity(f.ID, cli.LastUIDValidity())
 		uids, err := cli.UIDSearchAll()
 		if err != nil {
 			continue
@@ -251,6 +293,7 @@ func (e *SyncEngine) SyncAccount(ctx context.Context, acc models.MailAccount) (i
 				if fetchErr != nil {
 					folderHadErr = true
 					_ = cli.Close()
+					cli = nil
 					if reCli, rErr := e.connectIMAP(ctx, acc); rErr == nil {
 						cli = reCli
 						if cli.Examine(f.IMAPName) == nil {
@@ -274,10 +317,32 @@ func (e *SyncEngine) SyncAccount(ctx context.Context, acc models.MailAccount) (i
 					}
 				}
 				var batch []models.MailMessage
+				var ruleReadMsgs, ruleStarMsgs, ruleDeleteMsgs []models.MailMessage
+				type ruleMoveItem struct {
+					orig       models.MailMessage
+					targetID   string
+					targetRole models.FolderRole
+				}
+				var ruleMoves []ruleMoveItem
 				for _, rm := range rawMsgs {
 					msg := buildHeaderMessage(acc.ID, f, rm)
 					if f.Role == models.RoleInbox {
+						orig := msg
 						e.applyRulesToIncoming(&msg, rules, folders)
+						if msg.IsRead && !orig.IsRead {
+							ruleReadMsgs = append(ruleReadMsgs, orig)
+						}
+						if msg.IsStarred && !orig.IsStarred {
+							ruleStarMsgs = append(ruleStarMsgs, orig)
+						}
+						if msg.FolderID != orig.FolderID || msg.FolderRole != orig.FolderRole {
+							if msg.FolderRole == models.RoleTrash {
+								ruleDeleteMsgs = append(ruleDeleteMsgs, orig)
+							} else {
+								ruleMoves = append(ruleMoves, ruleMoveItem{orig: orig, targetID: msg.FolderID, targetRole: msg.FolderRole})
+							}
+							msg.UID = 0
+						}
 						if latestSubject == "" {
 							latestSubject = msg.Subject
 						}
@@ -290,6 +355,22 @@ func (e *SyncEngine) SyncAccount(ctx context.Context, acc models.MailAccount) (i
 						e.emit("mail:synced", map[string]any{"accountId": acc.ID, "newCount": len(batch)})
 					}
 				}
+				if len(ruleReadMsgs) > 0 {
+					go e.PushRemoteBatchFlags(ruleReadMsgs, `\Seen`, true)
+				}
+				if len(ruleStarMsgs) > 0 {
+					go e.PushRemoteBatchFlags(ruleStarMsgs, `\Flagged`, true)
+				}
+				if len(ruleDeleteMsgs) > 0 {
+					go e.PushRemoteDelete(ruleDeleteMsgs)
+				}
+				for _, mv := range ruleMoves {
+					mv := mv
+					go e.PushRemoteMove([]models.MailMessage{mv.orig}, mv.targetID, mv.targetRole)
+				}
+				if cli == nil {
+					break
+				}
 			}
 		}
 
@@ -297,7 +378,7 @@ func (e *SyncEngine) SyncAccount(ctx context.Context, acc models.MailAccount) (i
 		// and keeps sync lightning-fast; full bodies hydrate on demand in read-only EXAMINE mode when opened).
 
 		// Bidirectional reconciliation: mirror remote deletions & \Seen/\Flagged changes from phone/Mac/webmail
-		if len(existing) > 0 && !folderHadErr {
+		if len(existing) > 0 && !folderHadErr && cli != nil {
 			flagWindowStart := len(uids) - 200
 			if flagWindowStart < 0 {
 				flagWindowStart = 0
@@ -310,16 +391,17 @@ func (e *SyncEngine) SyncAccount(ctx context.Context, acc models.MailAccount) (i
 					}
 				}
 			}
-			if ch, rErr := e.store.ReconcileFolderState(f.ID, liveUIDs, flagMap); rErr == nil && ch > 0 {
+			if ch, rErr := e.store.ReconcileFolderState(f.ID, liveUIDs, true, flagMap); rErr == nil && ch > 0 {
 				reconciledTotal += ch
 			}
+		}
+		if cli == nil {
+			break
 		}
 	}
 
 	now := time.Now()
-	acc.LastSyncDate = &now
-	acc.LastError = ""
-	_ = e.store.UpsertAccount(acc)
+	_ = e.store.UpdateAccountSyncStatus(acc.ID, &now, "")
 	e.emit("mail:sync-status", map[string]any{"accountId": acc.ID, "status": "done", "error": ""})
 	e.emit("mail:synced", map[string]any{"accountId": acc.ID, "newCount": newCount, "reconciled": reconciledTotal})
 	if newCount > 0 {
@@ -465,6 +547,7 @@ func (e *SyncEngine) SyncSingleFolder(ctx context.Context, acc models.MailAccoun
 	if err := cli.Examine(folder.IMAPName); err != nil {
 		return 0, err
 	}
+	e.checkUIDValidity(folder.ID, cli.LastUIDValidity())
 	uids, err := cli.UIDSearchAll()
 	if err != nil {
 		return 0, err
@@ -521,7 +604,7 @@ func (e *SyncEngine) SyncSingleFolder(ctx context.Context, acc models.MailAccoun
 				}
 			}
 		}
-		_, _ = e.store.ReconcileFolderState(folder.ID, liveUIDs, flagMap)
+		_, _ = e.store.ReconcileFolderState(folder.ID, liveUIDs, true, flagMap)
 	}
 	return fetched, nil
 }
@@ -539,6 +622,7 @@ func (e *SyncEngine) LoadOlderMessages(ctx context.Context, acc models.MailAccou
 	if err := cli.Examine(folder.IMAPName); err != nil {
 		return 0, err
 	}
+	e.checkUIDValidity(folder.ID, cli.LastUIDValidity())
 	uids, err := cli.UIDSearchAll()
 	if err != nil || len(uids) == 0 {
 		return 0, err
@@ -682,7 +766,7 @@ func (e *SyncEngine) applyRulesToIncoming(msg *models.MailMessage, rules []model
 	}
 }
 
-// RunRulesNow evaluates all enabled rules against existing inbox messages.
+// RunRulesNow evaluates all enabled rules against existing inbox messages and mirrors changes to IMAP.
 func (e *SyncEngine) RunRulesNow() (int, error) {
 	rules, err := e.store.FetchRules()
 	if err != nil {
@@ -694,13 +778,49 @@ func (e *SyncEngine) RunRulesNow() (int, error) {
 		return 0, err
 	}
 	affected := 0
+	var readPush, starPush, deletePush []models.MailMessage
+	type moveItem struct {
+		orig       models.MailMessage
+		targetID   string
+		targetRole models.FolderRole
+	}
+	var moves []moveItem
+
 	for _, m := range msgs {
 		orig := m
 		e.applyRulesToIncoming(&m, rules, folders)
 		if m.IsRead != orig.IsRead || m.IsStarred != orig.IsStarred || m.FolderID != orig.FolderID || m.FolderRole != orig.FolderRole {
+			if m.IsRead && !orig.IsRead {
+				readPush = append(readPush, orig)
+			}
+			if m.IsStarred && !orig.IsStarred {
+				starPush = append(starPush, orig)
+			}
+			if m.FolderID != orig.FolderID || m.FolderRole != orig.FolderRole {
+				if m.FolderRole == models.RoleTrash {
+					deletePush = append(deletePush, orig)
+				} else {
+					moves = append(moves, moveItem{orig: orig, targetID: m.FolderID, targetRole: m.FolderRole})
+				}
+				_ = e.store.MoveMessageFolder(m.ID, m.FolderID, m.FolderRole)
+				m.UID = 0
+			}
 			_ = e.store.UpsertMessages([]models.MailMessage{m})
 			affected++
 		}
+	}
+	if len(readPush) > 0 {
+		go e.PushRemoteBatchFlags(readPush, `\Seen`, true)
+	}
+	if len(starPush) > 0 {
+		go e.PushRemoteBatchFlags(starPush, `\Flagged`, true)
+	}
+	if len(deletePush) > 0 {
+		go e.PushRemoteDelete(deletePush)
+	}
+	for _, mv := range moves {
+		mv := mv
+		go e.PushRemoteMove([]models.MailMessage{mv.orig}, mv.targetID, mv.targetRole)
 	}
 	return affected, nil
 }
@@ -725,6 +845,18 @@ func (e *SyncEngine) StartIdleWatchers() {
 	}
 }
 
+func (e *SyncEngine) StopIdleWatcher(accountID string) {
+	e.mu.Lock()
+	cancel, ok := e.idleStops[accountID]
+	if ok {
+		delete(e.idleStops, accountID)
+	}
+	e.mu.Unlock()
+	if ok && cancel != nil {
+		cancel()
+	}
+}
+
 func (e *SyncEngine) StopIdleWatchers() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -735,39 +867,82 @@ func (e *SyncEngine) StopIdleWatchers() {
 }
 
 func (e *SyncEngine) idleLoop(ctx context.Context, acc models.MailAccount) {
+	backoff := 10 * time.Second
+	const maxBackoff = 5 * time.Minute
+	sleepBackoff := func() bool {
+		wait := backoff
+		if backoff < maxBackoff {
+			backoff *= 2
+			if backoff > maxBackoff {
+				backoff = maxBackoff
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(wait):
+			return true
+		}
+	}
+
 	for {
 		if ctx.Err() != nil {
 			return
 		}
 		cli, err := e.connectIMAP(ctx, acc)
 		if err != nil {
-			select {
-			case <-ctx.Done():
+			if !sleepBackoff() {
 				return
-			case <-time.After(45 * time.Second):
-				continue
 			}
+			continue
 		}
 		if err := cli.Examine("INBOX"); err != nil {
 			_ = cli.Close()
-			select {
-			case <-ctx.Done():
+			if !sleepBackoff() {
 				return
-			case <-time.After(60 * time.Second):
-				continue
 			}
+			continue
 		}
+		unsupported := false
 		for ctx.Err() == nil {
 			notified, err := cli.WaitIdle(ctx, 12*time.Minute)
 			if err != nil {
+				if errors.Is(err, protocols.ErrIdleUnsupported) {
+					unsupported = true
+				}
 				break
 			}
+			backoff = 10 * time.Second
 			if notified {
 				_, _ = e.SyncAccount(ctx, acc)
 			}
 		}
 		_ = cli.Close()
+		if unsupported {
+			// Server returned BAD/NO on IDLE; stop IDLE loop so periodic auto-sync handles this account cleanly
+			e.StopIdleWatcher(acc.ID)
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if !sleepBackoff() {
+			return
+		}
 	}
+}
+
+func providerAutoSavesSent(acc models.MailAccount) bool {
+	p := strings.ToLower(strings.TrimSpace(acc.ProviderID))
+	switch p {
+	case "gmail", "google", "outlook", "microsoft", "hotmail", "live", "office365":
+		return true
+	}
+	host := strings.ToLower(strings.TrimSpace(acc.SMTPHost))
+	return strings.Contains(host, "gmail.com") ||
+		strings.Contains(host, "googlemail.com") ||
+		strings.Contains(host, "office365.com") ||
+		strings.Contains(host, "outlook.com")
 }
 
 func (e *SyncEngine) SendEmail(ctx context.Context, req models.SendEmailRequest) error {
@@ -836,30 +1011,31 @@ func (e *SyncEngine) SendEmail(ctx context.Context, req models.SendEmailRequest)
 		plain = protocols.StripHTML(req.HTMLBody)
 	}
 	sentMsg := models.MailMessage{
-		ID:             sentID,
-		AccountID:      acc.ID,
-		FolderID:       folderID,
-		FolderRole:     models.RoleSent,
-		UID:            uint32(time.Now().Unix() & 0x7fffffff),
-		Subject:        req.Subject,
-		From:           models.EmailAddress{Name: acc.DisplayName, Address: acc.EmailAddress},
-		To:             req.To,
-		Cc:             req.Cc,
-		Bcc:            req.Bcc,
-		Date:           time.Now(),
-		Snippet:        protocols.MakeSnippet(plain),
-		TextBody:       plain,
-		HTMLBody:       req.HTMLBody,
-		IsRead:         true,
-		HasAttachments: len(atts) > 0,
-		IsBodyLoaded:   true,
-		Size:           len(rawMIME),
-		Attachments:    atts,
+		ID:              sentID,
+		AccountID:       acc.ID,
+		FolderID:        folderID,
+		FolderRole:      models.RoleSent,
+		UID:             0,
+		MessageIDHeader: protocols.ExtractMessageIDHeader(rawMIME),
+		Subject:         req.Subject,
+		From:            models.EmailAddress{Name: acc.DisplayName, Address: acc.EmailAddress},
+		To:              req.To,
+		Cc:              req.Cc,
+		Bcc:             req.Bcc,
+		Date:            time.Now(),
+		Snippet:         protocols.MakeSnippet(plain),
+		TextBody:        plain,
+		HTMLBody:        req.HTMLBody,
+		IsRead:          true,
+		HasAttachments:  len(atts) > 0,
+		IsBodyLoaded:    true,
+		Size:            len(rawMIME),
+		Attachments:     atts,
 	}
 	_ = e.store.UpsertMessages([]models.MailMessage{sentMsg})
 
-	// Best-effort IMAP APPEND to remote Sent folder
-	if !acc.IsDemo && sentFolder != nil {
+	// Best-effort IMAP APPEND to remote Sent folder (skip Gmail/Outlook which auto-save SMTP-sent mail)
+	if !acc.IsDemo && sentFolder != nil && !providerAutoSavesSent(*acc) {
 		go func(account models.MailAccount, mailbox string, raw []byte) {
 			bgCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
@@ -909,7 +1085,7 @@ func (e *SyncEngine) SaveDraft(req models.SendEmailRequest) (string, error) {
 		AccountID:    acc.ID,
 		FolderID:     folderID,
 		FolderRole:   models.RoleDrafts,
-		UID:          uint32(time.Now().Unix() & 0x7fffffff),
+		UID:          0,
 		Subject:      req.Subject,
 		From:         models.EmailAddress{Name: acc.DisplayName, Address: acc.EmailAddress},
 		To:           req.To,
@@ -1033,6 +1209,125 @@ func (e *SyncEngine) PushRemoteMove(msgs []models.MailMessage, targetFolderID st
 	}
 }
 
+func (e *SyncEngine) PushRemoteBatchFlags(msgs []models.MailMessage, flag string, add bool) {
+	if len(msgs) == 0 {
+		return
+	}
+	accounts, err := e.store.FetchAccounts()
+	if err != nil {
+		return
+	}
+	folders, _ := e.store.FetchFolders()
+	accMap := make(map[string]models.MailAccount, len(accounts))
+	for _, a := range accounts {
+		accMap[a.ID] = a
+	}
+	folderMap := make(map[string]models.MailFolder, len(folders))
+	for _, f := range folders {
+		folderMap[f.ID] = f
+	}
+	type groupKey struct {
+		accountID string
+		folderID  string
+	}
+	groups := make(map[groupKey][]uint32)
+	for _, m := range msgs {
+		if m.UID == 0 || strings.Contains(m.ID, "::local-") || strings.Contains(m.ID, "::draft-") {
+			continue
+		}
+		acc, ok := accMap[m.AccountID]
+		if !ok || acc.IsDemo {
+			continue
+		}
+		k := groupKey{accountID: m.AccountID, folderID: m.FolderID}
+		groups[k] = append(groups[k], m.UID)
+	}
+	for k, uids := range groups {
+		acc := accMap[k.accountID]
+		mailbox := "INBOX"
+		if sf, ok := folderMap[k.folderID]; ok && sf.IMAPName != "" {
+			mailbox = sf.IMAPName
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+		if cli, err := e.connectIMAP(ctx, acc); err == nil {
+			if cli.Select(mailbox) == nil {
+				for start := 0; start < len(uids); start += 100 {
+					end := start + 100
+					if end > len(uids) {
+						end = len(uids)
+					}
+					_ = cli.UIDBatchStoreFlag(uids[start:end], flag, add)
+				}
+			}
+			_ = cli.Close()
+		}
+		cancel()
+	}
+}
+
+// PushRemoteRestore performs a compensating remote move back to each snapshot's original folder
+// when UndoLastAction is triggered after the 5-second undoable timer already pushed a remote move/delete.
+func (e *SyncEngine) PushRemoteRestore(snaps []models.MailMessage, currentFolderID string, currentRole models.FolderRole) {
+	if len(snaps) == 0 {
+		return
+	}
+	accounts, err := e.store.FetchAccounts()
+	if err != nil {
+		return
+	}
+	folders, _ := e.store.FetchFolders()
+	accMap := make(map[string]models.MailAccount, len(accounts))
+	for _, a := range accounts {
+		accMap[a.ID] = a
+	}
+	folderMap := make(map[string]models.MailFolder, len(folders))
+	for _, f := range folders {
+		folderMap[f.ID] = f
+	}
+	for _, snap := range snaps {
+		if snap.MessageIDHeader == "" || snap.UID == 0 {
+			continue
+		}
+		acc, ok := accMap[snap.AccountID]
+		if !ok || acc.IsDemo {
+			continue
+		}
+		srcMailbox := ""
+		if currentFolderID != "" {
+			if cf, ok := folderMap[currentFolderID]; ok && cf.AccountID == acc.ID {
+				srcMailbox = cf.IMAPName
+			}
+		}
+		if srcMailbox == "" && currentRole != "" {
+			if cf := findFolderByRole(folders, acc.ID, currentRole); cf != nil {
+				srcMailbox = cf.IMAPName
+			}
+		}
+		destMailbox := ""
+		if df, ok := folderMap[snap.FolderID]; ok && df.AccountID == acc.ID {
+			destMailbox = df.IMAPName
+		}
+		if destMailbox == "" && snap.FolderRole != "" {
+			if df := findFolderByRole(folders, acc.ID, snap.FolderRole); df != nil {
+				destMailbox = df.IMAPName
+			}
+		}
+		if srcMailbox == "" || destMailbox == "" || strings.EqualFold(srcMailbox, destMailbox) {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		if cli, err := e.connectIMAP(ctx, acc); err == nil {
+			if cli.Select(srcMailbox) == nil {
+				if foundUIDs, sErr := cli.UIDSearchHeader("Message-ID", snap.MessageIDHeader); sErr == nil && len(foundUIDs) > 0 {
+					_ = cli.UIDBatchMoveOrCopyDelete(foundUIDs, destMailbox)
+				}
+			}
+			_ = cli.Close()
+		}
+		cancel()
+	}
+}
+
 func (e *SyncEngine) PushRemoteDelete(msgs []models.MailMessage) {
 	if len(msgs) == 0 {
 		return
@@ -1076,17 +1371,21 @@ func (e *SyncEngine) PushRemoteDelete(msgs []models.MailMessage) {
 			srcMailbox = sf.IMAPName
 		}
 		trashFolder := findFolderByRole(folders, acc.ID, models.RoleTrash)
-		permanent := k.folderRole == models.RoleTrash || trashFolder == nil || strings.EqualFold(srcMailbox, trashFolder.IMAPName)
+		isAlreadyInTrash := k.folderRole == models.RoleTrash || (trashFolder != nil && strings.EqualFold(srcMailbox, trashFolder.IMAPName))
+
+		// Never silently escalate soft delete to permanent delete when Trash folder cannot be identified.
+		if !isAlreadyInTrash && (trashFolder == nil || trashFolder.IMAPName == "") {
+			continue
+		}
 
 		ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 		if cli, err := e.connectIMAP(ctx, acc); err == nil {
 			if cli.Select(srcMailbox) == nil {
-				if permanent {
+				if isAlreadyInTrash {
 					_ = cli.UIDDeletePermanent(uids)
 				} else {
-					if err := cli.UIDBatchMoveOrCopyDelete(uids, trashFolder.IMAPName); err != nil {
-						_ = cli.UIDDeletePermanent(uids)
-					}
+					// Never fall back to UIDDeletePermanent if moving to Trash fails!
+					_ = cli.UIDBatchMoveOrCopyDelete(uids, trashFolder.IMAPName)
 				}
 			}
 			_ = cli.Close()

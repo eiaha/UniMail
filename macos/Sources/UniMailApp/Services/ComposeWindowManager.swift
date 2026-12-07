@@ -9,9 +9,12 @@ final class ComposeWindowManager: NSObject, NSWindowDelegate {
     static let shared = ComposeWindowManager()
 
     private var windows: [UUID: NSWindow] = [:]
+    private var closeGuards: [UUID: @MainActor () -> Bool] = [:]
+    private var hiddenForLockWindowIds: Set<UUID> = []
     private var cascadeOffset: CGFloat = 0
 
     func open(context: ComposeContext, viewModel: MailViewModel) {
+        guard !viewModel.isLocked else { return }
         let id = context.id
         if let existing = windows[id] {
             existing.makeKeyAndOrderFront(nil)
@@ -21,10 +24,18 @@ final class ComposeWindowManager: NSObject, NSWindowDelegate {
         let contentView = ComposeSheet(
             viewModel: viewModel,
             context: context,
+            onRegisterCloseGuard: { [weak self] guardHandler in
+                self?.closeGuards[id] = guardHandler
+            },
             onCloseWindow: { [weak self] in
                 self?.close(id: id)
             }
         )
+        .overlay {
+            if viewModel.isLocked {
+                Rectangle().fill(.ultraThinMaterial)
+            }
+        }
         .preferredColorScheme(viewModel.appearance.colorScheme)
 
         let targetSize = NSSize(
@@ -62,10 +73,36 @@ final class ComposeWindowManager: NSObject, NSWindowDelegate {
     }
 
     func close(id: UUID) {
+        closeGuards.removeValue(forKey: id)
+        hiddenForLockWindowIds.remove(id)
         if let window = windows.removeValue(forKey: id) {
             window.delegate = nil
             window.close()
         }
+    }
+
+    func setPrivacyLocked(_ locked: Bool) {
+        if locked {
+            for (id, window) in windows where window.isVisible {
+                hiddenForLockWindowIds.insert(id)
+                window.orderOut(nil)
+            }
+        } else {
+            let toRestore = hiddenForLockWindowIds
+            hiddenForLockWindowIds.removeAll()
+            for id in toRestore {
+                windows[id]?.orderFront(nil)
+            }
+        }
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard let rawId = sender.identifier?.rawValue,
+              let uuid = UUID(uuidString: rawId),
+              let guardHandler = closeGuards[uuid] else {
+            return true
+        }
+        return guardHandler()
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -75,5 +112,7 @@ final class ComposeWindowManager: NSObject, NSWindowDelegate {
             return
         }
         windows.removeValue(forKey: uuid)
+        closeGuards.removeValue(forKey: uuid)
+        hiddenForLockWindowIds.remove(uuid)
     }
 }

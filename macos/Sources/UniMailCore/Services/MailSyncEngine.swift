@@ -30,6 +30,7 @@ public enum SyncError: LocalizedError {
 public actor MailSyncEngine {
     public let store: MailStore
     public let secretStore: SecretStore
+    private var activeSyncTasks: [UUID: Task<SyncAccountOutcome, Error>] = [:]
 
     public init(store: MailStore, secretStore: SecretStore) {
         self.store = store
@@ -105,8 +106,28 @@ public actor MailSyncEngine {
 
     /// `password` carries either the app password OR the serialized `OAuthTokenBundle` JSON for `.oauth2` accounts.
     public func testConnection(account: MailAccount, password: String) async -> ConnectionTestResult {
-        async let imapOutcome = testIMAP(account: account, secret: password)
-        async let smtpOutcome = testSMTP(account: account, secret: password)
+        // Resolve OAuth2 access token ONCE before concurrent IMAP/SMTP tests so rotating refresh_tokens never race
+        var effectiveSecret = password
+        if account.authMethod == .oauth2 {
+            do {
+                effectiveSecret = try await resolveAccessToken(
+                    for: account,
+                    overrideSecret: password.isEmpty ? nil : password
+                )
+            } catch {
+                let detail = error.localizedDescription
+                return ConnectionTestResult(
+                    imapSuccess: false,
+                    imapDetail: detail,
+                    imapFolderCount: 0,
+                    smtpSuccess: false,
+                    smtpDetail: detail
+                )
+            }
+        }
+
+        async let imapOutcome = testIMAP(account: account, secret: effectiveSecret)
+        async let smtpOutcome = testSMTP(account: account, secret: effectiveSecret)
         let (imap, smtp) = await (imapOutcome, smtpOutcome)
 
         return ConnectionTestResult(
@@ -161,6 +182,18 @@ public actor MailSyncEngine {
 
     @discardableResult
     public func syncAccount(_ account: MailAccount, maxMessagesPerFolder: Int = 500) async throws -> SyncAccountOutcome {
+        if let existingTask = activeSyncTasks[account.id] {
+            return try await existingTask.value
+        }
+        let task = Task<SyncAccountOutcome, Error> {
+            try await self.performSyncAccount(account, maxMessagesPerFolder: maxMessagesPerFolder)
+        }
+        activeSyncTasks[account.id] = task
+        defer { activeSyncTasks[account.id] = nil }
+        return try await task.value
+    }
+
+    private func performSyncAccount(_ account: MailAccount, maxMessagesPerFolder: Int) async throws -> SyncAccountOutcome {
         if account.isDemo {
             var updated = account
             updated.lastSyncDate = Date()
@@ -178,6 +211,7 @@ public actor MailSyncEngine {
 
         var workingAccount = account
         var newlyArrivedUnreadInbox: [MailMessage] = []
+        var syncedFolderCount = 0
         do {
             try await client.connect()
             try await authenticateIMAP(client, account: account)
@@ -226,17 +260,19 @@ public actor MailSyncEngine {
                         folder.highestUID = 0
                     }
 
-                    let isIncrementalSync = (folder.highestUID > 0 && folder.uidValidity == status.uidValidity)
+                    let isIncrementalSync = (folder.highestUID > 0 && status.uidValidity > 0 && folder.uidValidity == status.uidValidity)
 
-                    // Bidirectional reconciliation on INBOX: sync read/star/delete changes made on phone/webmail
-                    if isIncrementalSync && folder.role == .inbox,
+                    // Bidirectional reconciliation on INBOX and Archive (e.g. Gmail [Gmail]/All Mail):
+                    // sync read/star/delete changes made on phone/webmail
+                    if isIncrementalSync && (folder.role == .inbox || folder.role == .archive),
                        let bounds = try? await store.fetchRecentUIDBounds(inFolderId: folder.id, limit: 60) {
                         if let remoteFlags = try? await client.fetchFlags(from: bounds.minUID, to: bounds.maxUID) {
                             _ = try? await store.reconcileRemoteFolderFlags(
                                 folderId: folder.id,
                                 remoteFlags: remoteFlags,
                                 minUID: bounds.minUID,
-                                maxUID: bounds.maxUID
+                                maxUID: bounds.maxUID,
+                                remoteExists: status.exists
                             )
                         }
                     }
@@ -259,13 +295,27 @@ public actor MailSyncEngine {
                         // Fetch headers in chunks of 50 (newest first) so large mailboxes never hit IMAP command limits
                         let orderedFetch = Array(recentUIDs.reversed())
                         var parsedMessages: [MailMessage] = []
+                        var folderHadChunkFailure = false
+                        var maxFetchedUID: UInt32 = 0
                         var idx = 0
                         while idx < orderedFetch.count {
                             let end = min(idx + 50, orderedFetch.count)
                             let chunk = Array(orderedFetch[idx..<end])
                             idx = end
-                            guard let fetched = try? await client.fetchHeaders(uids: chunk) else { continue }
+                            let fetched: [IMAPFetchedMessage]
+                            do {
+                                fetched = try await client.fetchHeaders(uids: chunk)
+                            } catch let transportErr as TransportError {
+                                folderHadChunkFailure = true
+                                throw transportErr
+                            } catch {
+                                folderHadChunkFailure = true
+                                continue
+                            }
                             for item in fetched {
+                                if item.uid > maxFetchedUID {
+                                    maxFetchedUID = item.uid
+                                }
                                 let msgId = "\(folder.id)::\(item.uid)"
                                 let parsed = MIMEParser.parse(rawData: item.rawData, messageId: msgId)
                                 let hasAttHint = (MIMEParser.parseHeaders(item.rawData)["content-type"] ?? "")
@@ -306,13 +356,18 @@ public actor MailSyncEngine {
                         // Do not prefetch full bodies for unread messages during background sync
                         // (prevents any enterprise/domestic IMAP server from flipping \Seen; bodies load on demand via EXAMINE).
 
-                        if let maxUID = recentUIDs.max() {
-                            folder.highestUID = max(folder.highestUID, maxUID)
+                        // Only advance highestUID when every chunk succeeded so failed UIDs are never permanently skipped
+                        if !folderHadChunkFailure && maxFetchedUID > 0 {
+                            folder.highestUID = max(folder.highestUID, maxFetchedUID)
                         }
                     }
                     folder.uidValidity = status.uidValidity
                     folder.totalCount = max(folder.totalCount, status.exists)
                     try await store.upsertFolders([folder])
+                    syncedFolderCount += 1
+                } catch let transportErr as TransportError {
+                    // Transport dropped or timed out — do NOT swallow across remaining folders
+                    throw transportErr
                 } catch {
                     continue
                 }
@@ -341,10 +396,14 @@ public actor MailSyncEngine {
             try await store.upsertAccount(workingAccount)
             return SyncAccountOutcome(
                 newUnreadInboxMessages: newlyArrivedUnreadInbox,
-                syncedFolderCount: targetFolders.count
+                syncedFolderCount: syncedFolderCount
             )
         } catch {
-            await client.logout()
+            if error is TransportError {
+                await client.closeImmediately()
+            } else {
+                await client.logout()
+            }
             workingAccount.lastError = error.localizedDescription
             try? await store.upsertAccount(workingAccount)
             throw error
@@ -361,33 +420,85 @@ public actor MailSyncEngine {
             security: account.imapSecurity,
             timeout: 25
         )
-        defer { Task { await client.logout() } }
+        do {
+            try await client.connect()
+            try await authenticateIMAP(client, account: account)
 
-        try await client.connect()
-        try await authenticateIMAP(client, account: account)
+            var updatedFolder = folder
+            let status = try await client.examine(mailbox: folder.imapName)
+            // Handle IMAP UIDVALIDITY reset cleanly (purge stale UIDs from old epoch)
+            if updatedFolder.uidValidity != 0 && status.uidValidity != 0 && updatedFolder.uidValidity != status.uidValidity {
+                try await store.resetFolderForUIDValidityChange(folderId: updatedFolder.id, newUIDValidity: status.uidValidity)
+                updatedFolder.uidValidity = status.uidValidity
+                updatedFolder.highestUID = 0
+            }
 
-        var updatedFolder = folder
-        let status = try await client.examine(mailbox: folder.imapName)
-        let isIncremental = (folder.highestUID > 0 && folder.uidValidity == status.uidValidity)
-        let uids = try await client.searchAllUIDs(afterUID: isIncremental ? folder.highestUID : 0)
-        let recentUIDs = Array(uids.suffix(maxMessages))
-        guard !recentUIDs.isEmpty else {
+            let isIncremental = (updatedFolder.highestUID > 0 && status.uidValidity > 0 && updatedFolder.uidValidity == status.uidValidity)
+
+            if isIncremental && (updatedFolder.role == .inbox || updatedFolder.role == .archive),
+               let bounds = try? await store.fetchRecentUIDBounds(inFolderId: updatedFolder.id, limit: 60) {
+                if let remoteFlags = try? await client.fetchFlags(from: bounds.minUID, to: bounds.maxUID) {
+                    _ = try? await store.reconcileRemoteFolderFlags(
+                        folderId: updatedFolder.id,
+                        remoteFlags: remoteFlags,
+                        minUID: bounds.minUID,
+                        maxUID: bounds.maxUID,
+                        remoteExists: status.exists
+                    )
+                }
+            }
+
+            let uids = try await client.searchAllUIDs(afterUID: isIncremental ? updatedFolder.highestUID : 0)
+            let recentUIDs = Array(uids.suffix(maxMessages))
+            guard !recentUIDs.isEmpty else {
+                updatedFolder.uidValidity = status.uidValidity
+                updatedFolder.totalCount = max(updatedFolder.totalCount, status.exists)
+                try await store.upsertFolders([updatedFolder])
+                await client.logout()
+                return 0
+            }
+
+            var folderHadChunkFailure = false
+            var maxFetchedUID: UInt32 = 0
+            var parsedMessages: [MailMessage] = []
+            var idx = 0
+            while idx < recentUIDs.count {
+                let end = min(idx + 50, recentUIDs.count)
+                let chunk = Array(recentUIDs[idx..<end])
+                idx = end
+                let fetched: [IMAPFetchedMessage]
+                do {
+                    fetched = try await client.fetchHeaders(uids: chunk)
+                } catch let transportErr as TransportError {
+                    folderHadChunkFailure = true
+                    throw transportErr
+                } catch {
+                    folderHadChunkFailure = true
+                    continue
+                }
+                for item in fetched {
+                    if item.uid > maxFetchedUID {
+                        maxFetchedUID = item.uid
+                    }
+                }
+                parsedMessages.append(contentsOf: parseHeaderBatch(fetched, accountId: account.id, folder: updatedFolder))
+            }
+
+            if !parsedMessages.isEmpty {
+                try await store.upsertMessages(parsedMessages)
+            }
+            if !folderHadChunkFailure && maxFetchedUID > 0 {
+                updatedFolder.highestUID = max(updatedFolder.highestUID, maxFetchedUID)
+            }
             updatedFolder.uidValidity = status.uidValidity
             updatedFolder.totalCount = max(updatedFolder.totalCount, status.exists)
             try await store.upsertFolders([updatedFolder])
-            return 0
+            await client.logout()
+            return parsedMessages.count
+        } catch {
+            await client.closeImmediately()
+            throw error
         }
-
-        let fetched = try await client.fetchHeaders(uids: recentUIDs)
-        let parsedMessages = parseHeaderBatch(fetched, accountId: account.id, folder: folder)
-        try await store.upsertMessages(parsedMessages)
-        if let maxUID = recentUIDs.max() {
-            updatedFolder.highestUID = max(updatedFolder.highestUID, maxUID)
-        }
-        updatedFolder.uidValidity = status.uidValidity
-        updatedFolder.totalCount = max(updatedFolder.totalCount, status.exists)
-        try await store.upsertFolders([updatedFolder])
-        return parsedMessages.count
     }
 
     /// Paginates older historical messages strictly before the lowest synced UID in a folder.
@@ -404,20 +515,27 @@ public actor MailSyncEngine {
             security: account.imapSecurity,
             timeout: 25
         )
-        defer { Task { await client.logout() } }
+        do {
+            try await client.connect()
+            try await authenticateIMAP(client, account: account)
+            _ = try await client.examine(mailbox: folder.imapName)
 
-        try await client.connect()
-        try await authenticateIMAP(client, account: account)
-        _ = try await client.examine(mailbox: folder.imapName)
+            let olderUIDs = try await client.searchOlderUIDs(beforeUID: lowest)
+            let batchUIDs = Array(olderUIDs.suffix(pageSize))
+            guard !batchUIDs.isEmpty else {
+                await client.logout()
+                return 0
+            }
 
-        let olderUIDs = try await client.searchOlderUIDs(beforeUID: lowest)
-        let batchUIDs = Array(olderUIDs.suffix(pageSize))
-        guard !batchUIDs.isEmpty else { return 0 }
-
-        let fetched = try await client.fetchHeaders(uids: batchUIDs)
-        let parsedMessages = parseHeaderBatch(fetched, accountId: account.id, folder: folder)
-        try await store.upsertMessages(parsedMessages)
-        return parsedMessages.count
+            let fetched = try await client.fetchHeaders(uids: batchUIDs)
+            await client.logout()
+            let parsedMessages = parseHeaderBatch(fetched, accountId: account.id, folder: folder)
+            try await store.upsertMessages(parsedMessages)
+            return parsedMessages.count
+        } catch {
+            await client.closeImmediately()
+            throw error
+        }
     }
 
     private func parseHeaderBatch(_ fetched: [IMAPFetchedMessage], accountId: UUID, folder: MailFolder) -> [MailMessage] {
@@ -460,7 +578,7 @@ public actor MailSyncEngine {
         if existing.isBodyLoaded || account.isDemo {
             return existing
         }
-        guard let folder else { return existing }
+        guard existing.uid > 0, let folder else { return existing }
 
         let client = IMAPClient(
             host: account.imapHost,
@@ -468,35 +586,40 @@ public actor MailSyncEngine {
             security: account.imapSecurity,
             timeout: 25
         )
-        defer {
-            Task { await client.logout() }
+        do {
+            try await client.connect()
+            try await authenticateIMAP(client, account: account)
+            _ = try await client.examine(mailbox: folder.imapName)
+
+            guard let full = try await client.fetchFullMessage(uid: existing.uid),
+                  full.uid == existing.uid,
+                  !full.rawData.isEmpty else {
+                await client.logout()
+                return existing
+            }
+            await client.logout()
+
+            let parsed = MIMEParser.parse(rawData: full.rawData, messageId: existing.id)
+            let nonInlineAttachments = parsed.attachments.filter { !$0.isInline }
+
+            let updated = try await store.updateMessageBody(
+                id: existing.id,
+                subject: parsed.subject,
+                from: parsed.from,
+                to: parsed.to,
+                cc: parsed.cc,
+                snippet: parsed.snippet,
+                textBody: parsed.textBody,
+                htmlBody: parsed.htmlBody,
+                hasAttachments: !nonInlineAttachments.isEmpty,
+                attachments: parsed.attachments,
+                readReceiptTo: parsed.readReceiptTo ?? existing.readReceiptTo
+            )
+            return updated ?? existing
+        } catch {
+            await client.closeImmediately()
+            throw error
         }
-
-        try await client.connect()
-        try await authenticateIMAP(client, account: account)
-        _ = try await client.examine(mailbox: folder.imapName)
-
-        guard let full = try await client.fetchFullMessage(uid: existing.uid) else {
-            return existing
-        }
-        let parsed = MIMEParser.parse(rawData: full.rawData, messageId: existing.id)
-        let nonInlineAttachments = parsed.attachments.filter { !$0.isInline }
-
-        var enriched = existing
-        enriched.subject = parsed.subject
-        enriched.from = parsed.from
-        enriched.to = parsed.to
-        enriched.cc = parsed.cc
-        enriched.snippet = parsed.snippet
-        enriched.textBody = parsed.textBody
-        enriched.htmlBody = parsed.htmlBody
-        enriched.hasAttachments = !nonInlineAttachments.isEmpty
-        enriched.isBodyLoaded = true
-        enriched.attachments = parsed.attachments
-        enriched.readReceiptTo = parsed.readReceiptTo ?? enriched.readReceiptTo
-
-        try await store.upsertMessage(enriched)
-        return enriched
     }
 
     // MARK: - Message Mutations (Read / Star / Delete / Archive + Instant Local-First Helpers)
@@ -518,7 +641,7 @@ public actor MailSyncEngine {
                 for (fid, folderMsgs) in byFolder {
                     guard let folder = foldersById[fid] else { continue }
                     _ = try await client.select(mailbox: folder.imapName)
-                    for m in folderMsgs {
+                    for m in folderMsgs where m.uid > 0 {
                         try? await client.setSeen(uid: m.uid, isRead: isRead)
                     }
                 }
@@ -570,13 +693,14 @@ public actor MailSyncEngine {
             do {
                 try await client.connect()
                 try await authenticateIMAP(client, account: acc)
+                await client.refreshCapabilities()
                 let byFolder = Dictionary(grouping: accMessages, by: \.folderId)
                 for (fid, folderMsgs) in byFolder {
                     guard let folder = foldersById[fid] else { continue }
+                    let validUIDs = folderMsgs.map(\.uid).filter { $0 > 0 }
+                    guard !validUIDs.isEmpty else { continue }
                     _ = try await client.select(mailbox: folder.imapName)
-                    for m in folderMsgs where m.uid > 0 {
-                        try? await client.deleteMessage(uid: m.uid)
-                    }
+                    try? await client.deleteMessages(uids: validUIDs)
                 }
                 await client.logout()
             } catch {
@@ -657,6 +781,7 @@ public actor MailSyncEngine {
                 let created = MailFolder(accountId: accId, imapName: "Archive", displayName: "归档", role: .archive)
                 try await store.upsertFolders([created])
                 archiveFolder = created
+                resolvedArchiveFolders[accId] = created
             }
             try await store.moveMessages(ids: accMessages.map(\.id), toFolder: archiveFolder)
         }
@@ -677,13 +802,22 @@ public actor MailSyncEngine {
             do {
                 try await client.connect()
                 try await authenticateIMAP(client, account: acc)
+                await client.refreshCapabilities()
+                // Ensure the destination Archive mailbox exists on the server before moving/copying
+                let remoteBoxes = (try? await client.listMailboxes()) ?? []
+                let archiveExists = remoteBoxes.contains {
+                    $0.rawName.caseInsensitiveCompare(archiveFolder.imapName) == .orderedSame
+                }
+                if !archiveExists {
+                    _ = try? await client.createMailbox(ModifiedUTF7.decode(archiveFolder.imapName))
+                }
                 let byFolder = Dictionary(grouping: accMessages, by: \.folderId)
                 for (fid, folderMsgs) in byFolder {
                     guard let srcFolder = foldersById[fid], srcFolder.id != archiveFolder.id else { continue }
+                    let validUIDs = folderMsgs.map(\.uid).filter { $0 > 0 }
+                    guard !validUIDs.isEmpty else { continue }
                     _ = try await client.select(mailbox: srcFolder.imapName)
-                    for m in folderMsgs where m.uid > 0 {
-                        try? await client.moveMessage(uid: m.uid, to: archiveFolder.imapName)
-                    }
+                    try? await client.moveMessages(uids: validUIDs, to: archiveFolder.imapName)
                 }
                 await client.logout()
             } catch {
@@ -724,12 +858,13 @@ public actor MailSyncEngine {
         do {
             try await client.connect()
             try await authenticateIMAP(client, account: account)
+            await client.refreshCapabilities()
             for (fid, folderMsgs) in byFolder {
                 guard let srcFolder = foldersById[fid], srcFolder.id != destinationFolder.id else { continue }
+                let validUIDs = folderMsgs.map(\.uid).filter { $0 > 0 }
+                guard !validUIDs.isEmpty else { continue }
                 _ = try await client.select(mailbox: srcFolder.imapName)
-                for m in folderMsgs where m.uid > 0 {
-                    try? await client.moveMessage(uid: m.uid, to: destinationFolder.imapName)
-                }
+                try? await client.moveMessages(uids: validUIDs, to: destinationFolder.imapName)
             }
             await client.logout()
         } catch {
@@ -985,6 +1120,8 @@ public actor MailSyncEngine {
         }
         let fromAddr = EmailAddress(name: account.displayName, address: senderEmail)
 
+        var sentMessageIdHeader: String? = nil
+
         if !account.isDemo {
             let smtp = SMTPClient(
                 host: account.smtpHost,
@@ -997,22 +1134,31 @@ public actor MailSyncEngine {
                 let rawMIME = try await smtp.send(from: fromAddr, message: effectiveDraft)
                 await smtp.quit()
 
-                let folders = try await store.fetchFolders(accountId: account.id)
-                if let sentFolder = folders.first(where: { $0.role == .sent }) {
-                    let imap = IMAPClient(host: account.imapHost, port: account.imapPort, security: account.imapSecurity)
-                    do {
-                        try await imap.connect()
-                        try await authenticateIMAP(imap, account: account)
-                        try await imap.appendMessage(to: sentFolder.imapName, rawData: rawMIME)
-                        await imap.logout()
-                    } catch {
-                        await imap.logout()
+                sentMessageIdHeader = MIMEParser.parseHeaders(rawMIME)["message-id"]?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+
+                // Gmail and Outlook/Office 365 SMTP servers automatically save outgoing messages to Sent;
+                // appending manually creates permanent duplicate Sent items.
+                if !Self.providerAutoSavesSent(account) {
+                    let folders = try await store.fetchFolders(accountId: account.id)
+                    if let sentFolder = folders.first(where: { $0.role == .sent }) {
+                        let imap = IMAPClient(host: account.imapHost, port: account.imapPort, security: account.imapSecurity)
+                        do {
+                            try await imap.connect()
+                            try await authenticateIMAP(imap, account: account)
+                            try await imap.appendMessage(to: sentFolder.imapName, rawData: rawMIME)
+                            await imap.logout()
+                        } catch {
+                            await imap.logout()
+                        }
                     }
                 }
             } catch {
                 await smtp.quit()
                 throw error
             }
+        } else {
+            sentMessageIdHeader = "<\(UUID().uuidString.lowercased())@demo.unimail.local>"
         }
 
         let folders = try await store.fetchFolders(accountId: account.id)
@@ -1041,6 +1187,7 @@ public actor MailSyncEngine {
             folderId: sentFolder.id,
             folderRole: .sent,
             uid: 0,
+            messageIdHeader: sentMessageIdHeader,
             subject: draft.subject.isEmpty ? "（无主题）" : draft.subject,
             from: fromAddr,
             to: draft.to,
@@ -1058,6 +1205,19 @@ public actor MailSyncEngine {
         )
         sentMsg.id = uniqueMsgId
         try await store.upsertMessage(sentMsg)
+    }
+
+    private static func providerAutoSavesSent(_ account: MailAccount) -> Bool {
+        let pid = account.providerId.lowercased()
+        let smtp = account.smtpHost.lowercased()
+        if pid == "gmail" || pid == "google" || pid == "outlook" || pid == "office365" || pid == "microsoft" {
+            return true
+        }
+        if smtp.contains("gmail.com") || smtp.contains("googlemail.com")
+            || smtp.contains("office365.com") || smtp.contains("outlook.com") || smtp.contains("hotmail.com") {
+            return true
+        }
+        return false
     }
 
     /// Sends a polite read receipt confirmation when the sender requested `Disposition-Notification-To`.

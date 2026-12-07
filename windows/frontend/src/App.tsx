@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   PenSquare, RefreshCw, Command, Plus, Lock, Undo2, Sun, Moon,
   PanelLeft, SlidersHorizontal, Trash2, X, ArrowDownCircle, Globe, Check, Keyboard,
@@ -64,6 +64,7 @@ export const App: React.FC = () => {
   const [templates, setTemplates] = useState<MailTemplate[]>([]);
   const [attachmentCount, setAttachmentCount] = useState(0);
   const [composeInit, setComposeInit] = useState<ComposeDraftInit | null>(null);
+  const [composeKey, setComposeKey] = useState(0);
   const [showAddAccount, setShowAddAccount] = useState(false);
   const [editingAccount, setEditingAccount] = useState<MailAccount | null>(null);
   const [editName, setEditName] = useState('');
@@ -99,6 +100,8 @@ export const App: React.FC = () => {
   } | null>(null);
   const toastTimer = useRef<number | null>(null);
   const markReadTimer = useRef<number | null>(null);
+  const markReadTimerMsgIdRef = useRef<string | null>(null);
+  const querySeqRef = useRef(0);
   const langMenuRef = useRef<HTMLDivElement>(null);
   const templatesLoadedRef = useRef(false);
   const lastTrayLangRef = useRef('');
@@ -106,6 +109,17 @@ export const App: React.FC = () => {
   const searchDebounceTimerRef = useRef<number | null>(null);
   const bootRef = useRef<BootstrapPayload | null>(null);
   bootRef.current = boot;
+  const messagesRef = useRef<MailMessage[]>(messages);
+  messagesRef.current = messages;
+  const navRef = useRef<SidebarNavTarget>(nav);
+  navRef.current = nav;
+  const composeInitRef = useRef<ComposeDraftInit | null>(composeInit);
+  composeInitRef.current = composeInit;
+
+  const openComposeWithInit = useCallback((next: ComposeDraftInit) => {
+    setComposeKey((k) => k + 1);
+    setComposeInit(next);
+  }, []);
 
   const showToast = useCallback((text: string, canUndo = false) => {
     setToast({ text, canUndo });
@@ -241,7 +255,11 @@ export const App: React.FC = () => {
 
   const refreshMessages = useCallback(
     async (currentNav = nav, currentSearch = searchText, currentFilter = filter, currentAcc = accountFilterId) => {
-      if (currentNav.kind === 'tool') return;
+      if (currentNav.kind === 'tool') {
+        querySeqRef.current += 1;
+        return;
+      }
+      const seq = ++querySeqRef.current;
       try {
         const list = await api.queryMessages({
           view: currentNav.kind === 'folder' ? 'folder' : currentNav.view,
@@ -250,6 +268,7 @@ export const App: React.FC = () => {
           searchText: currentSearch,
           filter: currentFilter,
         });
+        if (seq !== querySeqRef.current) return;
         setMessages(list);
         const curSel = selectedIdRef.current;
         if (list.length > 0 && (!curSel || !list.some((m) => m.id === curSel))) {
@@ -321,7 +340,9 @@ export const App: React.FC = () => {
       }
     });
     const unsubCompose = window.runtime?.EventsOn?.('app:open-compose', () => {
-      setComposeInit((cur) => cur ?? {
+      if (composeInitRef.current) return;
+      setComposeKey((k) => k + 1);
+      setComposeInit({
         mode: 'new',
         accountId: bootRef.current?.accounts[0]?.id || '',
         to: [],
@@ -417,10 +438,14 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    if (markReadTimer.current) {
-      window.clearTimeout(markReadTimer.current);
-      markReadTimer.current = null;
-    }
+    const clearMarkReadTimer = () => {
+      if (markReadTimer.current) {
+        window.clearTimeout(markReadTimer.current);
+        markReadTimer.current = null;
+        markReadTimerMsgIdRef.current = null;
+      }
+    };
+    clearMarkReadTimer();
     if (!selectedId) {
       setDetail(null);
       setLoadingDetail(false);
@@ -440,8 +465,12 @@ export const App: React.FC = () => {
       ) {
         const delay = curBoot.preferences.autoMarkReadDelay;
         if (delay >= 0) {
+          markReadTimerMsgIdRef.current = res.message.id;
           markReadTimer.current = window.setTimeout(async () => {
+            markReadTimer.current = null;
+            markReadTimerMsgIdRef.current = null;
             if (
+              !active ||
               selectedIdRef.current !== res.message.id ||
               allowAutoReadIdRef.current !== res.message.id ||
               document.visibilityState !== 'visible'
@@ -449,7 +478,11 @@ export const App: React.FC = () => {
               return;
             }
             allowAutoReadIdRef.current = null;
-            await api.toggleRead(res.message.id, true);
+            try {
+              await api.toggleRead(res.message.id, true);
+            } catch {
+              return;
+            }
             setMessages((prev) => prev.map((m) => (m.id === res.message.id ? { ...m, isRead: true } : m)));
             setDetail((d) => {
               if (d && d.message.id === res.message.id) {
@@ -481,6 +514,7 @@ export const App: React.FC = () => {
       scheduleAutoMarkRead(cached);
       return () => {
         active = false;
+        clearMarkReadTimer();
       };
     }
 
@@ -496,6 +530,7 @@ export const App: React.FC = () => {
     });
     return () => {
       active = false;
+      clearMarkReadTimer();
     };
   }, [selectedId, cacheDetailEntry]);
 
@@ -539,6 +574,7 @@ export const App: React.FC = () => {
     setSyncing(true);
     try {
       const n = await api.syncAllAccounts();
+      detailCacheRef.current.clear();
       await refreshBootstrap();
       await refreshMessages();
       showToast(
@@ -558,7 +594,7 @@ export const App: React.FC = () => {
       const defaultAcc = accountFilterId || boot?.accounts[0]?.id || '';
       const acc = boot?.accounts.find((a) => a.id === defaultAcc);
       const sigSuffix = acc?.signature ? `\n\n--\n${acc.signature}` : '';
-      setComposeInit({
+      openComposeWithInit({
         mode: 'new',
         accountId: defaultAcc,
         to: opts?.to ? [{ name: '', address: opts.to }] : [],
@@ -567,7 +603,7 @@ export const App: React.FC = () => {
         bodyText: (opts?.body ?? '') + sigSuffix,
       });
     },
-    [accountFilterId, boot],
+    [accountFilterId, boot, openComposeWithInit],
   );
 
   const openReply = useCallback(
@@ -581,7 +617,7 @@ export const App: React.FC = () => {
           )
         : [];
       const sigSuffix = acc?.signature ? `\n\n--\n${acc.signature}` : '';
-      setComposeInit({
+      openComposeWithInit({
         mode: replyAll ? 'replyAll' : 'reply',
         accountId: msg.accountId,
         to: [msg.from],
@@ -595,7 +631,7 @@ export const App: React.FC = () => {
         inlineAttachments: q.inlineAttachments,
       });
     },
-    [boot],
+    [boot, openComposeWithInit],
   );
 
   const openForward = useCallback(
@@ -604,7 +640,7 @@ export const App: React.FC = () => {
       const acc = boot?.accounts.find((a) => a.id === msg.accountId);
       const subj = /^fw[d]?:/i.test(msg.subject) ? msg.subject : `Fwd: ${msg.subject}`;
       const sigSuffix = acc?.signature ? `\n\n--\n${acc.signature}` : '';
-      setComposeInit({
+      openComposeWithInit({
         mode: 'forward',
         accountId: msg.accountId,
         to: [],
@@ -617,11 +653,19 @@ export const App: React.FC = () => {
         inlineAttachments: q.inlineAttachments,
       });
     },
-    [boot],
+    [boot, openComposeWithInit],
   );
 
   const handleToggleRead = useCallback(
     async (msg: MailMessage) => {
+      if (markReadTimer.current && (markReadTimerMsgIdRef.current === msg.id || allowAutoReadIdRef.current === msg.id)) {
+        window.clearTimeout(markReadTimer.current);
+        markReadTimer.current = null;
+        markReadTimerMsgIdRef.current = null;
+      }
+      if (allowAutoReadIdRef.current === msg.id) {
+        allowAutoReadIdRef.current = null;
+      }
       const next = !msg.isRead;
       detailCacheRef.current.delete(msg.id);
       await api.toggleRead(msg.id, next);
@@ -638,6 +682,11 @@ export const App: React.FC = () => {
     await api.toggleStar(msg.id, next);
     setMessages((prev) => prev.map((m) => (m.id === msg.id ? { ...m, isStarred: next } : m)));
     setDetail((d) => (d && d.message.id === msg.id ? { ...d, message: { ...d.message, isStarred: next } } : d));
+    setBoot((prev) =>
+      prev && typeof prev.starredCount === 'number'
+        ? { ...prev, starredCount: Math.max(0, prev.starredCount + (next ? 1 : -1)) }
+        : prev,
+    );
   }, []);
 
   const handleArchive = useCallback(
@@ -687,45 +736,51 @@ export const App: React.FC = () => {
   const handleUndo = useCallback(async () => {
     const label = await api.undoLastAction();
     if (label) {
+      detailCacheRef.current.clear();
       await refreshMessages();
       await refreshBootstrap();
       showToast(lang === 'zh-Hans' ? label : tr(label, 'Action undone', '操作を元に戻しました'));
     }
   }, [refreshMessages, refreshBootstrap, showToast, lang, tr]);
 
-  const handleDropMessage = async (
-    messageId: string,
-    action: { kind: 'star' | 'archive' | 'trash' } | { kind: 'folder'; folderId: string; role: string },
-  ) => {
-    const msg = messages.find((m) => m.id === messageId);
-    if (action.kind === 'star') {
-      await api.toggleStar(messageId, true);
-      showToast(t('已拖拽添加星标'));
-    } else if (action.kind === 'archive') {
-      if (msg) await handleArchive(msg);
-      else await api.archiveMessage(messageId);
-    } else if (action.kind === 'trash') {
-      if (msg) await handleDelete(msg);
-      else await api.deleteMessage(messageId);
-    } else if (action.kind === 'folder') {
-      await api.moveMessage(messageId, action.folderId, action.role);
-      showToast(t('已移动邮件到目标文件夹'), true);
-    }
-    await refreshMessages();
-    await refreshBootstrap();
-  };
+  const handleDropMessage = useCallback(
+    async (
+      messageId: string,
+      action: { kind: 'star' | 'archive' | 'trash' } | { kind: 'folder'; folderId: string; role: string },
+    ) => {
+      detailCacheRef.current.delete(messageId);
+      const msg = messagesRef.current.find((m) => m.id === messageId);
+      if (action.kind === 'star') {
+        await api.toggleStar(messageId, true);
+        showToast(t('已拖拽添加星标'));
+      } else if (action.kind === 'archive') {
+        if (msg) await handleArchive(msg);
+        else await api.archiveMessage(messageId);
+      } else if (action.kind === 'trash') {
+        if (msg) await handleDelete(msg);
+        else await api.deleteMessage(messageId);
+      } else if (action.kind === 'folder') {
+        await api.moveMessage(messageId, action.folderId, action.role);
+        showToast(t('已移动邮件到目标文件夹'), true);
+      }
+      await refreshMessages();
+      await refreshBootstrap();
+    },
+    [handleArchive, handleDelete, refreshMessages, refreshBootstrap, showToast, t],
+  );
 
-  const openEditAccount = (acc: MailAccount) => {
+  const openEditAccount = useCallback((acc: MailAccount) => {
     setEditingAccount(acc);
     setEditName(acc.displayName);
     setEditColor(acc.color);
     setEditSig(acc.signature ?? '');
-  };
+  }, []);
 
   const handleSyncAccount = useCallback(
     async (accountId: string) => {
       try {
         const n = await api.syncAccount(accountId);
+        detailCacheRef.current.clear();
         await refreshBootstrap();
         await refreshMessages();
         showToast(
@@ -740,73 +795,99 @@ export const App: React.FC = () => {
     [refreshBootstrap, refreshMessages, showToast, t, tr],
   );
 
-  const handleCreateFolder = async (accountId: string, name: string) => {
-    try {
-      await api.createFolder(accountId, name);
-      await refreshBootstrap();
-      showToast(tr(`已创建文件夹「${name}」`, `Created folder "${name}"`, `フォルダ「${name}」を作成しました`));
-    } catch (e) {
-      showToast(tr(`创建文件夹失败：${String(e)}`, `Failed to create folder: ${String(e)}`, `フォルダ作成失敗：${String(e)}`));
-    }
-  };
-
-  const handleRenameFolder = async (accountId: string, folder: MailFolder, newName: string) => {
-    try {
-      await api.renameFolder(accountId, folder.id, newName);
-      await refreshBootstrap();
-      showToast(tr(`已重命名为「${newName}」`, `Renamed to "${newName}"`, `「${newName}」に変更しました`));
-    } catch (e) {
-      showToast(tr(`重命名失败：${String(e)}`, `Rename failed: ${String(e)}`, `名称変更失敗：${String(e)}`));
-    }
-  };
-
-  const handleDeleteFolder = async (accountId: string, folder: MailFolder) => {
-    try {
-      await api.deleteFolder(accountId, folder.id);
-      if (nav.kind === 'folder' && nav.folderId === folder.id) {
-        setNav({ kind: 'mailbox', view: 'unifiedInbox' });
+  const handleCreateFolder = useCallback(
+    async (accountId: string, name: string) => {
+      try {
+        await api.createFolder(accountId, name);
+        await refreshBootstrap();
+        showToast(tr(`已创建文件夹「${name}」`, `Created folder "${name}"`, `フォルダ「${name}」を作成しました`));
+      } catch (e) {
+        showToast(tr(`创建文件夹失败：${String(e)}`, `Failed to create folder: ${String(e)}`, `フォルダ作成失敗：${String(e)}`));
       }
+    },
+    [refreshBootstrap, showToast, tr],
+  );
+
+  const handleRenameFolder = useCallback(
+    async (accountId: string, folder: MailFolder, newName: string) => {
+      try {
+        await api.renameFolder(accountId, folder.id, newName);
+        await refreshBootstrap();
+        showToast(tr(`已重命名为「${newName}」`, `Renamed to "${newName}"`, `「${newName}」に変更しました`));
+      } catch (e) {
+        showToast(tr(`重命名失败：${String(e)}`, `Rename failed: ${String(e)}`, `名称変更失敗：${String(e)}`));
+      }
+    },
+    [refreshBootstrap, showToast, tr],
+  );
+
+  const handleDeleteFolder = useCallback(
+    async (accountId: string, folder: MailFolder) => {
+      try {
+        await api.deleteFolder(accountId, folder.id);
+        detailCacheRef.current.clear();
+        const curNav = navRef.current;
+        const wasActive = curNav.kind === 'folder' && curNav.folderId === folder.id;
+        if (wasActive) {
+          setNav({ kind: 'mailbox', view: 'unifiedInbox' });
+          await refreshBootstrap();
+        } else {
+          await refreshBootstrap();
+          await refreshMessages();
+        }
+        showToast(tr(`已删除文件夹「${folder.displayName}」`, `Deleted folder "${folder.displayName}"`, `フォルダ「${folder.displayName}」を削除しました`));
+      } catch (e) {
+        showToast(tr(`删除文件夹失败：${String(e)}`, `Delete folder failed: ${String(e)}`, `フォルダ削除失敗：${String(e)}`));
+      }
+    },
+    [refreshBootstrap, refreshMessages, showToast, tr],
+  );
+
+  const handleMarkAllRead = useCallback(
+    async (view: string, accountId: string, folderId: string) => {
+      detailCacheRef.current.clear();
+      const n = await api.markAllRead(view, accountId, folderId);
       await refreshBootstrap();
       await refreshMessages();
-      showToast(tr(`已删除文件夹「${folder.displayName}」`, `Deleted folder "${folder.displayName}"`, `フォルダ「${folder.displayName}」を削除しました`));
-    } catch (e) {
-      showToast(tr(`删除文件夹失败：${String(e)}`, `Delete folder failed: ${String(e)}`, `フォルダ削除失敗：${String(e)}`));
-    }
-  };
+      showToast(
+        n > 0
+          ? tr(`已将 ${n} 封邮件标为已读`, `Marked ${n} email${n === 1 ? '' : 's'} as read`, `${n} 件を既読にしました`)
+          : tr('当前没有未读邮件', 'No unread emails', '未読メールはありません'),
+      );
+    },
+    [refreshBootstrap, refreshMessages, showToast, tr],
+  );
 
-  const handleMarkAllRead = async (view: string, accountId: string, folderId: string) => {
-    detailCacheRef.current.clear();
-    const n = await api.markAllRead(view, accountId, folderId);
-    await refreshBootstrap();
-    await refreshMessages();
-    showToast(
-      n > 0
-        ? tr(`已将 ${n} 封邮件标为已读`, `Marked ${n} email${n === 1 ? '' : 's'} as read`, `${n} 件を既読にしました`)
-        : tr('当前没有未读邮件', 'No unread emails', '未読メールはありません'),
-    );
-  };
+  const handleEmptyTrash = useCallback(
+    async (accountId: string) => {
+      detailCacheRef.current.clear();
+      const n = await api.emptyTrash(accountId);
+      await refreshBootstrap();
+      await refreshMessages();
+      showToast(
+        tr(`已永久清空 ${n} 封废纸篓邮件`, `Permanently emptied ${n} email${n === 1 ? '' : 's'} from Trash`, `ゴミ箱の ${n} 件を完全に削除しました`),
+      );
+    },
+    [refreshBootstrap, refreshMessages, showToast, tr],
+  );
 
-  const handleEmptyTrash = async (accountId: string) => {
-    const n = await api.emptyTrash(accountId);
-    await refreshBootstrap();
-    await refreshMessages();
-    showToast(
-      tr(`已永久清空 ${n} 封废纸篓邮件`, `Permanently emptied ${n} email${n === 1 ? '' : 's'} from Trash`, `ゴミ箱の ${n} 件を完全に削除しました`),
-    );
-  };
+  const handleMoveMessage = useCallback(
+    async (msg: MailMessage, folderId: string, role: string) => {
+      detailCacheRef.current.delete(msg.id);
+      await api.moveMessage(msg.id, folderId, role);
+      await refreshMessages();
+      await refreshBootstrap();
+      showToast(t('已移动邮件到目标文件夹'), true);
+    },
+    [refreshMessages, refreshBootstrap, showToast, t],
+  );
 
-  const handleMoveMessage = async (msg: MailMessage, folderId: string, role: string) => {
-    await api.moveMessage(msg.id, folderId, role);
-    await refreshMessages();
-    await refreshBootstrap();
-    showToast(t('已移动邮件到目标文件夹'), true);
-  };
-
-  const handleLoadOlder = async () => {
-    if (nav.kind !== 'folder' || loadingOlder) return;
+  const handleLoadOlder = useCallback(async () => {
+    const curNav = navRef.current;
+    if (curNav.kind !== 'folder' || loadingOlder) return;
     setLoadingOlder(true);
     try {
-      const n = await api.loadOlderMessages(nav.accountId, nav.folderId);
+      const n = await api.loadOlderMessages(curNav.accountId, curNav.folderId);
       await refreshMessages();
       await refreshBootstrap();
       showToast(
@@ -819,25 +900,28 @@ export const App: React.FC = () => {
     } finally {
       setLoadingOlder(false);
     }
-  };
+  }, [loadingOlder, refreshMessages, refreshBootstrap, showToast, tr]);
 
-  const handleResumeDraft = useCallback(async (msg: MailMessage) => {
-    const full = await api.getMessageDetail(msg.id);
-    const m = full?.message ?? msg;
-    setComposeInit({
-      mode: 'draft',
-      accountId: m.accountId,
-      to: m.to ?? [],
-      cc: m.cc ?? [],
-      bcc: m.bcc ?? [],
-      subject: m.subject === '(无主题草稿)' ? '' : m.subject,
-      bodyText: m.textBody || m.snippet || '',
-      bodyHtml: m.htmlBody || undefined,
-      inReplyTo: m.inReplyTo,
-      references: m.references,
-      draftMessageId: m.id,
-    });
-  }, []);
+  const handleResumeDraft = useCallback(
+    async (msg: MailMessage) => {
+      const full = await api.getMessageDetail(msg.id);
+      const m = full?.message ?? msg;
+      openComposeWithInit({
+        mode: 'draft',
+        accountId: m.accountId,
+        to: m.to ?? [],
+        cc: m.cc ?? [],
+        bcc: m.bcc ?? [],
+        subject: m.subject === '(无主题草稿)' ? '' : m.subject,
+        bodyText: m.textBody || m.snippet || '',
+        bodyHtml: m.htmlBody || undefined,
+        inReplyTo: m.inReplyTo,
+        references: m.references,
+        draftMessageId: m.id,
+      });
+    },
+    [openComposeWithInit],
+  );
 
   const flushPendingSend = useCallback(async (req: SendEmailRequest) => {
     if (pendingSendRef.current) {
@@ -883,9 +967,191 @@ export const App: React.FC = () => {
     window.clearInterval(pendingSendRef.current.intervalId);
     pendingSendRef.current = null;
     setPendingSend(null);
-    setComposeInit(draft);
+    openComposeWithInit(draft);
     showToast(tr('已撤销发送，已恢复到编辑窗口', 'Send cancelled — draft restored', '送信を取り消しました'));
-  }, [showToast, tr]);
+  }, [openComposeWithInit, showToast, tr]);
+
+  // Stabilized callbacks for React.memo child panes (Sidebar, MessageList, MessageDetail, WorkspaceTools)
+  const handleSelectNav = useCallback((next: SidebarNavTarget) => {
+    if (next.kind === 'tool') {
+      querySeqRef.current += 1;
+    }
+    setNav(next);
+    setFocusMode(false);
+    setMultiMode(false);
+    setCheckedIds([]);
+    setSelectionAnchorId(null);
+    if (next.kind === 'folder') {
+      const acc = bootRef.current?.accounts.find((a) => a.id === next.accountId);
+      if (acc && !acc.isDemo) {
+        void api.syncFolder(next.accountId, next.folderId).catch(() => {});
+      }
+    }
+  }, []);
+
+  const handleOpenAddAccount = useCallback(() => setShowAddAccount(true), []);
+
+  const handleExitDemo = useCallback(async () => {
+    detailCacheRef.current.clear();
+    await api.exitDemoWorkspace();
+    await refreshBootstrap();
+    await refreshMessages();
+    showToast(t('已退出演示工作台'));
+  }, [refreshBootstrap, refreshMessages, showToast, t]);
+
+  const handleLoadDemo = useCallback(async () => {
+    detailCacheRef.current.clear();
+    await api.loadDemoWorkspace();
+    await refreshBootstrap();
+    await refreshMessages();
+    showToast(t('已加载 4 账号演示工作台'));
+  }, [refreshBootstrap, refreshMessages, showToast, t]);
+
+  const handleRefreshMail = useCallback(() => {
+    detailCacheRef.current.clear();
+    void refreshMessages();
+    void refreshBootstrap();
+    void api.getTemplates().then(setTemplates).catch(() => {});
+    void api.getContacts().then(setContacts).catch(() => {});
+  }, [refreshMessages, refreshBootstrap]);
+
+  const handleSelectMessage = useCallback(
+    (m: MailMessage) => {
+      selectMessageByUser(m.id);
+      setSelectionAnchorId(m.id);
+    },
+    [selectMessageByUser],
+  );
+
+  const handleSelectionChange = useCallback(
+    (next: { multiMode: boolean; checkedIds: string[]; anchorId?: string | null; selectedId?: string | null }) => {
+      setMultiMode(next.multiMode);
+      setCheckedIds(next.checkedIds);
+      if (next.anchorId !== undefined) setSelectionAnchorId(next.anchorId);
+      if (next.selectedId !== undefined) {
+        allowAutoReadIdRef.current = null;
+        setSelectedId(next.selectedId);
+      }
+    },
+    [],
+  );
+
+  const handleOpenStandalone = useCallback((m: MailMessage) => setStandaloneId(m.id), []);
+
+  const handleEmptyAllTrash = useCallback(() => {
+    void handleEmptyTrash('');
+  }, [handleEmptyTrash]);
+
+  const handleCopyHighlight = useCallback(
+    (val: string, lbl: string) => {
+      void navigator.clipboard.writeText(val);
+      showToast(tr(`已复制 ${lbl}`, `Copied ${lbl}`, `${lbl} をコピーしました`));
+    },
+    [showToast, tr],
+  );
+
+  const handleToggleFocus = useCallback(() => setFocusMode((v) => !v), []);
+
+  const handleSaveAttachment = useCallback(
+    async (attId: string) => {
+      const dest = await api.saveAttachmentToDisk(attId);
+      if (dest) showToast(tr(`附件已保存至 ${dest}`, `Attachment saved to ${dest}`, `添付ファイルを ${dest} に保存しました`));
+    },
+    [showToast, tr],
+  );
+
+  const handleSaveAllAttachments = useCallback(
+    async (msgId: string) => {
+      const count = await api.saveAllAttachments(msgId);
+      if (count > 0) {
+        showToast(tr(`已批量保存 ${count} 个附件`, `Saved ${count} attachments`, `${count} 件の添付ファイルを保存しました`));
+      }
+    },
+    [showToast, tr],
+  );
+
+  const handleExportEML = useCallback(
+    async (msgId: string) => {
+      const dest = await api.exportMessageEML(msgId);
+      if (dest) showToast(tr(`已导出邮件至 ${dest}`, `Exported email to ${dest}`, `${dest} に書き出しました`));
+    },
+    [showToast, tr],
+  );
+
+  // "Load Images Once": never persist unblocked remote images into detailCacheRef, and guard async race
+  const handleLoadRemoteImages = useCallback(async (msgId: string) => {
+    const res = await api.getMessageDetailWithImages(msgId);
+    if (res && selectedIdRef.current === msgId) {
+      setDetail(res);
+    }
+  }, []);
+
+  const handleQuickReplySend = useCallback(
+    async (m: MailMessage, text: string) => {
+      const q = await api.buildQuotedReply(m.id, 'reply');
+      const html = await api.composeFullHtml('', text, q.quotedHtml);
+      await api.sendEmail({
+        accountId: m.accountId,
+        to: [m.from],
+        cc: [],
+        bcc: [],
+        subject: /^re:/i.test(m.subject) ? m.subject : `Re: ${m.subject}`,
+        textBody: `${text}\n\n${q.quotedPlain}`,
+        htmlBody: html,
+        inReplyTo: m.messageIdHeader,
+        references: [m.references, m.messageIdHeader].filter(Boolean).join(' '),
+        attachments: q.inlineAttachments,
+      });
+      showToast(t('快捷回复已发送'));
+    },
+    [showToast, t],
+  );
+
+  const handleUpdateMeta = useCallback(
+    async (id: string, label: string, note: string, snoozeISO: string) => {
+      detailCacheRef.current.delete(id);
+      await api.updateMessageMeta(id, label, note, snoozeISO);
+      await refreshMessages();
+      void refreshBootstrap();
+      if (selectedIdRef.current === id) {
+        const res = await api.getMessageDetail(id);
+        if (res) cacheDetailEntry(id, res);
+        if (selectedIdRef.current === id) {
+          setDetail(res);
+        }
+      }
+      showToast(t('已更新邮件标签与备注'));
+    },
+    [refreshMessages, refreshBootstrap, cacheDetailEntry, showToast, t],
+  );
+
+  const handleJumpToMessage = useCallback(
+    (m: MailMessage) => {
+      selectMessageByUser(m.id);
+    },
+    [selectMessageByUser],
+  );
+
+  const unreadInboxCount = useMemo(
+    () => (boot?.folders ?? []).filter((f) => f.role === 'inbox').reduce((sum, f) => sum + f.unreadCount, 0),
+    [boot?.folders],
+  );
+  const starredCount = useMemo(
+    () => boot?.starredCount ?? messages.filter((m) => m.isStarred).length,
+    [boot?.starredCount, messages],
+  );
+  const todoCount = useMemo(
+    () => boot?.todoCount ?? messages.filter((m) => m.label || m.note || m.snoozeUntil).length,
+    [boot?.todoCount, messages],
+  );
+  const previewHeader = useMemo(
+    () => (selectedId ? messages.find((m) => m.id === selectedId) ?? null : null),
+    [selectedId, messages],
+  );
+  const detailAccount = useMemo(() => {
+    const accId = detail?.message.accountId ?? previewHeader?.accountId;
+    return boot?.accounts.find((a) => a.id === accId);
+  }, [boot?.accounts, detail?.message.accountId, previewHeader?.accountId]);
 
   // Global Windows + Single-Key Power Shortcuts
   useEffect(() => {
@@ -905,7 +1171,10 @@ export const App: React.FC = () => {
         if (editingAccount) { setEditingAccount(null); return; }
         if (showAddAccount) { setShowAddAccount(false); return; }
         if (standaloneId) { setStandaloneId(null); return; }
-        if (composeInit) { setComposeInit(null); return; }
+        // ComposeModal handles its own Escape via window listener (auto-saving draft via handleSafeClose)
+        if (composeInit) return;
+        // Let child modals (attachment lightbox, headers, unsubscribe, folder dialog) handle Escape
+        if (document.querySelector('.modal-backdrop')) return;
         if (multiMode || checkedIds.length > 0) {
           setMultiMode(false);
           setCheckedIds([]);
@@ -919,7 +1188,9 @@ export const App: React.FC = () => {
         return;
       }
 
-      if (mod && e.key.toLowerCase() === 'a' && !inInput && !composeInit && !showAddAccount && !editingAccount && !showPalette && !standaloneId && nav.kind !== 'tool') {
+      const hasOpenModal = Boolean(document.querySelector('.modal-backdrop'));
+
+      if (mod && e.key.toLowerCase() === 'a' && !inInput && !composeInit && !showAddAccount && !editingAccount && !showPalette && !standaloneId && !hasOpenModal && nav.kind !== 'tool') {
         const ordered = visibleIdsRef.current.length > 0 ? visibleIdsRef.current : messages.map((m) => m.id);
         if (ordered.length > 0) {
           e.preventDefault();
@@ -935,27 +1206,30 @@ export const App: React.FC = () => {
         return;
       }
       if (mod && e.key.toLowerCase() === 'n') {
+        if (composeInit) return;
         e.preventDefault();
         openComposeNew();
         return;
       }
       if (mod && e.key.toLowerCase() === 'f' && !e.shiftKey && !e.altKey) {
+        if (composeInit) return;
         e.preventDefault();
         document.getElementById('unimail-search-input')?.focus();
         return;
       }
       if (mod && e.key.toLowerCase() === 'r' && !e.shiftKey) {
+        if (composeInit) return;
         e.preventDefault();
         void handleSyncAll();
         return;
       }
-      if (mod && e.key.toLowerCase() === 'z' && !inInput) {
+      if (mod && e.key.toLowerCase() === 'z' && !inInput && !composeInit && !hasOpenModal) {
         e.preventDefault();
         void handleUndo();
         return;
       }
 
-      if (inInput || composeInit || showAddAccount || editingAccount || showPalette || standaloneId) return;
+      if (inInput || composeInit || showAddAccount || editingAccount || showPalette || standaloneId || hasOpenModal) return;
 
       // Toggle Keyboard Shortcut Guide with '?'
       if (!mod && !e.altKey && e.key === '?') {
@@ -964,6 +1238,9 @@ export const App: React.FC = () => {
         return;
       }
       if (showShortcuts || updateNoticeDialog) return;
+
+      // Guard all mailbox/message shortcuts when viewing a tool page so hidden emails are never acted on
+      if (nav.kind === 'tool') return;
 
       const orderedIds = visibleIdsRef.current.length > 0 ? visibleIdsRef.current : messages.map((m) => m.id);
       const curIdx = selectedId ? orderedIds.indexOf(selectedId) : -1;
@@ -1173,11 +1450,6 @@ export const App: React.FC = () => {
     );
   }
 
-  const unreadInboxCount = boot.folders
-    .filter((f) => f.role === 'inbox')
-    .reduce((sum, f) => sum + f.unreadCount, 0);
-  const starredCount = messages.filter((m) => m.isStarred).length;
-  const todoCount = messages.filter((m) => m.label || m.note || m.snoozeUntil).length;
   const isDark = resolveDarkMode(boot.preferences.appearance);
   const sysLangLabel = LANGUAGE_LABELS[resolveSystemLang()];
 
@@ -1497,41 +1769,19 @@ export const App: React.FC = () => {
               syncing={syncing}
               syncStatusByAccount={syncStatusByAccount}
               autoSyncMinutes={boot.preferences.autoSyncInterval}
-              onSelectNav={(next) => {
-                setNav(next);
-                setFocusMode(false);
-                setMultiMode(false);
-                setCheckedIds([]);
-                setSelectionAnchorId(null);
-                if (next.kind === 'folder') {
-                  const acc = boot.accounts.find((a) => a.id === next.accountId);
-                  if (acc && !acc.isDemo) {
-                    void api.syncFolder(next.accountId, next.folderId).catch(() => {});
-                  }
-                }
-              }}
-              onAddAccount={() => setShowAddAccount(true)}
+              onSelectNav={handleSelectNav}
+              onAddAccount={handleOpenAddAccount}
               onEditAccount={openEditAccount}
-              onSyncAll={() => void handleSyncAll()}
-              onSyncAccount={(accId) => void handleSyncAccount(accId)}
+              onSyncAll={handleSyncAll}
+              onSyncAccount={handleSyncAccount}
               onCreateFolder={handleCreateFolder}
               onRenameFolder={handleRenameFolder}
               onDeleteFolder={handleDeleteFolder}
               onMarkAllRead={handleMarkAllRead}
               onEmptyTrash={handleEmptyTrash}
-              onDropMessage={(id, act) => void handleDropMessage(id, act)}
-              onExitDemo={async () => {
-                await api.exitDemoWorkspace();
-                await refreshBootstrap();
-                await refreshMessages();
-                showToast(t('已退出演示工作台'));
-              }}
-              onLoadDemo={async () => {
-                await api.loadDemoWorkspace();
-                await refreshBootstrap();
-                await refreshMessages();
-                showToast(t('已加载 4 账号演示工作台'));
-              }}
+              onDropMessage={handleDropMessage}
+              onExitDemo={handleExitDemo}
+              onLoadDemo={handleLoadDemo}
             />
             <div
               className={`pane-resizer ${draggingPane === 'sidebar' ? 'dragging' : ''}`}
@@ -1552,15 +1802,12 @@ export const App: React.FC = () => {
               mcpInfo={boot.mcp}
               updateResult={updateResult}
               updateProgress={updateProgress}
-              onUpdatePrefs={(p) => void updatePrefs(p)}
-              onSwitchLanguage={(l) => void handleSwitchLanguage(l)}
-              onComposeWith={(opts) => openComposeNew(opts)}
-              onToast={(m) => showToast(m)}
-              onUpdateNotice={(dlg) => setUpdateNoticeDialog(dlg)}
-              onRefreshMail={() => {
-                void refreshMessages();
-                void refreshBootstrap();
-              }}
+              onUpdatePrefs={updatePrefs}
+              onSwitchLanguage={handleSwitchLanguage}
+              onComposeWith={openComposeNew}
+              onToast={showToast}
+              onUpdateNotice={setUpdateNoticeDialog}
+              onRefreshMail={handleRefreshMail}
             />
           </section>
         ) : (
@@ -1591,36 +1838,22 @@ export const App: React.FC = () => {
                   onSearchChange={setSearchText}
                   onFilterChange={setFilter}
                   onAccountFilterChange={setAccountFilterId}
-                  onSelectMessage={(m) => {
-                    selectMessageByUser(m.id);
-                    setSelectionAnchorId(m.id);
-                  }}
-                  onSelectionChange={(next) => {
-                    setMultiMode(next.multiMode);
-                    setCheckedIds(next.checkedIds);
-                    if (next.anchorId !== undefined) setSelectionAnchorId(next.anchorId);
-                    if (next.selectedId !== undefined) {
-                      allowAutoReadIdRef.current = null;
-                      setSelectedId(next.selectedId);
-                    }
-                  }}
-                  onOpenStandalone={(m) => setStandaloneId(m.id)}
-                  onResumeDraft={(m) => void handleResumeDraft(m)}
-                  onReply={(m, all) => void openReply(m, all)}
-                  onForward={(m) => void openForward(m)}
-                  onToggleRead={(m) => void handleToggleRead(m)}
-                  onToggleStar={(m) => void handleToggleStar(m)}
-                  onArchive={(m) => void handleArchive(m)}
-                  onDelete={(m) => void handleDelete(m)}
-                  onMoveMessage={(m, fid, role) => void handleMoveMessage(m, fid, role)}
-                  onBatchAction={(ids, act) => void handleBatchAction(ids, act)}
-                  onEmptyTrash={() => void handleEmptyTrash('')}
-                  onLoadOlder={() => void handleLoadOlder()}
-                  onCopyHighlight={(val, lbl) => {
-                    void navigator.clipboard.writeText(val);
-                    showToast(tr(`已复制 ${lbl}`, `Copied ${lbl}`, `${lbl} をコピーしました`));
-                  }}
-                  onUpdatePrefs={(p) => void updatePrefs(p)}
+                  onSelectMessage={handleSelectMessage}
+                  onSelectionChange={handleSelectionChange}
+                  onOpenStandalone={handleOpenStandalone}
+                  onResumeDraft={handleResumeDraft}
+                  onReply={openReply}
+                  onForward={openForward}
+                  onToggleRead={handleToggleRead}
+                  onToggleStar={handleToggleStar}
+                  onArchive={handleArchive}
+                  onDelete={handleDelete}
+                  onMoveMessage={handleMoveMessage}
+                  onBatchAction={handleBatchAction}
+                  onEmptyTrash={handleEmptyAllTrash}
+                  onLoadOlder={handleLoadOlder}
+                  onCopyHighlight={handleCopyHighlight}
+                  onUpdatePrefs={updatePrefs}
                 />
                 <div
                   className={`pane-resizer ${draggingPane === 'list' ? 'dragging' : ''}`}
@@ -1634,85 +1867,27 @@ export const App: React.FC = () => {
             <MessageDetail
               detail={detail}
               loadingDetail={loadingDetail}
-              previewHeader={selectedId ? messages.find((m) => m.id === selectedId) ?? null : null}
-              account={boot.accounts.find((a) => a.id === (detail?.message.accountId ?? messages.find((m) => m.id === selectedId)?.accountId))}
+              previewHeader={previewHeader}
+              account={detailAccount}
               isDark={isDark}
               focusMode={focusMode}
-              onToggleFocus={() => setFocusMode((v) => !v)}
-              onReply={(m, all) => void openReply(m, all)}
-              onForward={(m) => void openForward(m)}
-              onResumeDraft={(m) => void handleResumeDraft(m)}
-              onArchive={(m) => {
-                detailCacheRef.current.delete(m.id);
-                void handleArchive(m);
-              }}
-              onDelete={(m) => {
-                detailCacheRef.current.delete(m.id);
-                void handleDelete(m);
-              }}
-              onToggleStar={(m) => {
-                detailCacheRef.current.delete(m.id);
-                void handleToggleStar(m);
-              }}
-              onToggleRead={(m) => {
-                detailCacheRef.current.delete(m.id);
-                void handleToggleRead(m);
-              }}
-              onOpenStandalone={(m) => setStandaloneId(m.id)}
-              onCopyHighlight={(val, lbl) => {
-                void navigator.clipboard.writeText(val);
-                showToast(tr(`已复制 ${lbl}`, `Copied ${lbl}`, `${lbl} をコピーしました`));
-              }}
-              onSaveAttachment={async (attId) => {
-                const dest = await api.saveAttachmentToDisk(attId);
-                if (dest) showToast(tr(`附件已保存至 ${dest}`, `Attachment saved to ${dest}`, `添付ファイルを ${dest} に保存しました`));
-              }}
-              onSaveAllAttachments={async (msgId) => {
-                const count = await api.saveAllAttachments(msgId);
-                if (count > 0) {
-                  showToast(tr(`已批量保存 ${count} 个附件`, `Saved ${count} attachments`, `${count} 件の添付ファイルを保存しました`));
-                }
-              }}
-              onExportEML={async (msgId) => {
-                const dest = await api.exportMessageEML(msgId);
-                if (dest) showToast(tr(`已导出邮件至 ${dest}`, `Exported email to ${dest}`, `${dest} に書き出しました`));
-              }}
-              onLoadRemoteImages={async (msgId) => {
-                const res = await api.getMessageDetailWithImages(msgId);
-                if (res) {
-                  cacheDetailEntry(msgId, res);
-                  setDetail(res);
-                }
-              }}
-              onQuickReplySend={async (m, text) => {
-                const q = await api.buildQuotedReply(m.id, 'reply');
-                const html = await api.composeFullHtml('', text, q.quotedHtml);
-                await api.sendEmail({
-                  accountId: m.accountId,
-                  to: [m.from],
-                  cc: [],
-                  bcc: [],
-                  subject: /^re:/i.test(m.subject) ? m.subject : `Re: ${m.subject}`,
-                  textBody: `${text}\n\n${q.quotedPlain}`,
-                  htmlBody: html,
-                  inReplyTo: m.messageIdHeader,
-                  references: [m.references, m.messageIdHeader].filter(Boolean).join(' '),
-                  attachments: q.inlineAttachments,
-                });
-                showToast(t('快捷回复已发送'));
-              }}
-              onUpdateMeta={async (id, label, note, snoozeISO) => {
-                detailCacheRef.current.delete(id);
-                await api.updateMessageMeta(id, label, note, snoozeISO);
-                await refreshMessages();
-                if (selectedId === id) {
-                  const res = await api.getMessageDetail(id);
-                  if (res) cacheDetailEntry(id, res);
-                  setDetail(res);
-                }
-                showToast(t('已更新邮件标签与备注'));
-              }}
-              onJumpToMessage={(m) => selectMessageByUser(m.id)}
+              onToggleFocus={handleToggleFocus}
+              onReply={openReply}
+              onForward={openForward}
+              onResumeDraft={handleResumeDraft}
+              onArchive={handleArchive}
+              onDelete={handleDelete}
+              onToggleStar={handleToggleStar}
+              onToggleRead={handleToggleRead}
+              onOpenStandalone={handleOpenStandalone}
+              onCopyHighlight={handleCopyHighlight}
+              onSaveAttachment={handleSaveAttachment}
+              onSaveAllAttachments={handleSaveAllAttachments}
+              onExportEML={handleExportEML}
+              onLoadRemoteImages={handleLoadRemoteImages}
+              onQuickReplySend={handleQuickReplySend}
+              onUpdateMeta={handleUpdateMeta}
+              onJumpToMessage={handleJumpToMessage}
             />
           </>
         )}
@@ -1864,6 +2039,7 @@ export const App: React.FC = () => {
                   type="button"
                   className="btn btn-danger"
                   onClick={async () => {
+                    detailCacheRef.current.clear();
                     await api.deleteAccount(editingAccount.id);
                     const removedEmail = editingAccount.emailAddress;
                     setEditingAccount(null);
@@ -1897,6 +2073,7 @@ export const App: React.FC = () => {
 
       {composeInit && (
         <ComposeModal
+          key={composeKey}
           init={composeInit}
           accounts={boot.accounts}
           templates={templates}
@@ -1938,7 +2115,9 @@ export const App: React.FC = () => {
           onSyncAll={() => void handleSyncAll()}
           onSelectNav={(target) => setNav(target)}
           onSelectMessage={(m) => {
-            setNav({ kind: 'mailbox', view: 'unifiedInbox' });
+            if (nav.kind === 'tool') {
+              setNav({ kind: 'mailbox', view: 'unifiedInbox' });
+            }
             selectMessageByUser(m.id);
           }}
           onSwitchTheme={(id: VisualVibeId) => {

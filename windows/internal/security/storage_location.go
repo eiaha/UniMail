@@ -80,6 +80,9 @@ func SetCustomDataDir(targetDir string, migrate bool) error {
 	}
 	current := ActiveDataDir()
 	if migrate && filepath.Clean(current) != filepath.Clean(targetDir) {
+		for _, suffix := range []string{"-wal", "-shm"} {
+			_ = os.Remove(filepath.Join(targetDir, "unimail.db"+suffix))
+		}
 		for _, name := range []string{"unimail.db", "vault.key", "vault.enc"} {
 			src := filepath.Join(current, name)
 			dst := filepath.Join(targetDir, name)

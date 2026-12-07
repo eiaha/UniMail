@@ -7,6 +7,7 @@ public enum TransportError: LocalizedError {
     case closed
     case timeout
     case tlsUpgradeUnsupported
+    case tlsFailed(String)
 
     public var errorDescription: String? {
         switch self {
@@ -20,6 +21,8 @@ public enum TransportError: LocalizedError {
             return "连接服务器超时，请检查网络、服务器地址或端口设置"
         case .tlsUpgradeUnsupported:
             return "当前连接不支持 STARTTLS 升级"
+        case .tlsFailed(let msg):
+            return "TLS 安全连接升级失败：\(msg)"
         }
     }
 }
@@ -136,7 +139,25 @@ public actor AsyncSocketTransport: MailTransport {
         guard let task = streamTask else {
             throw TransportError.tlsUpgradeUnsupported
         }
+        guard buffer.isEmpty else {
+            await close()
+            throw TransportError.tlsFailed("STARTTLS 升级前检测到未消费的明文缓冲数据")
+        }
         task.startSecureConnection()
+    }
+
+    private static func isTimeoutError(_ error: Error) -> Bool {
+        if let urlError = error as? URLError, urlError.code == .timedOut {
+            return true
+        }
+        let nsError = error as NSError
+        if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorTimedOut {
+            return true
+        }
+        if nsError.domain == NSPOSIXErrorDomain && nsError.code == Int(ETIMEDOUT) {
+            return true
+        }
+        return false
     }
 
     public func write(_ data: Data) async throws {
@@ -146,7 +167,11 @@ public actor AsyncSocketTransport: MailTransport {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 task.write(data, timeout: timeoutSeconds) { error in
                     if let error {
-                        continuation.resume(throwing: TransportError.connectionFailed(error.localizedDescription))
+                        if Self.isTimeoutError(error) {
+                            continuation.resume(throwing: TransportError.timeout)
+                        } else {
+                            continuation.resume(throwing: TransportError.connectionFailed(error.localizedDescription))
+                        }
                     } else {
                         continuation.resume()
                     }
@@ -230,7 +255,11 @@ public actor AsyncSocketTransport: MailTransport {
             let chunk: Data = try await withCheckedThrowingContinuation { continuation in
                 task.readData(ofMinLength: 1, maxLength: 65536, timeout: timeoutSeconds) { data, eof, error in
                     if let error {
-                        continuation.resume(throwing: TransportError.connectionFailed(error.localizedDescription))
+                        if Self.isTimeoutError(error) {
+                            continuation.resume(throwing: TransportError.timeout)
+                        } else {
+                            continuation.resume(throwing: TransportError.connectionFailed(error.localizedDescription))
+                        }
                     } else if let data, !data.isEmpty {
                         continuation.resume(returning: data)
                     } else if eof {

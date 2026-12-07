@@ -170,7 +170,7 @@ func TestVaultSQLiteRulesAndMCP14Tools(t *testing.T) {
 	if err := st.RenameFolder(customF.ID, "ProjectY", "ProjectY"); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.DeleteFolder(customF.ID); err != nil {
+	if err := st.DeleteFolder(accs[0].ID + "::ProjectY"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.EmptyTrash(""); err != nil {
@@ -229,6 +229,7 @@ func TestVaultSQLiteRulesAndMCP14Tools(t *testing.T) {
 	changed, err := st.ReconcileFolderState(
 		reconcileFolder.ID,
 		map[uint32]bool{101: true},
+		true,
 		map[uint32][2]bool{101: {true, true}},
 	)
 	if err != nil || changed != 2 {
@@ -266,8 +267,8 @@ func TestUnsubscribeAndRemoteImageBlocking(t *testing.T) {
 }
 
 func TestUpdaterVersionComparison(t *testing.T) {
-	if models.AppVersion != "3.9.2" || models.AppBuild != 43 {
-		t.Fatalf("expected version 3.9.2 build 43, got %s build %d", models.AppVersion, models.AppBuild)
+	if models.AppVersion != "4.0.0" || models.AppBuild != 44 {
+		t.Fatalf("expected version 4.0.0 build 44, got %s build %d", models.AppVersion, models.AppBuild)
 	}
 	prefs := models.DefaultPreferences()
 	if prefs.Language != "system" {
@@ -276,16 +277,221 @@ func TestUpdaterVersionComparison(t *testing.T) {
 	if prefs.UndoSendDelay != 5 {
 		t.Fatalf("expected default UndoSendDelay to be 5, got %d", prefs.UndoSendDelay)
 	}
-	if !services.IsNewerVersion("3.9.3", 43, "3.9.2", 43) {
-		t.Fatal("expected 3.9.3 > 3.9.2")
+	if !services.IsNewerVersion("4.0.1", 44, "4.0.0", 44) {
+		t.Fatal("expected 4.0.1 > 4.0.0")
 	}
-	if !services.IsNewerVersion("3.9.2", 44, "3.9.2", 43) {
-		t.Fatal("expected build 44 > build 43")
+	if !services.IsNewerVersion("4.0.0", 45, "4.0.0", 44) {
+		t.Fatal("expected build 45 > build 44")
 	}
-	if services.IsNewerVersion("3.9.2", 43, "3.9.2", 43) {
+	if services.IsNewerVersion("4.0.0", 44, "4.0.0", 44) {
 		t.Fatal("expected same version & build not newer")
 	}
-	if services.IsNewerVersion("3.9.1", 99, "3.9.2", 43) {
+	if services.IsNewerVersion("3.9.2", 99, "4.0.0", 44) {
 		t.Fatal("expected older version not newer")
+	}
+}
+
+func TestHTMLSanitizationAndSafeCID(t *testing.T) {
+	malicious := `<html><head>` +
+		`<meta http-equiv="refresh" content="0;url=https://evil.example/phish">` +
+		`<base href="https://evil.example/">` +
+		`<link rel="stylesheet" href="https://evil.example/x.css">` +
+		`<style>.box{background-image:url(https://evil.example/bg.png);color:#222;}</style>` +
+		`</head><body>` +
+		`<script>alert('xss')</script>` +
+		`<iframe src="https://evil.example/frame"></iframe>` +
+		`<svg onload="alert(2)"><script>alert(3)</script></svg>` +
+		`<form action="https://evil.example/steal"><input type="password"></form>` +
+		`<img src="x" onerror="alert(4)">` +
+		`<a href="javascript:alert(5)" onclick="alert(6)">Click</a>` +
+		`<a href="https://safe.example/ok">Safe</a>` +
+		`<img src="cid:good-logo">` +
+		`<img src="cid:bad-svg">` +
+		`<div style="background:url('https://evil.example/inline.png');color:red;">Hello</div>` +
+		`</body></html>`
+
+	msg := models.MailMessage{
+		HTMLBody: malicious,
+		Attachments: []models.MailAttachment{
+			{ContentID: "good-logo", MIMEType: "image/png", RawData: []byte{0x89, 0x50, 0x4e, 0x47}},
+			{ContentID: "bad-svg", MIMEType: "image/svg+xml", RawData: []byte(`<svg onload="alert(9)"/>`)},
+		},
+	}
+
+	out, _, remoteBlocked := services.PrepareReaderHTML(msg, true, true)
+	low := strings.ToLower(out)
+	for _, forbidden := range []string{
+		"<script", "<iframe", "<svg", "<meta", "<base", "<link", "<form",
+		"onerror", "onload", "onclick", "javascript:", "evil.example/bg.png", "evil.example/inline.png",
+		"data:image/svg",
+	} {
+		if strings.Contains(low, forbidden) {
+			t.Fatalf("expected sanitized HTML to strip %q, got: %s", forbidden, out)
+		}
+	}
+	if !strings.Contains(out, "data:image/png;base64,") {
+		t.Fatalf("expected safe PNG cid: to be expanded, got: %s", out)
+	}
+	if !strings.Contains(out, "https://safe.example/ok") {
+		t.Fatalf("expected safe https link to be preserved, got: %s", out)
+	}
+	if remoteBlocked < 2 {
+		t.Fatalf("expected CSS remote url() images to be counted as blocked, got %d", remoteBlocked)
+	}
+}
+
+func TestMIMEInlineTextBodyParsing(t *testing.T) {
+	raw := "From: Sender <sender@example.com>\r\n" +
+		"Subject: Inline Body Test\r\n" +
+		"MIME-Version: 1.0\r\n" +
+		"Content-Type: multipart/mixed; boundary=\"bnd123\"\r\n\r\n" +
+		"--bnd123\r\n" +
+		"Content-Type: text/plain; charset=utf-8\r\n" +
+		"Content-Disposition: inline\r\n\r\n" +
+		"Plain inline body content\r\n" +
+		"--bnd123\r\n" +
+		"Content-Type: text/html; charset=utf-8\r\n" +
+		"Content-Disposition: inline\r\n\r\n" +
+		"<p>HTML inline body content</p>\r\n" +
+		"--bnd123\r\n" +
+		"Content-Type: text/plain; charset=utf-8\r\n" +
+		"Content-Disposition: attachment; filename=\"notes.txt\"\r\n\r\n" +
+		"Attached file text\r\n" +
+		"--bnd123--\r\n"
+
+	parsed := protocols.ParseRawMessage("m-inline", []byte(raw))
+	if !strings.Contains(parsed.TextBody, "Plain inline body content") {
+		t.Fatalf("expected inline text/plain to be parsed as TextBody, got %q", parsed.TextBody)
+	}
+	if !strings.Contains(parsed.HTMLBody, "<p>HTML inline body content</p>") {
+		t.Fatalf("expected inline text/html to be parsed as HTMLBody, got %q", parsed.HTMLBody)
+	}
+	if len(parsed.Attachments) != 1 || parsed.Attachments[0].Filename != "notes.txt" {
+		t.Fatalf("expected exactly 1 attachment (notes.txt), got %+v", parsed.Attachments)
+	}
+}
+
+func TestUpdaterFailClosedSecurity(t *testing.T) {
+	ctx := context.Background()
+	// 1. Fail-closed on empty SHA-256
+	if _, _, err := services.StageUpdate(ctx, services.UpdateRelease{
+		Version:     "4.0.1",
+		DownloadURL: "https://unimail.51clb.com/UniMail-4.0.1-Setup.exe",
+		SHA256:      "",
+	}); err == nil {
+		t.Fatal("expected StageUpdate to reject empty SHA-256")
+	}
+	if _, err := services.DownloadAndLaunchInstaller(ctx, "https://github.com/org/repo/releases/download/v4.0.1/UniMail-4.0.1-Setup.exe", ""); err == nil {
+		t.Fatal("expected DownloadAndLaunchInstaller to reject empty SHA-256")
+	}
+	// 2. Reject untrusted host & non-HTTPS
+	if err := services.ValidateUpdateURL("http://unimail.51clb.com/UniMail-4.0.1-Setup.exe"); err == nil {
+		t.Fatal("expected ValidateUpdateURL to reject HTTP")
+	}
+	if err := services.ValidateUpdateURL("https://evil.example.com/UniMail-4.0.1-Setup.exe"); err == nil {
+		t.Fatal("expected ValidateUpdateURL to reject untrusted host")
+	}
+	if err := services.ValidateUpdateURL("https://release-assets.githubusercontent.com/UniMail-4.0.1-Setup.exe"); err != nil {
+		t.Fatalf("expected trusted github host to pass, got %v", err)
+	}
+	// 3. Reject non-semver version
+	if _, _, err := services.StageUpdate(ctx, services.UpdateRelease{
+		Version:     "..\\..\\evil",
+		DownloadURL: "https://unimail.51clb.com/UniMail-4.0.1-Setup.exe",
+		SHA256:      strings.Repeat("a", 64),
+	}); err == nil {
+		t.Fatal("expected StageUpdate to reject path-traversal version")
+	}
+}
+
+func TestDraftRecipientsUpdateAndUIDReconciliation(t *testing.T) {
+	tmp := t.TempDir()
+	st, err := store.Open(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	acc := models.MailAccount{
+		ID: "acc-test", DisplayName: "Test", EmailAddress: "me@example.com", ProviderID: "custom",
+		IMAPHost: "imap.example.com", IMAPPort: 993, IMAPSecurity: models.SecurityImplicitTLS,
+		SMTPHost: "smtp.example.com", SMTPPort: 465, SMTPSecurity: models.SecurityImplicitTLS,
+		IsEnabled: true,
+	}
+	if err := st.UpsertAccount(acc); err != nil {
+		t.Fatal(err)
+	}
+	draftFolder := models.MailFolder{ID: "acc-test::Drafts", AccountID: acc.ID, IMAPName: "Drafts", DisplayName: "草稿箱", Role: models.RoleDrafts}
+	archiveFolder := models.MailFolder{ID: "acc-test::Archive", AccountID: acc.ID, IMAPName: "Archive", DisplayName: "归档", Role: models.RoleArchive}
+	if err := st.UpsertFolders([]models.MailFolder{draftFolder, archiveFolder}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Re-saving edited draft must update To/Cc/Bcc/Date
+	t1 := time.Now().Add(-10 * time.Minute).Truncate(time.Second)
+	t2 := time.Now().Truncate(time.Second)
+	draftID := draftFolder.ID + "::draft-abc"
+	if err := st.UpsertMessages([]models.MailMessage{{
+		ID: draftID, AccountID: acc.ID, FolderID: draftFolder.ID, FolderRole: models.RoleDrafts,
+		UID: 0, Subject: "Draft v1", Date: t1, IsRead: true, IsBodyLoaded: true,
+		To: []models.EmailAddress{{Address: "old@example.com"}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertMessages([]models.MailMessage{{
+		ID: draftID, AccountID: acc.ID, FolderID: draftFolder.ID, FolderRole: models.RoleDrafts,
+		UID: 0, Subject: "Draft v2", Date: t2, IsRead: true, IsBodyLoaded: true,
+		To:  []models.EmailAddress{{Address: "new@example.com"}},
+		Cc:  []models.EmailAddress{{Address: "cc@example.com"}},
+		Bcc: []models.EmailAddress{{Address: "bcc@example.com"}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := st.FetchMessageDetail(draftID)
+	if err != nil || reloaded == nil {
+		t.Fatalf("failed to reload draft: %v", err)
+	}
+	if len(reloaded.To) != 1 || reloaded.To[0].Address != "new@example.com" || len(reloaded.Cc) != 1 || len(reloaded.Bcc) != 1 {
+		t.Fatalf("expected updated draft recipients, got to=%+v cc=%+v bcc=%+v", reloaded.To, reloaded.Cc, reloaded.Bcc)
+	}
+	if reloaded.Date.Unix() != t2.Unix() {
+		t.Fatalf("expected updated draft date %d, got %d", t2.Unix(), reloaded.Date.Unix())
+	}
+
+	// 2. Local Move clears uid=0 and real UID sync preserves label/note/snooze & removes placeholder
+	snooze := time.Now().Add(2 * time.Hour).Truncate(time.Second)
+	origMsg := models.MailMessage{
+		ID: "acc-test::INBOX::42", AccountID: acc.ID, FolderID: "acc-test::INBOX", FolderRole: models.RoleInbox,
+		UID: 42, MessageIDHeader: "<unique-42@example.com>", Subject: "Moved Mail", Date: t2,
+		IsStarred: true, Label: "Important", Note: "Follow up", SnoozeUntil: &snooze, IsBodyLoaded: true,
+	}
+	if err := st.UpsertMessages([]models.MailMessage{origMsg}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MoveMessageFolder(origMsg.ID, archiveFolder.ID, models.RoleArchive); err != nil {
+		t.Fatal(err)
+	}
+	if st.CountStarred() != 1 || st.CountTodos() != 1 {
+		t.Fatalf("expected global starred=1 todo=1, got starred=%d todo=%d", st.CountStarred(), st.CountTodos())
+	}
+	// Sync brings real Archive UID 7 with same Message-ID
+	syncedArchive := models.MailMessage{
+		ID: archiveFolder.ID + "::7", AccountID: acc.ID, FolderID: archiveFolder.ID, FolderRole: models.RoleArchive,
+		UID: 7, MessageIDHeader: "<unique-42@example.com>", Subject: "Moved Mail", Date: t2, IsBodyLoaded: false,
+	}
+	if err := st.UpsertMessages([]models.MailMessage{syncedArchive}); err != nil {
+		t.Fatal(err)
+	}
+	inArchive, _ := st.QueryMessages(store.MessageQuery{FolderID: archiveFolder.ID})
+	if len(inArchive) != 1 || inArchive[0].UID != 7 || inArchive[0].Label != "Important" || inArchive[0].Note != "Follow up" || inArchive[0].SnoozeUntil == nil {
+		t.Fatalf("expected deduplicated archive message preserving metadata, got %+v", inArchive)
+	}
+
+	// 3. ReconcileFolderState clears legitimately empty remote folder only when searchSucceeded=true
+	if ch, err := st.ReconcileFolderState(archiveFolder.ID, map[uint32]bool{}, false, nil); err != nil || ch != 0 {
+		t.Fatalf("expected 0 changes when searchSucceeded=false, got %d err=%v", ch, err)
+	}
+	if ch, err := st.ReconcileFolderState(archiveFolder.ID, map[uint32]bool{}, true, nil); err != nil || ch != 1 {
+		t.Fatalf("expected 1 deletion when empty folder searchSucceeded=true, got %d err=%v", ch, err)
 	}
 }

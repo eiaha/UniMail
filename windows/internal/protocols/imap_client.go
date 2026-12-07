@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -18,12 +19,19 @@ import (
 	"unimail-windows/internal/models"
 )
 
+var ErrIdleUnsupported = errors.New("服务器不支持 IDLE")
+
 type IMAPClient struct {
-	conn   net.Conn
-	br     *bufio.Reader
-	bw     *bufio.Writer
-	tagSeq int
-	host   string
+	conn            net.Conn
+	br              *bufio.Reader
+	bw              *bufio.Writer
+	tagSeq          int
+	host            string
+	lastUIDValidity uint32
+}
+
+func (c *IMAPClient) LastUIDValidity() uint32 {
+	return c.lastUIDValidity
 }
 
 type IMAPRawMessage struct {
@@ -136,6 +144,11 @@ func (c *IMAPClient) readResponse(tag string) ([]string, [][]byte, error) {
 					return lines, literals, err
 				}
 				literals = append(literals, buf)
+			} else if size >= 50*1024*1024 {
+				// Drain oversized literal cleanly so the IMAP TCP stream never desynchronizes
+				if _, err := io.CopyN(io.Discard, c.br, int64(size)); err != nil {
+					return lines, literals, err
+				}
 			}
 		}
 	}
@@ -156,12 +169,67 @@ func (c *IMAPClient) SendIMAPID() {
 	_, _ = c.cmd(`ID ("name" "UniMail" "version" "` + models.AppVersion + `" "vendor" "UniMail" "support-email" "support@unimail.app")`)
 }
 
+func hasNonASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *IMAPClient) cmdLoginWithLiterals(username, password string) error {
+	_ = c.conn.SetDeadline(time.Now().Add(35 * time.Second))
+	defer c.conn.SetDeadline(time.Time{})
+	tag := c.nextTag()
+	userBytes := []byte(stripCRLF(username))
+	passBytes := []byte(stripCRLF(password))
+
+	if err := c.writeRaw(fmt.Sprintf("%s LOGIN {%d}\r\n", tag, len(userBytes))); err != nil {
+		return err
+	}
+	cont, err := c.readLine()
+	if err != nil {
+		return err
+	}
+	if !strings.HasPrefix(cont, "+") {
+		return fmt.Errorf("IMAP LOGIN 握手失败: %s", cont)
+	}
+	if _, err := c.bw.Write(userBytes); err != nil {
+		return err
+	}
+	if err := c.writeRaw(fmt.Sprintf(" {%d}\r\n", len(passBytes))); err != nil {
+		return err
+	}
+	cont, err = c.readLine()
+	if err != nil {
+		return err
+	}
+	if !strings.HasPrefix(cont, "+") {
+		return fmt.Errorf("IMAP LOGIN 密码握手失败: %s", cont)
+	}
+	if _, err := c.bw.Write(passBytes); err != nil {
+		return err
+	}
+	if err := c.writeRaw("\r\n"); err != nil {
+		return err
+	}
+	_, _, err = c.readResponse(tag)
+	return err
+}
+
 func (c *IMAPClient) Login(username, password string, sendIMAPID bool) error {
 	if sendIMAPID {
 		c.SendIMAPID()
 	}
-	cmd := fmt.Sprintf("LOGIN %s %s", quoteIMAP(username), quoteIMAP(password))
-	if _, err := c.cmd(cmd); err != nil {
+	var err error
+	if hasNonASCII(username) || hasNonASCII(password) {
+		err = c.cmdLoginWithLiterals(username, password)
+	} else {
+		cmd := fmt.Sprintf("LOGIN %s %s", quoteIMAP(username), quoteIMAP(password))
+		_, err = c.cmd(cmd)
+	}
+	if err != nil {
 		return err
 	}
 	if sendIMAPID {
@@ -272,12 +340,28 @@ func (c *IMAPClient) ListFolders(accountID string) ([]models.MailFolder, error) 
 	return out, nil
 }
 
+var reUIDValidity = regexp.MustCompile(`(?i)\[UIDVALIDITY\s+(\d+)\]`)
+
+func parseUIDValidity(lines []string) uint32 {
+	for _, l := range lines {
+		if m := reUIDValidity.FindStringSubmatch(l); len(m) == 2 {
+			if v, err := strconv.ParseUint(m[1], 10, 32); err == nil {
+				return uint32(v)
+			}
+		}
+	}
+	return 0
+}
+
 func (c *IMAPClient) Select(mailbox string) error {
-	_, err := c.cmd("SELECT " + quoteIMAP(mailbox))
+	lines, err := c.cmd("SELECT " + quoteIMAP(mailbox))
 	if err != nil && strings.Contains(strings.ToLower(err.Error()), "unsafe login") {
 		// NetEase 163/126 RFC 2971 auto-recovery
 		c.SendIMAPID()
-		_, err = c.cmd("SELECT " + quoteIMAP(mailbox))
+		lines, err = c.cmd("SELECT " + quoteIMAP(mailbox))
+	}
+	if err == nil {
+		c.lastUIDValidity = parseUIDValidity(lines)
 	}
 	return err
 }
@@ -285,11 +369,14 @@ func (c *IMAPClient) Select(mailbox string) error {
 // Examine opens a mailbox in strict RFC 3501 READ-ONLY mode so background sync, IDLE, and body fetches
 // can NEVER flip \Seen or mutate any server flags (even on quirky enterprise IMAP servers).
 func (c *IMAPClient) Examine(mailbox string) error {
-	_, err := c.cmd("EXAMINE " + quoteIMAP(mailbox))
+	lines, err := c.cmd("EXAMINE " + quoteIMAP(mailbox))
 	if err != nil && strings.Contains(strings.ToLower(err.Error()), "unsafe login") {
 		// NetEase 163/126 RFC 2971 auto-recovery
 		c.SendIMAPID()
-		_, err = c.cmd("EXAMINE " + quoteIMAP(mailbox))
+		lines, err = c.cmd("EXAMINE " + quoteIMAP(mailbox))
+	}
+	if err == nil {
+		c.lastUIDValidity = parseUIDValidity(lines)
 	}
 	return err
 }
@@ -364,17 +451,37 @@ func countParenDelta(line string) int {
 	return delta
 }
 
+func (c *IMAPClient) UIDSearchHeader(field, value string) ([]uint32, error) {
+	lines, err := c.cmd(fmt.Sprintf("UID SEARCH HEADER %s %s", stripCRLF(field), quoteIMAP(value)))
+	if err != nil {
+		return nil, err
+	}
+	var uids []uint32
+	for _, l := range lines {
+		if strings.HasPrefix(strings.ToUpper(l), "* SEARCH") {
+			fields := strings.Fields(l)[2:]
+			for _, f := range fields {
+				if v, err := strconv.ParseUint(f, 10, 32); err == nil {
+					uids = append(uids, uint32(v))
+				}
+			}
+		}
+	}
+	sort.Slice(uids, func(i, j int) bool { return uids[i] < uids[j] })
+	return uids, nil
+}
+
 // UIDFetchHeaders downloads lightweight RFC 2822 headers + flags + size (~1 KB/mail) so 500+ emails sync in seconds.
 func (c *IMAPClient) UIDFetchHeaders(uids []uint32) ([]IMAPRawMessage, error) {
-	return c.uidFetchRaw(uids, "BODY.PEEK[HEADER.FIELDS (FROM TO CC SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES CONTENT-TYPE)]")
+	return c.uidFetchRaw(uids, "BODY.PEEK[HEADER.FIELDS (FROM TO CC SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES CONTENT-TYPE)]", true)
 }
 
 // UIDFetchMessages downloads complete raw RFC 2822 message bodies + attachments.
 func (c *IMAPClient) UIDFetchMessages(uids []uint32) ([]IMAPRawMessage, error) {
-	return c.uidFetchRaw(uids, "BODY.PEEK[]")
+	return c.uidFetchRaw(uids, "BODY.PEEK[]", false)
 }
 
-func (c *IMAPClient) uidFetchRaw(uids []uint32, bodySpec string) ([]IMAPRawMessage, error) {
+func (c *IMAPClient) uidFetchRaw(uids []uint32, bodySpec string, allowEmptyBody bool) ([]IMAPRawMessage, error) {
 	if len(uids) == 0 {
 		return nil, nil
 	}
@@ -429,9 +536,11 @@ func (c *IMAPClient) uidFetchRaw(uids []uint32, bodySpec string) ([]IMAPRawMessa
 			curLine := line
 			parenDepth := countParenDelta(curLine)
 			parseMeta(curLine)
+			sawBodyLiteral := false
 
 			for {
 				if m := reLiteralEnd.FindStringSubmatch(curLine); len(m) == 2 {
+					sawBodyLiteral = true
 					litSize, _ := strconv.Atoi(m[1])
 					if litSize > 0 {
 						if litSize <= maxLiteralSize {
@@ -465,8 +574,8 @@ func (c *IMAPClient) uidFetchRaw(uids []uint32, bodySpec string) ([]IMAPRawMessa
 				parseMeta(curLine)
 			}
 
-			// Only emit complete messages (ignore unsolicited flag-only FETCH updates with no body)
-			if item.UID > 0 && len(item.Raw) > 0 {
+			// Ignore unsolicited flag-only FETCH updates with no body literal; allow empty header literals when fetching headers.
+			if item.UID > 0 && (len(item.Raw) > 0 || (allowEmptyBody && sawBodyLiteral)) {
 				results = append(results, item)
 			}
 		}
@@ -520,11 +629,26 @@ func (c *IMAPClient) UIDFetchFlags(uids []uint32) (map[uint32]IMAPFlags, error) 
 }
 
 func (c *IMAPClient) UIDStoreFlag(uid uint32, flag string, add bool) error {
+	return c.UIDBatchStoreFlag([]uint32{uid}, flag, add)
+}
+
+func (c *IMAPClient) UIDBatchStoreFlag(uids []uint32, flag string, add bool) error {
+	if len(uids) == 0 {
+		return nil
+	}
 	op := "+FLAGS.SILENT"
 	if !add {
 		op = "-FLAGS.SILENT"
 	}
-	_, err := c.cmd(fmt.Sprintf("UID STORE %d %s (%s)", uid, op, flag))
+	_, err := c.cmd(fmt.Sprintf("UID STORE %s %s (%s)", formatUIDSet(uids), op, flag))
+	return err
+}
+
+func (c *IMAPClient) uidExpungeOrFallback(uidSet string) error {
+	if _, err := c.cmd(fmt.Sprintf("UID EXPUNGE %s", uidSet)); err == nil {
+		return nil
+	}
+	_, err := c.cmd("EXPUNGE")
 	return err
 }
 
@@ -537,14 +661,17 @@ func (c *IMAPClient) UIDBatchMoveOrCopyDelete(uids []uint32, destMailbox string)
 		return nil
 	}
 	set := formatUIDSet(uids)
+	// Prefer RFC 6851 atomic UID MOVE when supported by server
+	if _, err := c.cmd(fmt.Sprintf("UID MOVE %s %s", set, quoteIMAP(destMailbox))); err == nil {
+		return nil
+	}
 	if _, err := c.cmd(fmt.Sprintf("UID COPY %s %s", set, quoteIMAP(destMailbox))); err != nil {
 		return err
 	}
 	if _, err := c.cmd(fmt.Sprintf(`UID STORE %s +FLAGS.SILENT (\Deleted)`, set)); err != nil {
 		return err
 	}
-	_, err := c.cmd("EXPUNGE")
-	return err
+	return c.uidExpungeOrFallback(set)
 }
 
 func (c *IMAPClient) UIDDeletePermanent(uids []uint32) error {
@@ -555,8 +682,7 @@ func (c *IMAPClient) UIDDeletePermanent(uids []uint32) error {
 	if _, err := c.cmd(fmt.Sprintf(`UID STORE %s +FLAGS.SILENT (\Deleted)`, set)); err != nil {
 		return err
 	}
-	_, err := c.cmd("EXPUNGE")
-	return err
+	return c.uidExpungeOrFallback(set)
 }
 
 func (c *IMAPClient) ExpungeAll() error {
@@ -599,9 +725,21 @@ func (c *IMAPClient) WaitIdle(ctx context.Context, timeout time.Duration) (bool,
 	if err := c.writeRaw(tag + " IDLE\r\n"); err != nil {
 		return false, err
 	}
-	cont, err := c.readLine()
-	if err != nil || !strings.HasPrefix(cont, "+") {
-		return false, fmt.Errorf("服务器不支持 IDLE")
+	for {
+		cont, err := c.readLine()
+		if err != nil {
+			return false, err
+		}
+		if strings.HasPrefix(cont, "+") {
+			break
+		}
+		if strings.HasPrefix(cont, tag+" ") {
+			rest := strings.ToUpper(strings.TrimSpace(strings.TrimPrefix(cont, tag+" ")))
+			if strings.HasPrefix(rest, "BAD") || strings.HasPrefix(rest, "NO") {
+				return false, ErrIdleUnsupported
+			}
+			return false, fmt.Errorf("IDLE 意外结束: %s", cont)
+		}
 	}
 
 	doneCh := make(chan struct{})
@@ -634,14 +772,24 @@ func (c *IMAPClient) WaitIdle(ctx context.Context, timeout time.Duration) (bool,
 	return notified, nil
 }
 
+func stripCRLF(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '\r' || r == '\n' || r == 0 {
+			return -1
+		}
+		return r
+	}, s)
+}
+
 func quoteIMAP(s string) string {
+	cleaned := stripCRLF(s)
 	var b bytes.Buffer
 	b.WriteByte('"')
-	for i := 0; i < len(s); i++ {
-		if s[i] == '"' || s[i] == '\\' {
+	for i := 0; i < len(cleaned); i++ {
+		if cleaned[i] == '"' || cleaned[i] == '\\' {
 			b.WriteByte('\\')
 		}
-		b.WriteByte(s[i])
+		b.WriteByte(cleaned[i])
 	}
 	b.WriteByte('"')
 	return b.String()

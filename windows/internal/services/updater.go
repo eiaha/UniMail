@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -22,15 +24,69 @@ import (
 
 const AppcastURL = "https://unimail.51clb.com/appcast.json"
 
+var (
+	reStrictSemver   = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
+	reSHA256Hex      = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	reSafeUpdateFile = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+	trustedUpdateHosts = map[string]bool{
+		"unimail.51clb.com":                   true,
+		"github.com":                          true,
+		"objects.githubusercontent.com":       true,
+		"release-assets.githubusercontent.com": true,
+	}
+)
+
+// ValidateUpdateURL enforces HTTPS and the trusted release host allowlist.
+func ValidateUpdateURL(rawURL string) error {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return fmt.Errorf("更新下载地址不能为空")
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return fmt.Errorf("无效的更新下载地址: %w", err)
+	}
+	if !strings.EqualFold(u.Scheme, "https") {
+		return fmt.Errorf("更新下载地址必须使用 HTTPS 协议")
+	}
+	if u.User != nil {
+		return fmt.Errorf("更新下载地址不允许包含用户信息")
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if !trustedUpdateHosts[host] {
+		return fmt.Errorf("拒绝从不受信任的域名下载更新: %s", host)
+	}
+	return nil
+}
+
+// ValidateUpdateVersion enforces strict major.minor.patch semver before constructing file paths.
+func ValidateUpdateVersion(version string) error {
+	if !reStrictSemver.MatchString(strings.TrimSpace(version)) {
+		return fmt.Errorf("无效的更新版本号格式: %q", version)
+	}
+	return nil
+}
+
+func validateBatchPath(p string) error {
+	if strings.TrimSpace(p) == "" {
+		return fmt.Errorf("更新路径不能为空")
+	}
+	if strings.ContainsAny(p, "&|<>%^\"\r\n") {
+		return fmt.Errorf("更新路径包含不安全的批处理字符，已中止替换")
+	}
+	return nil
+}
+
 type UpdateRelease struct {
-	Version     string `json:"version"`
-	Build       int    `json:"build"`
-	PubDate     string `json:"pubDate"`
-	MinOS       string `json:"minOS"`
-	DownloadURL string `json:"downloadUrl"`
-	PortableURL string `json:"portableUrl,omitempty"`
-	SHA256      string `json:"sha256,omitempty"`
-	Notes       string `json:"notes,omitempty"`
+	Version        string `json:"version"`
+	Build          int    `json:"build"`
+	PubDate        string `json:"pubDate"`
+	MinOS          string `json:"minOS"`
+	DownloadURL    string `json:"downloadUrl"`
+	PortableURL    string `json:"portableUrl,omitempty"`
+	SHA256         string `json:"sha256,omitempty"`
+	PortableSHA256 string `json:"portableSha256,omitempty"`
+	Notes          string `json:"notes,omitempty"`
 }
 
 type appcastEnvelope struct {
@@ -179,8 +235,14 @@ func (pr *progressReader) Read(p []byte) (int, error) {
 }
 
 func downloadFileWithSHA256(ctx context.Context, rawURL, destPath, expectedSHA256 string, onProgress func(downloaded, total int64)) error {
+	if err := ValidateUpdateURL(rawURL); err != nil {
+		return err
+	}
 	expected := strings.ToLower(strings.TrimSpace(expectedSHA256))
-	if expected != "" && fileSHA256(destPath) == expected {
+	if expected == "" || !reSHA256Hex.MatchString(expected) {
+		return fmt.Errorf("更新包缺少有效的 SHA-256 校验值，已拒绝下载")
+	}
+	if fileSHA256(destPath) == expected {
 		if st, err := os.Stat(destPath); err == nil && onProgress != nil {
 			onProgress(st.Size(), st.Size())
 		}
@@ -193,7 +255,15 @@ func downloadFileWithSHA256(ctx context.Context, rawURL, destPath, expectedSHA25
 	if err != nil {
 		return err
 	}
-	client := &http.Client{Timeout: 3 * time.Minute}
+	client := &http.Client{
+		Timeout: 3 * time.Minute,
+		CheckRedirect: func(r *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return fmt.Errorf("更新下载重定向次数过多")
+			}
+			return ValidateUpdateURL(r.URL.String())
+		},
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("下载更新包失败: %w", err)
@@ -230,7 +300,7 @@ func downloadFileWithSHA256(ctx context.Context, rawURL, destPath, expectedSHA25
 		return closeErr
 	}
 	actual := hex.EncodeToString(h.Sum(nil))
-	if expected != "" && actual != expected {
+	if actual != expected {
 		_ = os.Remove(tmpPath)
 		return fmt.Errorf("安装包 SHA-256 校验未通过，已终止更新")
 	}
@@ -293,6 +363,11 @@ func StageUpdateWithProgress(ctx context.Context, rel UpdateRelease, onProgress 
 			onProgress(p)
 		}
 	}
+	if err := ValidateUpdateVersion(rel.Version); err != nil {
+		emit(UpdateProgress{Stage: "error", Message: err.Error()})
+		return "", false, err
+	}
+
 	stageRoot := filepath.Join(os.TempDir(), "UniMail-Updates")
 	usePortable := runtime.GOOS == "windows" && !isInstalledCopy() && strings.TrimSpace(rel.PortableURL) != ""
 
@@ -315,8 +390,12 @@ func StageUpdateWithProgress(ctx context.Context, rel UpdateRelease, onProgress 
 	}
 
 	if usePortable {
+		if err := ValidateUpdateURL(rel.PortableURL); err != nil {
+			emit(UpdateProgress{Stage: "error", Message: err.Error()})
+			return "", false, err
+		}
 		zipDest := filepath.Join(stageRoot, fmt.Sprintf("UniMail-%s-windows-x64.zip", rel.Version))
-		if err := downloadFileWithSHA256(ctx, rel.PortableURL, zipDest, "", makeDownloadCb(90)); err != nil {
+		if err := downloadFileWithSHA256(ctx, rel.PortableURL, zipDest, rel.PortableSHA256, makeDownloadCb(90)); err != nil {
 			emit(UpdateProgress{Stage: "error", Message: err.Error()})
 			return "", false, err
 		}
@@ -330,9 +409,16 @@ func StageUpdateWithProgress(ctx context.Context, rel UpdateRelease, onProgress 
 		return binDir, true, nil
 	}
 
-	fileName := filepath.Base(rel.DownloadURL)
-	if fileName == "" || fileName == "." || fileName == "/" {
-		fileName = fmt.Sprintf("UniMail-%s-Setup.exe", rel.Version)
+	if err := ValidateUpdateURL(rel.DownloadURL); err != nil {
+		emit(UpdateProgress{Stage: "error", Message: err.Error()})
+		return "", false, err
+	}
+	fileName := fmt.Sprintf("UniMail-%s-Setup.exe", rel.Version)
+	if u, parseErr := url.Parse(rel.DownloadURL); parseErr == nil {
+		cand := filepath.Base(u.Path)
+		if reSafeUpdateFile.MatchString(cand) && strings.HasSuffix(strings.ToLower(cand), ".exe") {
+			fileName = cand
+		}
 	}
 	dest := filepath.Join(stageRoot, fileName)
 	if err := downloadFileWithSHA256(ctx, rel.DownloadURL, dest, rel.SHA256, makeDownloadCb(94)); err != nil {
@@ -352,14 +438,23 @@ func ApplyStagedUpdate(stagedPath string, isPortable bool) error {
 			return err
 		}
 		targetDir := filepath.Dir(exe)
+		if err := validateBatchPath(stagedPath); err != nil {
+			return err
+		}
+		if err := validateBatchPath(targetDir); err != nil {
+			return err
+		}
+		if err := validateBatchPath(exe); err != nil {
+			return err
+		}
 		pid := os.Getpid()
 		batPath := filepath.Join(os.TempDir(), fmt.Sprintf("unimail-portable-update-%d.cmd", pid))
 		script := fmt.Sprintf("@echo off\r\n"+
 			"setlocal\r\n"+
-			"set PID=%d\r\n"+
-			"set SRC=%s\r\n"+
-			"set DST=%s\r\n"+
-			"set EXE=%s\r\n"+
+			"set \"PID=%d\"\r\n"+
+			"set \"SRC=%s\"\r\n"+
+			"set \"DST=%s\"\r\n"+
+			"set \"EXE=%s\"\r\n"+
 			":waitloop\r\n"+
 			"tasklist /FI \"PID eq %%PID%%\" 2>NUL | find /I \"%%PID%%\" >NUL\r\n"+
 			"if not errorlevel 1 (\r\n"+
@@ -392,19 +487,25 @@ func ApplyStagedUpdate(stagedPath string, isPortable bool) error {
 	return nil
 }
 
-// DownloadAndLaunchInstaller keeps backwards compatibility while upgrading to silent /S self-update + auto-restart.
+// DownloadAndLaunchInstaller downloads a verified installer from a trusted HTTPS URL and launches silent /S self-update.
 func DownloadAndLaunchInstaller(ctx context.Context, downloadURL, expectedSHA256 string) (string, error) {
-	rel := UpdateRelease{
-		Version:     "latest",
-		DownloadURL: downloadURL,
-		SHA256:      expectedSHA256,
-	}
-	stagedPath, isPortable, err := StageUpdate(ctx, rel)
-	if err != nil {
+	if err := ValidateUpdateURL(downloadURL); err != nil {
 		return "", err
 	}
-	if err := ApplyStagedUpdate(stagedPath, isPortable); err != nil {
-		return stagedPath, err
+	stageRoot := filepath.Join(os.TempDir(), "UniMail-Updates")
+	fileName := "UniMail-Setup.exe"
+	if u, err := url.Parse(downloadURL); err == nil {
+		cand := filepath.Base(u.Path)
+		if reSafeUpdateFile.MatchString(cand) && strings.HasSuffix(strings.ToLower(cand), ".exe") {
+			fileName = cand
+		}
 	}
-	return stagedPath, nil
+	dest := filepath.Join(stageRoot, fileName)
+	if err := downloadFileWithSHA256(ctx, downloadURL, dest, expectedSHA256, nil); err != nil {
+		return "", err
+	}
+	if err := ApplyStagedUpdate(dest, false); err != nil {
+		return dest, err
+	}
+	return dest, nil
 }

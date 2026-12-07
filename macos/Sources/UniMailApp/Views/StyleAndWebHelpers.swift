@@ -265,6 +265,7 @@ struct HTMLMailWebView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
         config.defaultWebpagePreferences.allowsContentJavaScript = false
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
@@ -356,8 +357,11 @@ struct HTMLMailWebView: NSViewRepresentable {
             """
         }
 
-        // Unwrap full HTML documents cleanly so <body bgcolor/style> and <head><style> stay intact
-        let embeddableBody = QuotedEmailHTMLBuilder.extractEmbeddableHTML(from: normalizedHTML)
+        // Unwrap full HTML documents cleanly so <body bgcolor/style> and <head><style> stay intact,
+        // and strip any <meta http-equiv="refresh"> or <base> tags before loading into WKWebView.
+        let embeddableBody = Self.stripDangerousTags(
+            from: QuotedEmailHTMLBuilder.extractEmbeddableHTML(from: normalizedHTML)
+        )
 
         let wrapped = """
         <!DOCTYPE html>
@@ -427,6 +431,34 @@ struct HTMLMailWebView: NSViewRepresentable {
         }
     }
 
+    private static let metaRefreshRegex = try? NSRegularExpression(
+        pattern: #"<meta\b[^>]*\bhttp-equiv\s*=\s*(?:"[^"]*refresh[^"]*"|'[^']*refresh[^']*'|refresh\b)[^>]*>"#,
+        options: [.caseInsensitive, .dotMatchesLineSeparators]
+    )
+    private static let baseTagRegex = try? NSRegularExpression(
+        pattern: #"<base\b[^>]*>"#,
+        options: [.caseInsensitive, .dotMatchesLineSeparators]
+    )
+
+    private static func stripDangerousTags(from html: String) -> String {
+        var result = html
+        if let regex = metaRefreshRegex {
+            result = regex.stringByReplacingMatches(
+                in: result,
+                range: NSRange(result.startIndex..., in: result),
+                withTemplate: ""
+            )
+        }
+        if let regex = baseTagRegex {
+            result = regex.stringByReplacingMatches(
+                in: result,
+                range: NSRange(result.startIndex..., in: result),
+                withTemplate: ""
+            )
+        }
+        return result
+    }
+
     final class Coordinator: NSObject, WKNavigationDelegate {
         var lastRenderKey: String = ""
         var lastRenderedHash: Int = 0
@@ -446,7 +478,16 @@ struct HTMLMailWebView: NSViewRepresentable {
                 decisionHandler(.cancel)
                 return
             }
-            decisionHandler(.allow)
+            // Allow ONLY the initial loadHTMLString navigation to unimail.local or about:blank;
+            // cancel all .formSubmitted, meta-refresh, and external navigations.
+            if navigationAction.navigationType == .other {
+                let urlString = navigationAction.request.url?.absoluteString ?? ""
+                if urlString == "https://unimail.local/" || urlString == "about:blank" {
+                    decisionHandler(.allow)
+                    return
+                }
+            }
+            decisionHandler(.cancel)
         }
     }
 }

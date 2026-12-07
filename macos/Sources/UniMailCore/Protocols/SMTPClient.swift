@@ -265,9 +265,13 @@ public enum MIMEBuilder {
         dateFormatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss Z"
         let dateStr = dateFormatter.string(from: Date())
 
+        let toHeaderValue = message.to.isEmpty
+            ? "undisclosed-recipients:;"
+            : message.to.map(formatAddress).joined(separator: ", ")
+
         var headers: [String] = [
             "From: \(formatAddress(effectiveFrom))",
-            "To: \(message.to.map(formatAddress).joined(separator: ", "))",
+            "To: \(toHeaderValue)",
             "Subject: \(encodeRFC2047(message.subject))",
             "Date: \(dateStr)",
             "Message-ID: \(msgId)",
@@ -379,18 +383,55 @@ public enum MIMEBuilder {
     }
 
     public static func encodeRFC2047(_ text: String) -> String {
-        if text.allSatisfy({ $0.isASCII && $0.asciiValue.map({ $0 >= 32 && $0 <= 126 }) == true }) {
-            return text
+        let clean = stripHeaderCRLF(text)
+        if clean.allSatisfy({ $0.isASCII && $0.asciiValue.map({ $0 >= 32 && $0 <= 126 }) == true }) {
+            return clean
         }
-        let b64 = Data(text.utf8).base64EncodedString()
-        return "=?UTF-8?B?\(b64)?="
+        // RFC 2047 Section 2: each encoded-word must be <= 75 characters.
+        // "=?UTF-8?B?" (10) + base64 (<= 60 chars, i.e. <= 45 UTF-8 bytes) + "?=" (2) = 72 <= 75.
+        let maxBytesPerWord = 45
+        var words: [String] = []
+        var chunkBytes: [UInt8] = []
+        chunkBytes.reserveCapacity(maxBytesPerWord)
+
+        for scalar in clean.unicodeScalars {
+            let scalarBytes = Array(String(scalar).utf8)
+            if !chunkBytes.isEmpty && chunkBytes.count + scalarBytes.count > maxBytesPerWord {
+                let b64 = Data(chunkBytes).base64EncodedString()
+                words.append("=?UTF-8?B?\(b64)?=")
+                chunkBytes.removeAll(keepingCapacity: true)
+            }
+            chunkBytes.append(contentsOf: scalarBytes)
+        }
+        if !chunkBytes.isEmpty {
+            let b64 = Data(chunkBytes).base64EncodedString()
+            words.append("=?UTF-8?B?\(b64)?=")
+        }
+        return words.joined(separator: "\r\n ")
     }
 
     private static func formatAddress(_ addr: EmailAddress) -> String {
-        if let name = addr.name, !name.isEmpty {
-            return "\(encodeRFC2047(name)) <\(addr.address)>"
+        let safeAddr = stripHeaderCRLF(addr.address)
+        if let rawName = addr.name {
+            let cleanName = stripHeaderCRLF(rawName)
+            if !cleanName.isEmpty {
+                let isPrintableASCII = cleanName.allSatisfy {
+                    $0.isASCII && $0.asciiValue.map({ $0 >= 32 && $0 <= 126 }) == true
+                }
+                if isPrintableASCII {
+                    let specials = CharacterSet(charactersIn: "()<>@,;:\\\".[]")
+                    if cleanName.rangeOfCharacter(from: specials) != nil {
+                        let escaped = cleanName
+                            .replacingOccurrences(of: "\\", with: "\\\\")
+                            .replacingOccurrences(of: "\"", with: "\\\"")
+                        return "\"\(escaped)\" <\(safeAddr)>"
+                    }
+                    return "\(cleanName) <\(safeAddr)>"
+                }
+                return "\(encodeRFC2047(cleanName)) <\(safeAddr)>"
+            }
         }
-        return addr.address
+        return safeAddr
     }
 
     private static func chunkedBase64(_ data: Data) -> String {

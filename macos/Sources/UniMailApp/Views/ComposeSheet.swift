@@ -8,6 +8,7 @@ struct ComposeSheet: View {
     @Environment(\.colorScheme) private var colorScheme
     @Bindable var viewModel: MailViewModel
     let context: ComposeContext
+    var onRegisterCloseGuard: (@MainActor (@escaping @MainActor () -> Bool) -> Void)? = nil
     var onCloseWindow: (() -> Void)? = nil
 
     private func closeComposer() {
@@ -72,6 +73,8 @@ struct ComposeSheet: View {
         let bodyStripped = bodyText.replacingOccurrences(of: appliedSignatureBlock, with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return !toText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !ccText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !bccText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || !subject.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || !bodyStripped.isEmpty
             || !attachments.isEmpty
@@ -876,6 +879,16 @@ struct ComposeSheet: View {
             handleDroppedProviders(providers)
         }
         .onAppear {
+            onRegisterCloseGuard? {
+                if isSending {
+                    return false
+                }
+                if hasUnsavedChanges {
+                    showingCloseGuard = true
+                    return false
+                }
+                return true
+            }
             guard !hasInitializedAccount else { return }
             let initialAccId = context.defaultAccountId ?? viewModel.accounts.first?.id ?? UUID()
             selectedAccountId = initialAccId

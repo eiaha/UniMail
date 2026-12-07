@@ -8,6 +8,28 @@ struct UniMailApp: App {
     @State private var viewModel = MailViewModel()
     private var l10n: L10n { L10n.shared }
 
+    @MainActor
+    private var isFirstResponderTextView: Bool {
+        guard let responder = NSApp.keyWindow?.firstResponder else { return false }
+        if responder is NSTextView || responder is NSText || responder is NSTextField {
+            return true
+        }
+        let className = NSStringFromClass(type(of: responder))
+        return className.contains("TextView") || className.contains("TextField") || className.contains("FieldEditor")
+    }
+
+    @MainActor
+    private var canExecuteMainWindowMailShortcut: Bool {
+        guard !viewModel.isLocked,
+              viewModel.activeToolPage == nil,
+              let keyWindow = NSApp.keyWindow,
+              keyWindow === NSApp.mainWindow,
+              keyWindow.attachedSheet == nil else {
+            return false
+        }
+        return !isFirstResponderTextView
+    }
+
     var body: some Scene {
         let _ = l10n.resolved
         WindowGroup("UniMail") {
@@ -18,6 +40,9 @@ struct UniMailApp: App {
                         for url in urls {
                             viewModel.handleIncomingURL(url)
                         }
+                    }
+                    appDelegate.onWillTerminate = { [viewModel] in
+                        viewModel.flushPendingRemoteMutationSynchronously()
                     }
                     await viewModel.bootstrap()
                     appDelegate.flushPendingURLs()
@@ -107,10 +132,11 @@ struct UniMailApp: App {
                 .keyboardShortcut("f", modifiers: .command)
 
                 Button(L("在当前邮件正文中查找")) {
+                    guard !viewModel.isLocked else { return }
                     viewModel.triggerInEmailFind()
                 }
                 .keyboardShortcut("f", modifiers: [.command, .option])
-                .disabled(viewModel.selectedMessageDetail == nil)
+                .disabled(viewModel.selectedMessageDetail == nil && !MessageReaderWindowManager.shared.hasOpenWindows)
 
                 Button(L("添加邮箱账号…")) {
                     viewModel.requestAddAccountFlow()
@@ -127,25 +153,22 @@ struct UniMailApp: App {
 
             CommandMenu(L("邮件")) {
                 Button(L("回复")) {
-                    if let msg = viewModel.selectedMessageDetail {
-                        viewModel.openReply(to: msg, replyAll: false)
-                    }
+                    guard canExecuteMainWindowMailShortcut, let msg = viewModel.selectedMessageDetail else { return }
+                    viewModel.openReply(to: msg, replyAll: false)
                 }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
                 .disabled(viewModel.selectedMessageDetail == nil)
 
                 Button(L("转发")) {
-                    if let msg = viewModel.selectedMessageDetail {
-                        viewModel.openForward(of: msg)
-                    }
+                    guard canExecuteMainWindowMailShortcut, let msg = viewModel.selectedMessageDetail else { return }
+                    viewModel.openForward(of: msg)
                 }
                 .keyboardShortcut("f", modifiers: [.command, .shift])
                 .disabled(viewModel.selectedMessageDetail == nil)
 
                 Button(L("在独立窗口打开当前邮件")) {
-                    if let msg = viewModel.selectedMessageDetail {
-                        viewModel.openMessageInStandaloneWindow(msg)
-                    }
+                    guard canExecuteMainWindowMailShortcut, let msg = viewModel.selectedMessageDetail else { return }
+                    viewModel.openMessageInStandaloneWindow(msg)
                 }
                 .keyboardShortcut("o", modifiers: [.command, .shift])
                 .disabled(viewModel.selectedMessageDetail == nil)
@@ -153,17 +176,15 @@ struct UniMailApp: App {
                 Divider()
 
                 Button(L("切换已读 / 未读")) {
-                    if let msg = viewModel.selectedMessageDetail {
-                        Task { await viewModel.toggleRead(msg) }
-                    }
+                    guard canExecuteMainWindowMailShortcut, let msg = viewModel.selectedMessageDetail else { return }
+                    Task { await viewModel.toggleRead(msg) }
                 }
                 .keyboardShortcut("u", modifiers: [.command, .shift])
                 .disabled(viewModel.selectedMessageDetail == nil)
 
                 Button(L("切换星标")) {
-                    if let msg = viewModel.selectedMessageDetail {
-                        Task { await viewModel.toggleStarred(msg) }
-                    }
+                    guard canExecuteMainWindowMailShortcut, let msg = viewModel.selectedMessageDetail else { return }
+                    Task { await viewModel.toggleStarred(msg) }
                 }
                 .keyboardShortcut("l", modifiers: [.command, .shift])
                 .disabled(viewModel.selectedMessageDetail == nil)
@@ -171,23 +192,30 @@ struct UniMailApp: App {
                 Divider()
 
                 Button(L("归档当前邮件")) {
-                    if let msg = viewModel.selectedMessageDetail {
-                        Task { await viewModel.archiveMessage(msg) }
-                    }
+                    guard canExecuteMainWindowMailShortcut, let msg = viewModel.selectedMessageDetail else { return }
+                    Task { await viewModel.archiveMessage(msg) }
                 }
                 .keyboardShortcut("e", modifiers: .command)
                 .disabled(viewModel.selectedMessageDetail == nil)
 
                 Button(L("删除当前邮件")) {
-                    if let msg = viewModel.selectedMessageDetail {
-                        Task { await viewModel.deleteMessage(msg) }
+                    if canExecuteMainWindowMailShortcut {
+                        if let msg = viewModel.selectedMessageDetail {
+                            Task { await viewModel.deleteMessage(msg) }
+                        }
+                    } else if isFirstResponderTextView {
+                        NSApp.sendAction(#selector(NSResponder.deleteToBeginningOfLine(_:)), to: nil, from: nil)
                     }
                 }
                 .keyboardShortcut(.delete, modifiers: .command)
                 .disabled(viewModel.selectedMessageDetail == nil)
 
                 Button(L("撤销删除/归档")) {
-                    Task { await viewModel.undoLastDelete() }
+                    if canExecuteMainWindowMailShortcut {
+                        Task { await viewModel.undoLastDelete() }
+                    } else {
+                        NSApp.sendAction(Selector(("undo:")), to: nil, from: nil)
+                    }
                 }
                 .keyboardShortcut("z", modifiers: .command)
                 .disabled(!viewModel.hasUndoableAction)
@@ -195,20 +223,33 @@ struct UniMailApp: App {
                 Divider()
 
                 Button(L("下一封邮件")) {
-                    Task { await viewModel.selectAdjacentMessage(offset: 1) }
+                    if canExecuteMainWindowMailShortcut {
+                        Task { await viewModel.selectAdjacentMessage(offset: 1) }
+                    } else if isFirstResponderTextView {
+                        NSApp.sendAction(#selector(NSResponder.moveToEndOfDocument(_:)), to: nil, from: nil)
+                    } else if !viewModel.isLocked && MessageReaderWindowManager.shared.isKeyWindowStandalone {
+                        MessageReaderWindowManager.shared.navigateKeyWindow(offset: 1)
+                    }
                 }
                 .keyboardShortcut(.downArrow, modifiers: .command)
 
                 Button(L("上一封邮件")) {
-                    Task { await viewModel.selectAdjacentMessage(offset: -1) }
+                    if canExecuteMainWindowMailShortcut {
+                        Task { await viewModel.selectAdjacentMessage(offset: -1) }
+                    } else if isFirstResponderTextView {
+                        NSApp.sendAction(#selector(NSResponder.moveToBeginningOfDocument(_:)), to: nil, from: nil)
+                    } else if !viewModel.isLocked && MessageReaderWindowManager.shared.isKeyWindowStandalone {
+                        MessageReaderWindowManager.shared.navigateKeyWindow(offset: -1)
+                    }
                 }
                 .keyboardShortcut(.upArrow, modifiers: .command)
 
                 Button(L("聚焦快速回复")) {
+                    guard !viewModel.isLocked else { return }
                     viewModel.triggerQuickReplyFocus()
                 }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
-                .disabled(viewModel.selectedMessageDetail == nil)
+                .disabled(viewModel.selectedMessageDetail == nil && !MessageReaderWindowManager.shared.hasOpenWindows)
             }
 
             CommandMenu(L("前往")) {
@@ -421,6 +462,7 @@ struct UniMailApp: App {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var onOpenURLs: (([URL]) -> Void)?
+    var onWillTerminate: (@MainActor () -> Void)?
     var forceQuit: Bool = false
     private var pendingURLs: [URL] = []
     private weak var mainWindow: NSWindow?
@@ -482,6 +524,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         forceQuit = true
+        onWillTerminate?()
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {

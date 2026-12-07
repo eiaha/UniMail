@@ -163,6 +163,20 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   const [folderNameInput, setFolderNameInput] = useState('');
   const [folderBusy, setFolderBusy] = useState(false);
 
+  // Close folder create/rename dialog on Escape (capturing so it doesn't leak to App global handler)
+  useEffect(() => {
+    if (!folderDialog) return;
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!folderBusy) setFolderDialog(null);
+      }
+    };
+    window.addEventListener('keydown', onEsc, true);
+    return () => window.removeEventListener('keydown', onEsc, true);
+  }, [folderDialog, folderBusy]);
+
   const hasDemo = accounts.some((a) => a.isDemo);
 
   const folderDisplayName = (f: MailFolder): string => {
@@ -633,7 +647,11 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                 onChange={(e) => setFolderNameInput(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') void submitFolderDialog();
-                  if (e.key === 'Escape') setFolderDialog(null);
+                  if (e.key === 'Escape') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (!folderBusy) setFolderDialog(null);
+                  }
                 }}
               />
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>

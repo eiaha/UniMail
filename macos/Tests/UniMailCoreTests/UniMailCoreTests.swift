@@ -1826,6 +1826,309 @@ final class UniMailCoreTests: XCTestCase {
             XCTAssertEqual(error as? LicenseVerificationError, .revoked(verifiedEarly.licenseId))
         }
     }
+
+    // MARK: - v4.0.0 Audit Regression Tests (IMAP FETCH Merge, MIME Edge Cases, UID=0 Dedupe, Flag Safety)
+
+    func testIMAPFetchResponseMergingAndFullMessageFiltering() async throws {
+        // 1. Direct unit test of parseFetchResponses merging split untagged FETCH lines for same UID
+        let bodyBytes = Data("From: a@b.com\r\nSubject: Merged\r\n\r\nHello World".utf8)
+        let merged = IMAPClient.parseFetchResponses([
+            IMAPResponseItem(line: "* 1 FETCH (UID 42 FLAGS (\\Seen))", literals: []),
+            IMAPResponseItem(line: "* 1 FETCH (UID 42 FLAGS (\\Flagged) RFC822.SIZE 1024 BODY[] {\(bodyBytes.count)}\n)", literals: [bodyBytes]),
+            IMAPResponseItem(line: "* 2 FETCH (UID 99 FLAGS (\\Seen))", literals: [])
+        ])
+        XCTAssertEqual(merged.count, 2)
+        XCTAssertEqual(merged[0].uid, 42)
+        XCTAssertTrue(merged[0].isRead)
+        XCTAssertTrue(merged[0].isStarred)
+        XCTAssertEqual(merged[0].size, 1024)
+        XCTAssertEqual(merged[0].rawData, bodyBytes)
+        XCTAssertEqual(merged[1].uid, 99)
+        XCTAssertTrue(merged[1].rawData.isEmpty)
+
+        // 2. fetchFullMessage ignores unsolicited other-UID / empty FETCH and merges split responses for target UID
+        let mock = MockMailTransport(script: [
+            .serverLine("* OK [CAPABILITY IMAP4rev1 MOVE UIDPLUS IDLE] IMAP Ready"),
+            .expectPrefix("A0001 UID FETCH 42"),
+            .serverLine("* 9 FETCH (UID 99 FLAGS (\\Seen))"),
+            .serverLine("* 1 FETCH (UID 42 FLAGS (\\Seen))"),
+            .serverLine("* 1 FETCH (UID 42 RFC822.SIZE \(bodyBytes.count) BODY[] {\(bodyBytes.count)}"),
+            .serverData(bodyBytes),
+            .serverLine(")"),
+            .serverLine("A0001 OK FETCH completed"),
+            // Empty-only FETCH for UID 43 must return nil instead of corrupting local row
+            .expectPrefix("A0002 UID FETCH 43"),
+            .serverLine("* 2 FETCH (UID 43 FLAGS (\\Seen))"),
+            .serverLine("A0002 OK FETCH completed"),
+            // Capability-aware UID MOVE
+            .expectPrefix("A0003 UID MOVE 42 \"Archive\""),
+            .serverLine("A0003 OK MOVE completed"),
+            // Capability-aware UID EXPUNGE on delete
+            .expectPrefix("A0004 UID STORE 42,43 +FLAGS.SILENT (\\Deleted)"),
+            .serverLine("A0004 OK STORE completed"),
+            .expectPrefix("A0005 UID EXPUNGE 42,43"),
+            .serverLine("A0005 OK EXPUNGE completed"),
+            // RFC 2177 IDLE: untagged EXISTS arriving before '+' must still wait for '+' and send DONE
+            .expectPrefix("A0006 IDLE"),
+            .serverLine("* 5 EXISTS"),
+            .serverLine("+ idling"),
+            .expectPrefix("DONE"),
+            .serverLine("A0006 OK IDLE terminated"),
+            // IDLE also detects * N FETCH flag updates
+            .expectPrefix("A0007 IDLE"),
+            .serverLine("+ idling"),
+            .serverLine("* 5 FETCH (FLAGS (\\Seen))"),
+            .expectPrefix("DONE"),
+            .serverLine("A0007 OK IDLE terminated")
+        ])
+        let client = IMAPClient(transport: mock, security: .implicitTLS)
+        try await client.connect()
+        let full42 = try await client.fetchFullMessage(uid: 42)
+        XCTAssertEqual(full42?.uid, 42)
+        XCTAssertEqual(full42?.rawData, bodyBytes)
+        XCTAssertEqual(full42?.isRead, true)
+
+        let full43 = try await client.fetchFullMessage(uid: 43)
+        XCTAssertNil(full43)
+
+        try await client.moveMessage(uid: 42, to: "Archive")
+        try await client.deleteMessages(uids: [42, 43])
+
+        let idleBeforePlus = try await client.idleWaitForChange()
+        XCTAssertTrue(idleBeforePlus)
+        let idleFetchUpdate = try await client.idleWaitForChange()
+        XCTAssertTrue(idleFetchUpdate)
+
+        // 3. quote strips CR/LF and trailingLiteralLength rejects status lines & quoted braces
+        XCTAssertEqual(IMAPClient.quote("Inbox\r\nA0099 LOGOUT"), "\"InboxA0099 LOGOUT\"")
+        XCTAssertNil(IMAPClient.trailingLiteralLength(in: "* OK Welcome {123}"))
+        XCTAssertNil(IMAPClient.trailingLiteralLength(in: "A0001 OK Done {42}"))
+        XCTAssertNil(IMAPClient.trailingLiteralLength(in: "* 1 FETCH (ENVELOPE (\"Subj {12}"))
+        XCTAssertEqual(IMAPClient.trailingLiteralLength(in: "* 1 FETCH (BODY[] {512}"), 512)
+    }
+
+    func testMIMEParserBoundaryPrefixCollisionUnpaddedBase64AndAddresses() {
+        // 1. Boundary prefix collision: outer "Part_1" must NOT falsely match inner "--Part_1_2" or mid-line "--Part_1"
+        let nestedRaw = """
+        From: "O\\"Brien, Pat" (Engineering, Lead) <pat@corp.com>, bob@corp.com (Bob, QA)\r
+        To: me@corp.com\r
+        Subject: Nested Multipart Prefix Test\r
+        MIME-Version: 1.0\r
+        Content-Type: multipart/mixed; boundary="Part_1"\r
+        \r
+        --Part_1\r
+        Content-Type: multipart/alternative; boundary="Part_1_2"\r
+        \r
+        --Part_1_2\r
+        Content-Type: text/plain; charset=utf-8\r
+        \r
+        Hello inline text mentioning --Part_1 mid-line!\r
+        --Part_1_2\r
+        Content-Type: text/html; charset=utf-8\r
+        \r
+        <p>Rich HTML inside Part_1_2</p>\r
+        --Part_1_2--\r
+        --Part_1\r
+        Content-Type: text/plain; name="note.txt"\r
+        Content-Disposition: attachment; filename="note.txt"\r
+        Content-Transfer-Encoding: base64\r
+        \r
+        SGVsbG8\r
+        --Part_1--\r
+        """
+        let parsed = MIMEParser.parse(rawData: Data(nestedRaw.utf8), messageId: "nested-1")
+        XCTAssertEqual(parsed.from.name, "O\"Brien, Pat")
+        XCTAssertEqual(parsed.from.address, "pat@corp.com")
+        XCTAssertEqual(parsed.textBody, "Hello inline text mentioning --Part_1 mid-line!")
+        XCTAssertEqual(parsed.htmlBody, "<p>Rich HTML inside Part_1_2</p>")
+        XCTAssertEqual(parsed.attachments.count, 1)
+        // Unpadded base64 "SGVsbG8" (missing "=") must decode cleanly to "Hello"
+        XCTAssertEqual(parsed.attachments.first?.data, Data("Hello".utf8))
+
+        // Escaped quotes & parenthesized comments with commas
+        let addrs = MIMEParser.parseAddressList("\"O\\\"Brien, Pat\" (Eng, Team) <pat@corp.com>, bob@corp.com (QA, Dept)")
+        XCTAssertEqual(addrs.count, 2)
+        XCTAssertEqual(addrs[0].name, "O\"Brien, Pat")
+        XCTAssertEqual(addrs[0].address, "pat@corp.com")
+        XCTAssertEqual(addrs[1].address, "bob@corp.com")
+
+        // Unpadded Base64 direct test
+        let decodedUnpadded = MIMEParser.decodeTransferEncoding(Data("SGVsbG8".utf8), encoding: "base64")
+        XCTAssertEqual(String(data: decodedUnpadded, encoding: .utf8), "Hello")
+
+        // 2. MIMEBuilder RFC 2047 75-char chunking, quoted special ASCII names, and undisclosed-recipients
+        let longChineseSubject = String(repeating: "多邮箱客户端协议测试", count: 5)
+        let encodedSubject = MIMEBuilder.encodeRFC2047(longChineseSubject)
+        let encodedWords = encodedSubject.components(separatedBy: "\r\n ")
+        XCTAssertGreaterThan(encodedWords.count, 1)
+        XCTAssertTrue(encodedWords.allSatisfy { $0.count <= 75 })
+        XCTAssertEqual(MIMEParser.decodeRFC2047(encodedSubject.replacingOccurrences(of: "\r\n ", with: " ")), longChineseSubject)
+
+        let bccOnlyDraft = OutgoingMessage(
+            fromAccountId: UUID(),
+            to: [],
+            bcc: [EmailAddress(address: "hidden@example.com")],
+            subject: "BCC Only",
+            textBody: "Body"
+        )
+        let builtBcc = MIMEBuilder.build(from: EmailAddress(name: "Doe, John\r\nX-Injected: 1", address: "john@example.com"), message: bccOnlyDraft)
+        let builtStr = String(decoding: builtBcc, as: UTF8.self)
+        XCTAssertTrue(builtStr.contains("To: undisclosed-recipients:;"))
+        XCTAssertTrue(builtStr.contains("From: \"Doe, JohnX-Injected: 1\" <john@example.com>"))
+    }
+
+    func testMailStoreUIDZeroDedupeUpdateBodyFTSAndUIDValidityUpsert() async throws {
+        let store = try MailStore(inMemory: true)
+        let acc = MailAccount(
+            displayName: "Gmail",
+            emailAddress: "me@gmail.com",
+            providerId: "gmail",
+            imapHost: "imap.gmail.com",
+            smtpHost: "smtp.gmail.com"
+        )
+        try await store.upsertAccount(acc)
+
+        let inbox = MailFolder(accountId: acc.id, imapName: "INBOX", displayName: "收件箱", role: .inbox, uidValidity: 100, highestUID: 500)
+        let archive = MailFolder(accountId: acc.id, imapName: "[Gmail]/All Mail", displayName: "所有邮件", role: .archive, uidValidity: 100, highestUID: 500)
+        let starred = MailFolder(accountId: acc.id, imapName: "[Gmail]/Starred", displayName: "星标邮件", role: .flagged, uidValidity: 100, highestUID: 500)
+        let labelA = MailFolder(accountId: acc.id, imapName: "Work/A", displayName: "Work/A", role: .custom, uidValidity: 100, highestUID: 500)
+        let sent = MailFolder(accountId: acc.id, imapName: "[Gmail]/Sent Mail", displayName: "已发送", role: .sent, uidValidity: 100, highestUID: 500)
+        try await store.upsertFolders([inbox, archive, starred, labelA, sent])
+
+        // 1. FolderRoleDetector maps RFC 6154 \All to .archive
+        XCTAssertEqual(FolderRoleDetector.detectRole(imapName: "[Gmail]/Todos", decodedName: "[Gmail]/Todos", attributes: ["\\All"]), .archive)
+
+        // 2. uid = 0 placeholder (e.g. moved/archived message with label/note/snooze/receipt) reconciles cleanly when real server UID arrives
+        let snoozeDate = Date().addingTimeInterval(3600)
+        let original = MailMessage(
+            accountId: acc.id, folderId: inbox.id, folderRole: .inbox, uid: 10,
+            messageIdHeader: "<move-reconcile@corp.com>",
+            subject: "归档去重测试", from: EmailAddress(address: "boss@corp.com"), date: Date()
+        )
+        try await store.upsertMessage(original)
+        try await store.setMessageLabel(id: original.id, label: .orange)
+        try await store.setMessageNote(id: original.id, note: "保留这条备注")
+        try await store.setMessageSnooze(id: original.id, until: snoozeDate)
+        try await store.markReadReceiptHandled(id: original.id)
+        try await store.moveMessages(ids: [original.id], toFolder: archive)
+
+        let syncedReal = MailMessage(
+            accountId: acc.id, folderId: archive.id, folderRole: .archive, uid: 777,
+            messageIdHeader: "<move-reconcile@corp.com>",
+            subject: "归档去重测试", from: EmailAddress(address: "boss@corp.com"), date: Date()
+        )
+        try await store.upsertMessage(syncedReal)
+
+        let archiveMsgs = try await store.fetchMessages(folderId: archive.id)
+        XCTAssertEqual(archiveMsgs.count, 1, "uid=0 placeholder must be replaced without duplicating")
+        XCTAssertEqual(archiveMsgs[0].uid, 777)
+        XCTAssertEqual(archiveMsgs[0].colorLabel, .orange)
+        XCTAssertEqual(archiveMsgs[0].privateNote, "保留这条备注")
+        XCTAssertNotNil(archiveMsgs[0].snoozeUntil)
+        XCTAssertTrue(archiveMsgs[0].readReceiptSent)
+
+        // 3. updateMessageBody preserves concurrent isRead / isStarred mutations & FTS5 keeps loaded body on header-only upsert
+        let headerOnly = MailMessage(
+            accountId: acc.id, folderId: inbox.id, folderRole: .inbox, uid: 20,
+            messageIdHeader: "<body-race@corp.com>",
+            subject: "正文并发保护", from: EmailAddress(address: "a@corp.com"), date: Date(),
+            snippet: "", isRead: false, isStarred: false, isBodyLoaded: false
+        )
+        try await store.upsertMessage(headerOnly)
+        // Simulate user toggling read + star while body is being fetched
+        try await store.setMessageRead(id: headerOnly.id, isRead: true)
+        try await store.setMessageStarred(id: headerOnly.id, isStarred: true)
+
+        let updatedBody = try await store.updateMessageBody(
+            id: headerOnly.id,
+            subject: "正文并发保护",
+            from: EmailAddress(address: "a@corp.com"),
+            to: [EmailAddress(address: "me@gmail.com")],
+            cc: [],
+            snippet: "关键正文片段",
+            textBody: "这里是完整的加密合同编号 UNIMAIL-BODY-999",
+            htmlBody: "<p>这里是完整的加密合同编号 UNIMAIL-BODY-999</p>",
+            hasAttachments: false,
+            attachments: []
+        )
+        XCTAssertEqual(updatedBody?.isRead, true, "updateMessageBody must preserve concurrent isRead")
+        XCTAssertEqual(updatedBody?.isStarred, true, "updateMessageBody must preserve concurrent isStarred")
+        XCTAssertEqual(updatedBody?.isBodyLoaded, true)
+
+        // Header-only re-upsert must not wipe FTS5 body or loaded text_body
+        let reHeader = MailMessage(
+            accountId: acc.id, folderId: inbox.id, folderRole: .inbox, uid: 20,
+            messageIdHeader: "<body-race@corp.com>",
+            subject: "正文并发保护", from: EmailAddress(address: "a@corp.com"), date: Date(),
+            snippet: "", textBody: nil, htmlBody: nil, isRead: true, isStarred: true, isBodyLoaded: false
+        )
+        try await store.upsertMessage(reHeader)
+        let ftsHits = try await store.fetchMessages(searchQuery: "UNIMAIL-BODY-999")
+        XCTAssertEqual(ftsHits.count, 1)
+
+        // 4. upsertFolders resets highest_uid when uid_validity changes (> 0)
+        var rotatedInbox = inbox
+        rotatedInbox.uidValidity = 200
+        rotatedInbox.highestUID = 0
+        try await store.upsertFolders([rotatedInbox])
+        let fetchedInbox = try await store.fetchFolders(accountId: acc.id).first(where: { $0.id == inbox.id })
+        XCTAssertEqual(fetchedInbox?.uidValidity, 200)
+        XCTAssertEqual(fetchedInbox?.highestUID, 0)
+
+        // 5. Gmail .flagged / custom label mirrors deduplicate & archived self-sent message remains visible
+        let mInbox = MailMessage(accountId: acc.id, folderId: inbox.id, folderRole: .inbox, uid: 30, messageIdHeader: "<g-dup@gmail.com>", subject: "MultiLabel", from: EmailAddress(address: "x@y.com"), date: Date(), isRead: false, isStarred: true)
+        let mStarred = MailMessage(accountId: acc.id, folderId: starred.id, folderRole: .flagged, uid: 31, messageIdHeader: "<g-dup@gmail.com>", subject: "MultiLabel", from: EmailAddress(address: "x@y.com"), date: Date(), isRead: false, isStarred: true)
+        let mLabel = MailMessage(accountId: acc.id, folderId: labelA.id, folderRole: .custom, uid: 32, messageIdHeader: "<g-dup@gmail.com>", subject: "MultiLabel", from: EmailAddress(address: "x@y.com"), date: Date(), isRead: false, isStarred: true)
+        let mArchive = MailMessage(accountId: acc.id, folderId: archive.id, folderRole: .archive, uid: 33, messageIdHeader: "<g-dup@gmail.com>", subject: "MultiLabel", from: EmailAddress(address: "x@y.com"), date: Date(), isRead: false, isStarred: true)
+        // Archived self-sent email present in both Sent and Archive (not in Inbox)
+        let selfSent = MailMessage(accountId: acc.id, folderId: sent.id, folderRole: .sent, uid: 40, messageIdHeader: "<self-sent@gmail.com>", subject: "Self Sent", from: EmailAddress(address: "me@gmail.com"), date: Date(), isRead: false)
+        let selfArchived = MailMessage(accountId: acc.id, folderId: archive.id, folderRole: .archive, uid: 41, messageIdHeader: "<self-sent@gmail.com>", subject: "Self Sent", from: EmailAddress(address: "me@gmail.com"), date: Date(), isRead: false)
+        try await store.upsertMessages([mInbox, mStarred, mLabel, mArchive, selfSent, selfArchived])
+
+        let counts = try await store.unreadCounts()
+        // Unread: mInbox (1) + archiveMsgs/syncedReal (1) + selfArchived (1) = 3 (no double counting across Starred/Label/All Mail!)
+        XCTAssertEqual(counts.totalUnread, 3)
+        // Starred: headerOnly (1) + mInbox (1) = 2 (not 5!)
+        XCTAssertEqual(counts.starred, 2)
+        let unreadSmart = try await store.fetchMessages(unreadOnly: true)
+        XCTAssertTrue(unreadSmart.contains(where: { $0.messageIdHeader == "<self-sent@gmail.com>" }), "Archived self-sent email must not vanish")
+    }
+
+    func testReconcileRemoteFolderFlagsEmptyResponseGuard() async throws {
+        let store = try MailStore(inMemory: true)
+        let acc = MailAccount(displayName: "Guard", emailAddress: "g@test.com", imapHost: "imap.test.com", smtpHost: "smtp.test.com")
+        try await store.upsertAccount(acc)
+        let inbox = MailFolder(accountId: acc.id, imapName: "INBOX", displayName: "收件箱", role: .inbox)
+        try await store.upsertFolders([inbox])
+
+        let m1 = MailMessage(accountId: acc.id, folderId: inbox.id, folderRole: .inbox, uid: 100, subject: "Keep 1", from: EmailAddress(address: "a@b.com"), date: Date())
+        let m2 = MailMessage(accountId: acc.id, folderId: inbox.id, folderRole: .inbox, uid: 101, subject: "Keep 2", from: EmailAddress(address: "a@b.com"), date: Date())
+        try await store.upsertMessages([m1, m2])
+
+        // Empty remoteFlags while remoteExists > 0 MUST abort deletions!
+        let abortedChanges = try await store.reconcileRemoteFolderFlags(
+            folderId: inbox.id,
+            remoteFlags: [:],
+            minUID: 100,
+            maxUID: 101,
+            remoteExists: 2
+        )
+        XCTAssertEqual(abortedChanges, 0)
+        let kept = try await store.fetchMessages(folderId: inbox.id)
+        XCTAssertEqual(kept.count, 2)
+
+        // When server genuinely reports remoteExists == 0, empty remoteFlags cleans local rows
+        let genuineDeletes = try await store.reconcileRemoteFolderFlags(
+            folderId: inbox.id,
+            remoteFlags: [:],
+            minUID: 100,
+            maxUID: 101,
+            remoteExists: 0
+        )
+        XCTAssertEqual(genuineDeletes, 2)
+        let afterEmpty = try await store.fetchMessages(folderId: inbox.id)
+        XCTAssertTrue(afterEmpty.isEmpty)
+    }
 }
 
 // MARK: - Deterministic Mock Transport for Protocol Testing

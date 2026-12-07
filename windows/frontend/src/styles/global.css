@@ -455,38 +455,33 @@ button { font-family: inherit; color: inherit; cursor: pointer; }
   margin-bottom: 2px;
   cursor: pointer;
   border: 1px solid transparent;
-  transition: background 0.12s ease, border-color 0.12s ease;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 76px;
+  contain: layout style;
 }
 
-.msg-row.density-compact { padding: 5px 8px 5px 4px; }
-.msg-row.density-spacious { padding: 11px 11px 11px 6px; }
+.msg-row.density-compact { padding: 5px 8px 5px 4px; contain-intrinsic-size: auto 56px; }
+.msg-row.density-spacious { padding: 11px 11px 11px 6px; contain-intrinsic-size: auto 92px; }
 
 .msg-row:hover { background: rgba(128, 128, 138, 0.075); }
 
-/* Floating Hover Quick-Actions on Message Rows */
+/* Floating Hover Quick-Actions on Message Rows (display:none when unhovered = 0 GPU layers!) */
 .msg-row-quick-actions {
   position: absolute;
   top: 6px;
   right: 6px;
-  display: flex;
+  display: none;
   align-items: center;
   gap: 2px;
   padding: 2px 4px;
   border-radius: 7px;
-  background: color-mix(in srgb, var(--bg-surface) 92%, transparent);
+  background: var(--bg-surface);
   border: 1px solid var(--hairline);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.12);
-  backdrop-filter: blur(8px);
-  opacity: 0;
-  pointer-events: none;
-  transform: translateX(4px);
-  transition: opacity 0.14s ease, transform 0.14s ease;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
   z-index: 5;
 }
 .msg-row:hover .msg-row-quick-actions {
-  opacity: 1;
-  pointer-events: auto;
-  transform: translateX(0);
+  display: flex;
 }
 .msg-row-quick-btn {
   width: 22px;

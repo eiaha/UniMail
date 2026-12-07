@@ -407,13 +407,14 @@ func (a *App) restartAutoSyncTimer() {
 // --- Bootstrap & Demo ---
 
 type BootstrapPayload struct {
-	Version     string                  `json:"version"`
-	Accounts    []models.MailAccount    `json:"accounts"`
-	Folders     []models.MailFolder     `json:"folders"`
-	Preferences models.AppPreferences   `json:"preferences"`
-	Providers   []models.ProviderPreset `json:"providers"`
-	MCP         models.MCPInfo          `json:"mcp"`
-	UndoLabel   string                  `json:"undoLabel"`
+	Version         string                  `json:"version"`
+	Accounts        []models.MailAccount    `json:"accounts"`
+	Folders         []models.MailFolder     `json:"folders"`
+	Preferences     models.AppPreferences   `json:"preferences"`
+	Providers       []models.ProviderPreset `json:"providers"`
+	MCP             models.MCPInfo          `json:"mcp"`
+	UndoLabel       string                  `json:"undoLabel"`
+	AttachmentCount int                     `json:"attachmentCount"`
 }
 
 func (a *App) GetBootstrap() (BootstrapPayload, error) {
@@ -436,13 +437,14 @@ func (a *App) GetBootstrap() (BootstrapPayload, error) {
 		prefs.AutoStart = getWindowsAutoStart()
 	}
 	return BootstrapPayload{
-		Version:     models.AppVersion,
-		Accounts:    accs,
-		Folders:     folders,
-		Preferences: prefs,
-		Providers:   models.ProviderPresets,
-		MCP:         a.GetMCPInfo(),
-		UndoLabel:   undoLbl,
+		Version:         models.AppVersion,
+		Accounts:        accs,
+		Folders:         folders,
+		Preferences:     prefs,
+		Providers:       models.ProviderPresets,
+		MCP:             a.GetMCPInfo(),
+		UndoLabel:       undoLbl,
+		AttachmentCount: a.store.CountAttachments(),
 	}, nil
 }
 
@@ -772,14 +774,14 @@ func (a *App) GetMessageDetail(messageID string) (*MessageDetailResult, error) {
 	prefs := a.store.LoadPreferences()
 	msg.Highlights = services.ExtractSmartHighlights(msg.Subject, msg.TextBody+"\n"+msg.Snippet)
 	preparedHTML, blocked := services.PrepareReaderHTML(*msg, prefs.BlockTrackers, prefs.BlockRemoteImages)
-	sameSubj, sameSender, _ := a.store.FetchCorrespondence(messageID)
+	sameSubjCount, sameSenderCount := a.store.CountCorrespondence(msg)
 
 	return &MessageDetailResult{
 		Message:             *msg,
 		PreparedHTML:        preparedHTML,
 		BlockedTrackerCount: blocked,
-		SameSubjectCount:    len(sameSubj),
-		SameSenderCount:     len(sameSender),
+		SameSubjectCount:    sameSubjCount,
+		SameSenderCount:     sameSenderCount,
 	}, nil
 }
 

@@ -95,6 +95,12 @@ export const App: React.FC = () => {
   const toastTimer = useRef<number | null>(null);
   const markReadTimer = useRef<number | null>(null);
   const langMenuRef = useRef<HTMLDivElement>(null);
+  const templatesLoadedRef = useRef(false);
+  const lastTrayLangRef = useRef('');
+  const syncRefreshTimerRef = useRef<number | null>(null);
+  const searchDebounceTimerRef = useRef<number | null>(null);
+  const bootRef = useRef<BootstrapPayload | null>(null);
+  bootRef.current = boot;
 
   const showToast = useCallback((text: string, canUndo = false) => {
     setToast({ text, canUndo });
@@ -117,14 +123,22 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('contextmenu', onGlobalCtx);
   }, []);
 
-  // Sync maximized icon state on mount & resize
+  // Sync maximized icon state on mount & resize (debounced to avoid IPC flood per resize pixel)
   useEffect(() => {
+    let resizeTimer: number | null = null;
     const checkMax = () => {
       void api.windowIsMaximised().then(setIsMaximised).catch(() => {});
     };
+    const onResize = () => {
+      if (resizeTimer) window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(checkMax, 160);
+    };
     checkMax();
-    window.addEventListener('resize', checkMax);
-    return () => window.removeEventListener('resize', checkMax);
+    window.addEventListener('resize', onResize);
+    return () => {
+      if (resizeTimer) window.clearTimeout(resizeTimer);
+      window.removeEventListener('resize', onResize);
+    };
   }, []);
 
   // Close language dropdown on outside click
@@ -148,18 +162,22 @@ export const App: React.FC = () => {
     document.body.classList.add('is-resizing');
 
     let latest = startWidth;
+    let rafId: number | null = null;
     const onMove = (ev: MouseEvent) => {
       const delta = ev.clientX - startX;
-      if (pane === 'sidebar') {
-        latest = Math.min(340, Math.max(180, startWidth + delta));
-        setSidebarWidth(latest);
-      } else {
-        latest = Math.min(520, Math.max(260, startWidth + delta));
-        setListWidth(latest);
-      }
+      latest = pane === 'sidebar'
+        ? Math.min(340, Math.max(180, startWidth + delta))
+        : Math.min(520, Math.max(260, startWidth + delta));
+      if (rafId != null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        if (pane === 'sidebar') setSidebarWidth(latest);
+        else setListWidth(latest);
+      });
     };
 
     const onUp = () => {
+      if (rafId != null) cancelAnimationFrame(rafId);
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
       document.body.classList.remove('is-resizing');
@@ -179,18 +197,30 @@ export const App: React.FC = () => {
     try {
       const data = await api.getBootstrap();
       setBoot(data);
+      if (typeof data.attachmentCount === 'number') {
+        setAttachmentCount(data.attachmentCount);
+      }
       applyThemeVariables(data.preferences.visualVibe, data.preferences.appearance);
       const prefLang = normalizeLangPref(data.preferences.language);
       setLangPref(prefLang);
-      void api.setTrayLanguage(resolveLanguage(prefLang)).catch(() => {});
-      void api.getTemplates().then(setTemplates).catch(() => {});
-      void api.getAttachmentCatalog().then((l) => setAttachmentCount(l.length)).catch(() => {});
+      const resolvedLang = resolveLanguage(prefLang);
+      if (lastTrayLangRef.current !== resolvedLang) {
+        lastTrayLangRef.current = resolvedLang;
+        void api.setTrayLanguage(resolvedLang).catch(() => {});
+      }
+      if (!templatesLoadedRef.current) {
+        templatesLoadedRef.current = true;
+        void api.getTemplates().then(setTemplates).catch(() => {});
+      }
       return data;
     } catch (e) {
       console.error('Bootstrap failed:', e);
       return null;
     }
   }, [setLangPref]);
+
+  const selectedIdRef = useRef<string | null>(selectedId);
+  selectedIdRef.current = selectedId;
 
   const refreshMessages = useCallback(
     async (currentNav = nav, currentSearch = searchText, currentFilter = filter, currentAcc = accountFilterId) => {
@@ -204,7 +234,8 @@ export const App: React.FC = () => {
           filter: currentFilter,
         });
         setMessages(list);
-        if (list.length > 0 && (!selectedId || !list.some((m) => m.id === selectedId))) {
+        const curSel = selectedIdRef.current;
+        if (list.length > 0 && (!curSel || !list.some((m) => m.id === curSel))) {
           setSelectedId(list[0].id);
         } else if (list.length === 0) {
           setSelectedId(null);
@@ -214,8 +245,17 @@ export const App: React.FC = () => {
         console.error('Query messages failed:', e);
       }
     },
-    [nav, searchText, filter, accountFilterId, selectedId],
+    [nav, searchText, filter, accountFilterId],
   );
+
+  const refreshBootstrapRef = useRef(refreshBootstrap);
+  refreshBootstrapRef.current = refreshBootstrap;
+  const refreshMessagesRef = useRef(refreshMessages);
+  refreshMessagesRef.current = refreshMessages;
+  const showToastRef = useRef(showToast);
+  showToastRef.current = showToast;
+  const trRef = useRef(tr);
+  trRef.current = tr;
 
   useEffect(() => {
     void refreshBootstrap().then((data) => {
@@ -225,22 +265,33 @@ export const App: React.FC = () => {
     });
   }, [refreshBootstrap]);
 
+  // Register Wails runtime event listeners ONCE on mount (zero teardown/re-subscribe churn!)
   useEffect(() => {
-    const unsub1 = window.runtime?.EventsOn?.('mail:synced', () => {
-      void refreshBootstrap();
-      void refreshMessages();
-    });
+    const scheduleCoalescedSyncRefresh = () => {
+      if (syncRefreshTimerRef.current) return;
+      syncRefreshTimerRef.current = window.setTimeout(() => {
+        syncRefreshTimerRef.current = null;
+        void refreshBootstrapRef.current();
+        void refreshMessagesRef.current();
+      }, 450);
+    };
+
+    const unsub1 = window.runtime?.EventsOn?.('mail:synced', scheduleCoalescedSyncRefresh);
     const unsubStatus = window.runtime?.EventsOn?.('mail:sync-status', (payload: unknown) => {
       const st = payload as SyncAccountStatus;
       if (st?.accountId) {
-        setSyncStatusByAccount((prev) => ({ ...prev, [st.accountId]: st }));
+        setSyncStatusByAccount((prev) => {
+          const cur = prev[st.accountId];
+          if (cur && cur.status === st.status && cur.error === st.error) return prev;
+          return { ...prev, [st.accountId]: st };
+        });
       }
     });
     const unsubArrivals = window.runtime?.EventsOn?.('mail:new-arrivals', (payload: unknown) => {
       const p = payload as { count?: number; accountEmail?: string; latestSubject?: string };
       if (p?.count && p.count > 0) {
-        showToast(
-          tr(
+        showToastRef.current(
+          trRef.current(
             `收到 ${p.count} 封新邮件${p.latestSubject ? `：${p.latestSubject}` : ''}`,
             `${p.count} new email${p.count === 1 ? '' : 's'}${p.latestSubject ? `: ${p.latestSubject}` : ''}`,
             `新着 ${p.count} 件${p.latestSubject ? `：${p.latestSubject}` : ''}`,
@@ -251,7 +302,7 @@ export const App: React.FC = () => {
     const unsubCompose = window.runtime?.EventsOn?.('app:open-compose', () => {
       setComposeInit((cur) => cur ?? {
         mode: 'new',
-        accountId: boot?.accounts[0]?.id || '',
+        accountId: bootRef.current?.accounts[0]?.id || '',
         to: [],
         cc: [],
         subject: '',
@@ -272,14 +323,14 @@ export const App: React.FC = () => {
       if (typeof res.message === 'string' && res.message.startsWith('ERROR:')) {
         const errDetail = res.message.slice(6);
         setUpdateNoticeDialog({
-          title: tr('检查更新失败', 'Update Check Failed', 'アップデート確認失敗'),
-          body: tr(`无法连接到更新服务器：${errDetail}`, `Could not reach update server: ${errDetail}`, `更新サーバーに接続できませんでした：${errDetail}`),
+          title: trRef.current('检查更新失败', 'Update Check Failed', 'アップデート確認失敗'),
+          body: trRef.current(`无法连接到更新服务器：${errDetail}`, `Could not reach update server: ${errDetail}`, `更新サーバーに接続できませんでした：${errDetail}`),
           isError: true,
         });
       } else {
         setUpdateNoticeDialog({
-          title: tr('当前已是最新版本', "You're Up to Date", '最新バージョンです'),
-          body: tr(
+          title: trRef.current('当前已是最新版本', "You're Up to Date", '最新バージョンです'),
+          body: trRef.current(
             `UniMail v${res.currentVersion}（Build ${res.currentBuild}）已是最新版本，无需更新。`,
             `UniMail v${res.currentVersion} (Build ${res.currentBuild}) is currently the newest version available.`,
             `UniMail v${res.currentVersion}（Build ${res.currentBuild}）は最新バージョンです。更新は不要です。`,
@@ -288,6 +339,10 @@ export const App: React.FC = () => {
       }
     });
     return () => {
+      if (syncRefreshTimerRef.current) {
+        window.clearTimeout(syncRefreshTimerRef.current);
+        syncRefreshTimerRef.current = null;
+      }
       if (typeof unsub1 === 'function') unsub1();
       if (typeof unsubStatus === 'function') unsubStatus();
       if (typeof unsubArrivals === 'function') unsubArrivals();
@@ -296,11 +351,31 @@ export const App: React.FC = () => {
       if (typeof unsubReady === 'function') unsubReady();
       if (typeof unsub3 === 'function') unsub3();
     };
-  }, [refreshBootstrap, refreshMessages, showToast, tr, boot]);
+  }, []);
 
+  const hasBoot = boot !== null;
   useEffect(() => {
-    if (boot) void refreshMessages();
-  }, [boot !== null, nav, searchText, filter, accountFilterId]);
+    if (!hasBoot) return;
+    if (searchDebounceTimerRef.current) {
+      window.clearTimeout(searchDebounceTimerRef.current);
+      searchDebounceTimerRef.current = null;
+    }
+    // Instant query on nav/filter switch or search clear; 180ms debounce while actively typing search
+    if (searchText.trim() !== '') {
+      searchDebounceTimerRef.current = window.setTimeout(() => {
+        searchDebounceTimerRef.current = null;
+        void refreshMessages();
+      }, 180);
+    } else {
+      void refreshMessages();
+    }
+    return () => {
+      if (searchDebounceTimerRef.current) {
+        window.clearTimeout(searchDebounceTimerRef.current);
+        searchDebounceTimerRef.current = null;
+      }
+    };
+  }, [hasBoot, nav, searchText, filter, accountFilterId, refreshMessages]);
 
   useEffect(() => {
     if (markReadTimer.current) {
@@ -315,14 +390,24 @@ export const App: React.FC = () => {
     void api.getMessageDetail(selectedId).then((res) => {
       if (!active) return;
       setDetail(res);
-      if (res && !res.message.isRead && boot) {
-        const delay = boot.preferences.autoMarkReadDelay;
+      const curBoot = bootRef.current;
+      if (res && !res.message.isRead && curBoot) {
+        const delay = curBoot.preferences.autoMarkReadDelay;
         if (delay >= 0) {
           markReadTimer.current = window.setTimeout(async () => {
             await api.toggleRead(res.message.id, true);
             setMessages((prev) => prev.map((m) => (m.id === res.message.id ? { ...m, isRead: true } : m)));
             setDetail((d) => (d && d.message.id === res.message.id ? { ...d, message: { ...d.message, isRead: true } } : d));
-            void refreshBootstrap();
+            // Optimistically decrement folder unread count without full bootstrap round-trip
+            setBoot((prev) => {
+              if (!prev) return prev;
+              return {
+                ...prev,
+                folders: prev.folders.map((f) =>
+                  f.id === res.message.folderId ? { ...f, unreadCount: Math.max(0, f.unreadCount - 1) } : f,
+                ),
+              };
+            });
           }, delay * 1000);
         }
       }

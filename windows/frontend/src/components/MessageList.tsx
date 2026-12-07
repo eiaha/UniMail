@@ -71,7 +71,7 @@ function normalizeThreadSubj(s: string): string {
   return s.toLowerCase().replace(/^((re|fw|fwd|回复|转发)\s*[:：]\s*)+/i, '').trim();
 }
 
-export const MessageList: React.FC<MessageListProps> = ({
+export const MessageList: React.FC<MessageListProps> = React.memo(({
   width,
   title,
   messages,
@@ -135,30 +135,44 @@ export const MessageList: React.FC<MessageListProps> = ({
     return m;
   }, [accounts]);
 
+  const checkedSet = useMemo(() => new Set(checkedIds), [checkedIds]);
+
+  const timeFormatter = useMemo(
+    () => new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit', hour12: false }),
+    [locale],
+  );
+  const dateFormatter = useMemo(
+    () => new Intl.DateTimeFormat(locale, { month: 'numeric', day: 'numeric' }),
+    [locale],
+  );
+
+  // Compute day boundary references once per render instead of allocating 800 Date objects
+  const nowDate = new Date();
+  const nowMs = nowDate.getTime();
+  const todayStr = nowDate.toDateString();
+  const yestDate = new Date(nowMs - 86400000);
+  const yestStr = yestDate.toDateString();
+  const yestLabel = t('昨天');
+  const todayLabel = t('今天');
+  const weekLabel = t('近 7 天');
+  const earlierLabel = t('更早');
+
   const formatShortTime = (iso: string): string => {
     const d = new Date(iso);
-    const now = new Date();
-    if (d.toDateString() === now.toDateString()) {
-      return d.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', hour12: false });
-    }
-    const yest = new Date(now);
-    yest.setDate(now.getDate() - 1);
-    if (d.toDateString() === yest.toDateString()) {
-      return `${t('昨天')} ${d.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', hour12: false })}`;
-    }
-    return d.toLocaleDateString(locale, { month: 'numeric', day: 'numeric' });
+    const ds = d.toDateString();
+    if (ds === todayStr) return timeFormatter.format(d);
+    if (ds === yestStr) return `${yestLabel} ${timeFormatter.format(d)}`;
+    return dateFormatter.format(d);
   };
 
   const dateBucket = (iso: string): string => {
     const d = new Date(iso);
-    const now = new Date();
-    if (d.toDateString() === now.toDateString()) return t('今天');
-    const yest = new Date(now);
-    yest.setDate(now.getDate() - 1);
-    if (d.toDateString() === yest.toDateString()) return t('昨天');
-    const diffDays = (now.getTime() - d.getTime()) / (1000 * 3600 * 24);
-    if (diffDays <= 7) return t('近 7 天');
-    return t('更早');
+    const ds = d.toDateString();
+    if (ds === todayStr) return todayLabel;
+    if (ds === yestStr) return yestLabel;
+    const diffDays = (nowMs - d.getTime()) / 86400000;
+    if (diffDays <= 7) return weekLabel;
+    return earlierLabel;
   };
 
   const displayedMessages = useMemo(() => {
@@ -782,7 +796,7 @@ export const MessageList: React.FC<MessageListProps> = ({
               {g.items.map((msg) => {
                 const acc = accountMap[msg.accountId];
                 const accColor = acc ? ACCOUNT_COLOR_HEX[acc.color] ?? '#0071e3' : '#0071e3';
-                const isChecked = checkedIds.includes(msg.id);
+                const isChecked = checkedSet.has(msg.id);
                 const isSelected = isChecked || (!multiMode && selectedId === msg.id);
                 const senderName = msg.from.name || msg.from.address || t('未知发件人');
                 const primaryLine = prefs.listTitleFirst === 'subject' ? msg.subject : senderName;
@@ -1012,4 +1026,4 @@ export const MessageList: React.FC<MessageListProps> = ({
       {ctxMenu && <ContextMenu x={ctxMenu.x} y={ctxMenu.y} items={ctxMenu.items} onClose={() => setCtxMenu(null)} />}
     </section>
   );
-};
+});

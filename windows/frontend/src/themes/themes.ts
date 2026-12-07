@@ -349,9 +349,15 @@ export function resolveDarkMode(appearance: 'system' | 'light' | 'dark'): boolea
   return window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false;
 }
 
+let lastAppliedThemeKey = '';
+
 export function applyThemeVariables(vibeId: VisualVibeId, appearance: 'system' | 'light' | 'dark') {
   const theme = resolveTheme(vibeId);
   const isDark = resolveDarkMode(appearance);
+  const key = `${theme.id}|${isDark ? 'dark' : 'light'}`;
+  if (key === lastAppliedThemeKey) return;
+  lastAppliedThemeKey = key;
+
   const pal = isDark ? theme.dark : theme.light;
   const root = document.documentElement;
   root.dataset.theme = isDark ? 'dark' : 'light';

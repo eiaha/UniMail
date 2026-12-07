@@ -287,6 +287,7 @@ export interface BootstrapPayload {
   providers: ProviderPreset[];
   mcp: MCPInfo;
   undoLabel: string;
+  attachmentCount?: number;
 }
 
 export interface SendEmailRequest {

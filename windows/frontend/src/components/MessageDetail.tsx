@@ -37,7 +37,7 @@ interface MessageDetailProps {
 
 const ZOOM_STORAGE_KEY = 'unimail.readerZoom';
 
-export const MessageDetail: React.FC<MessageDetailProps> = ({
+export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
   detail,
   account,
   isDark,
@@ -84,6 +84,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
   });
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const resizeObserverRef = useRef<ResizeObserver | null>(null);
+  const resizeRafRef = useRef<number | null>(null);
 
   const adjustZoom = (next: number) => {
     const clamped = Math.min(160, Math.max(80, next));
@@ -111,6 +112,10 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
     return () => {
       resizeObserverRef.current?.disconnect();
       resizeObserverRef.current = null;
+      if (resizeRafRef.current != null) {
+        cancelAnimationFrame(resizeRafRef.current);
+        resizeRafRef.current = null;
+      }
     };
   }, [detail?.message.id]);
 
@@ -197,16 +202,22 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
   };
 
   const syncIframeHeight = () => {
-    const frame = iframeRef.current;
-    if (!frame) return;
-    try {
-      const doc = frame.contentDocument;
-      if (!doc || !doc.body) return;
-      const h = Math.max(doc.body.scrollHeight, doc.documentElement.scrollHeight, 360);
-      setIframeHeight(h + 28);
-    } catch {
-      // ignore
-    }
+    if (resizeRafRef.current != null) return;
+    resizeRafRef.current = requestAnimationFrame(() => {
+      resizeRafRef.current = null;
+      const frame = iframeRef.current;
+      if (!frame) return;
+      try {
+        const doc = frame.contentDocument;
+        if (!doc || !doc.body) return;
+        // Measure body height only (avoid documentElement.scrollHeight infinite growth loop with height:100% emails)
+        const rawH = Math.max(doc.body.scrollHeight, Math.ceil(doc.body.getBoundingClientRect().height), 360);
+        const clamped = Math.min(24000, rawH + 24);
+        setIframeHeight((prev) => (Math.abs(prev - clamped) <= 3 ? prev : clamped));
+      } catch {
+        // ignore
+      }
+    });
   };
 
   const attachIframeBehaviors = () => {
@@ -701,4 +712,4 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
       </div>
     </section>
   );
-};
+});

@@ -28,7 +28,7 @@ func Open(dataDir string) (*MailStore, error) {
 		return nil, err
 	}
 	dbPath := filepath.Join(dataDir, "unimail.db")
-	db, err := sql.Open("sqlite", dbPath+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)")
+	db, err := sql.Open("sqlite", dbPath+"?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-32000)&_pragma=mmap_size(67108864)")
 	if err != nil {
 		return nil, err
 	}
@@ -121,6 +121,10 @@ func (s *MailStore) migrate() error {
 	CREATE INDEX IF NOT EXISTS idx_messages_account_folder ON messages(account_id, folder_id);
 	CREATE INDEX IF NOT EXISTS idx_messages_date ON messages(date_unix DESC);
 	CREATE INDEX IF NOT EXISTS idx_messages_role ON messages(folder_role);
+	CREATE INDEX IF NOT EXISTS idx_messages_folder_read ON messages(folder_id, is_read);
+	CREATE INDEX IF NOT EXISTS idx_messages_folder_date ON messages(folder_id, date_unix DESC);
+	CREATE INDEX IF NOT EXISTS idx_messages_role_date ON messages(folder_role, date_unix DESC);
+	CREATE INDEX IF NOT EXISTS idx_messages_from_addr ON messages(from_address COLLATE NOCASE);
 
 	CREATE TABLE IF NOT EXISTS attachments (
 		id TEXT PRIMARY KEY,
@@ -133,6 +137,8 @@ func (s *MailStore) migrate() error {
 		data BLOB,
 		FOREIGN KEY (message_id) REFERENCES messages(id) ON DELETE CASCADE
 	);
+	CREATE INDEX IF NOT EXISTS idx_attachments_message_id ON attachments(message_id);
+	CREATE INDEX IF NOT EXISTS idx_attachments_inline ON attachments(is_inline, message_id);
 
 	CREATE TABLE IF NOT EXISTS rules (
 		id TEXT PRIMARY KEY,
@@ -324,9 +330,16 @@ func (s *MailStore) FetchFolders() ([]models.MailFolder, error) {
 	defer s.mu.RUnlock()
 	rows, err := s.db.Query(`
 		SELECT f.id, f.account_id, f.imap_name, f.display_name, f.role,
-			COALESCE((SELECT COUNT(*) FROM messages m WHERE m.folder_id = f.id AND m.is_read = 0), 0) AS unread_cnt,
-			COALESCE((SELECT COUNT(*) FROM messages m WHERE m.folder_id = f.id), 0) AS total_cnt
+			COALESCE(c.unread_cnt, 0) AS unread_cnt,
+			COALESCE(c.total_cnt, 0) AS total_cnt
 		FROM folders f
+		LEFT JOIN (
+			SELECT folder_id,
+				SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END) AS unread_cnt,
+				COUNT(*) AS total_cnt
+			FROM messages
+			GROUP BY folder_id
+		) c ON c.folder_id = f.id
 		ORDER BY CASE f.role
 			WHEN 'inbox' THEN 1
 			WHEN 'sent' THEN 2
@@ -684,6 +697,57 @@ func (s *MailStore) HighestUID(folderID string) uint32 {
 		return uint32(uid.Int64)
 	}
 	return 0
+}
+
+// Fast indexed correspondence counts used on every message click (avoids re-fetching bodies/attachments or 600 rows)
+func (s *MailStore) CountCorrespondence(msg *models.MailMessage) (sameSubj int, sameSender int) {
+	if msg == nil {
+		return 0, 0
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	sender := strings.TrimSpace(msg.From.Address)
+	if sender != "" {
+		_ = s.db.QueryRow(`
+			SELECT COUNT(*) FROM messages
+			WHERE from_address = ? COLLATE NOCASE AND folder_role NOT IN ('trash', 'junk')
+		`, sender).Scan(&sameSender)
+	}
+
+	normSubj := normalizeSubject(msg.Subject)
+	if normSubj != "" {
+		like := "%" + normSubj + "%"
+		rows, err := s.db.Query(`
+			SELECT subject FROM messages
+			WHERE folder_role NOT IN ('trash', 'junk') AND subject LIKE ?
+			LIMIT 200
+		`, like)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var subj string
+				if rows.Scan(&subj) == nil && normalizeSubject(subj) == normSubj {
+					sameSubj++
+				}
+			}
+		}
+	}
+	return sameSubj, sameSender
+}
+
+// Fast indexed non-inline attachment count for sidebar badge without loading catalog rows
+func (s *MailStore) CountAttachments() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var cnt int
+	_ = s.db.QueryRow(`
+		SELECT COUNT(*)
+		FROM attachments a
+		JOIN messages m ON m.id = a.message_id
+		WHERE a.is_inline = 0 AND m.folder_role != 'trash'
+	`).Scan(&cnt)
+	return cnt
 }
 
 // Correspondence queries (Same Thread Subject & Same Sender History)

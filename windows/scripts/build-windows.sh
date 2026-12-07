@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 DIST_DIR="$ROOT_DIR/dist/windows-amd64"
-VERSION="3.8.3"
+VERSION="3.8.4"
 
 echo "==> [1/4] Building React + TypeScript frontend..."
 cd "$ROOT_DIR/frontend"

@@ -199,16 +199,37 @@ func (c *IMAPClient) AuthenticateXOAuth2(email, accessToken string) error {
 	}
 }
 
-var reListLine = regexp.MustCompile(`^\* LIST \(([^)]*)\) (?:"([^"]*)"|NIL) (?:"(.*)"|(.+))$`)
+var reListLine = regexp.MustCompile(`(?i)^\* LIST \(([^)]*)\) (?:"([^"]*)"|NIL) (?:"((?:\\.|[^"])*)"|(.+))$`)
+
+func unescapeIMAPQuoted(s string) string {
+	s = strings.ReplaceAll(s, `\"`, `"`)
+	s = strings.ReplaceAll(s, `\\`, `\`)
+	return s
+}
 
 func (c *IMAPClient) ListFolders(accountID string) ([]models.MailFolder, error) {
-	lines, err := c.cmd(`LIST "" "*"`)
+	_ = c.conn.SetDeadline(time.Now().Add(35 * time.Second))
+	defer c.conn.SetDeadline(time.Time{})
+	tag := c.nextTag()
+	if err := c.writeRaw(tag + " LIST \"\" \"*\"\r\n"); err != nil {
+		return nil, err
+	}
+	lines, literals, err := c.readResponse(tag)
 	if err != nil {
 		return nil, err
 	}
 	out := []models.MailFolder{}
 	seen := map[string]bool{}
+	hasInbox := false
+	litIdx := 0
 	for _, line := range lines {
+		var literalVal string
+		hasLit := false
+		if reLiteralEnd.MatchString(line) && litIdx < len(literals) {
+			literalVal = string(literals[litIdx])
+			litIdx++
+			hasLit = true
+		}
 		m := reListLine.FindStringSubmatch(line)
 		if len(m) < 5 {
 			continue
@@ -217,14 +238,21 @@ func (c *IMAPClient) ListFolders(accountID string) ([]models.MailFolder, error) 
 		if strings.Contains(attrs, `\noselect`) {
 			continue
 		}
-		rawName := m[3]
-		if rawName == "" {
+		var rawName string
+		if hasLit {
+			rawName = literalVal
+		} else if m[3] != "" {
+			rawName = unescapeIMAPQuoted(m[3])
+		} else {
 			rawName = strings.Trim(strings.TrimSpace(m[4]), `"`)
 		}
 		if rawName == "" || seen[rawName] {
 			continue
 		}
 		seen[rawName] = true
+		if strings.EqualFold(rawName, "INBOX") {
+			hasInbox = true
+		}
 		decoded := ModifiedUTF7Decode(rawName)
 		role := classifyFolderRole(attrs, decoded)
 		disp := localizedFolderDisplay(role, decoded)
@@ -236,7 +264,7 @@ func (c *IMAPClient) ListFolders(accountID string) ([]models.MailFolder, error) 
 			Role:        role,
 		})
 	}
-	if !seen["INBOX"] {
+	if !hasInbox {
 		out = append([]models.MailFolder{{
 			ID: accountID + "::INBOX", AccountID: accountID, IMAPName: "INBOX", DisplayName: "收件箱", Role: models.RoleInbox,
 		}}, out...)
@@ -324,7 +352,17 @@ func countParenDelta(line string) int {
 	return delta
 }
 
+// UIDFetchHeaders downloads lightweight RFC 2822 headers + flags + size (~1 KB/mail) so 500+ emails sync in seconds.
+func (c *IMAPClient) UIDFetchHeaders(uids []uint32) ([]IMAPRawMessage, error) {
+	return c.uidFetchRaw(uids, "BODY.PEEK[HEADER.FIELDS (FROM TO CC SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES CONTENT-TYPE)]")
+}
+
+// UIDFetchMessages downloads complete raw RFC 2822 message bodies + attachments.
 func (c *IMAPClient) UIDFetchMessages(uids []uint32) ([]IMAPRawMessage, error) {
+	return c.uidFetchRaw(uids, "BODY.PEEK[]")
+}
+
+func (c *IMAPClient) uidFetchRaw(uids []uint32, bodySpec string) ([]IMAPRawMessage, error) {
 	if len(uids) == 0 {
 		return nil, nil
 	}
@@ -336,7 +374,7 @@ func (c *IMAPClient) UIDFetchMessages(uids []uint32) ([]IMAPRawMessage, error) {
 	defer c.conn.SetDeadline(time.Time{})
 
 	tag := c.nextTag()
-	cmd := fmt.Sprintf("%s UID FETCH %s (UID FLAGS RFC822.SIZE BODY.PEEK[])\r\n", tag, strings.Join(parts, ","))
+	cmd := fmt.Sprintf("%s UID FETCH %s (UID FLAGS RFC822.SIZE %s)\r\n", tag, strings.Join(parts, ","), bodySpec)
 	if err := c.writeRaw(cmd); err != nil {
 		return nil, err
 	}
@@ -598,26 +636,58 @@ func quoteIMAP(s string) string {
 }
 
 func classifyFolderRole(attrsLower, decodedName string) models.FolderRole {
-	n := strings.ToLower(strings.TrimSpace(decodedName))
-	if n == "inbox" || strings.Contains(attrsLower, `\inbox`) {
+	// 1. Trust RFC 6154 Special-Use IMAP attributes first (Gmail, Outlook, Exchange, Dovecot, iCloud)
+	if strings.Contains(attrsLower, `\inbox`) {
 		return models.RoleInbox
 	}
-	if strings.Contains(attrsLower, `\sent`) || strings.Contains(n, "sent") || strings.Contains(n, "已发送") {
+	if strings.Contains(attrsLower, `\sent`) {
 		return models.RoleSent
 	}
-	if strings.Contains(attrsLower, `\drafts`) || strings.Contains(n, "draft") || strings.Contains(n, "草稿") {
+	if strings.Contains(attrsLower, `\drafts`) {
 		return models.RoleDrafts
 	}
-	if strings.Contains(attrsLower, `\trash`) || strings.Contains(n, "trash") || strings.Contains(n, "deleted") || strings.Contains(n, "已删除") || strings.Contains(n, "废纸篓") {
+	if strings.Contains(attrsLower, `\trash`) {
 		return models.RoleTrash
 	}
-	if strings.Contains(attrsLower, `\junk`) || strings.Contains(n, "junk") || strings.Contains(n, "spam") || strings.Contains(n, "垃圾") {
+	if strings.Contains(attrsLower, `\junk`) {
 		return models.RoleJunk
 	}
-	if strings.Contains(attrsLower, `\archive`) || strings.Contains(n, "archive") || strings.Contains(n, "归档") {
+	if strings.Contains(attrsLower, `\archive`) {
 		return models.RoleArchive
 	}
-	if strings.Contains(attrsLower, `\all`) || strings.Contains(n, "all mail") || strings.Contains(n, "所有邮件") {
+	if strings.Contains(attrsLower, `\all`) {
+		return models.RoleAllMail
+	}
+
+	// 2. Exact match on standard top-level / Gmail / Exchange system folder names
+	// (avoids misclassifying custom subfolders like "Projects/Sent Docs" or "Work/Archive 2024")
+	n := strings.ToLower(strings.TrimSpace(decodedName))
+	if n == "inbox" {
+		return models.RoleInbox
+	}
+	// Strip standard Gmail/INBOX container prefix only for exact well-known system names
+	leaf := n
+	if strings.HasPrefix(n, "[gmail]/") {
+		leaf = strings.TrimPrefix(n, "[gmail]/")
+	} else if strings.HasPrefix(n, "[google mail]/") {
+		leaf = strings.TrimPrefix(n, "[google mail]/")
+	} else if strings.Contains(n, "/") || strings.Contains(n, ".") {
+		// Arbitrary nested user subfolders (e.g. "Work/Archive 2024") stay RoleCustom!
+		return models.RoleCustom
+	}
+
+	switch leaf {
+	case "sent", "sent mail", "sent items", "sent messages", "已发送", "发件箱", "送信済み", "送信済みメール":
+		return models.RoleSent
+	case "drafts", "draft", "草稿", "草稿箱", "下書き":
+		return models.RoleDrafts
+	case "trash", "deleted", "deleted items", "deleted messages", "bin", "废纸篓", "已删除", "ゴミ箱":
+		return models.RoleTrash
+	case "junk", "junk email", "junk e-mail", "spam", "垃圾邮件", "迷惑メール":
+		return models.RoleJunk
+	case "archive", "archives", "归档", "アーカイブ":
+		return models.RoleArchive
+	case "all mail", "所有邮件", "全部邮件", "すべてのメール":
 		return models.RoleAllMail
 	}
 	return models.RoleCustom

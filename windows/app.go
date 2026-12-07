@@ -717,7 +717,7 @@ func (a *App) QueryMessages(req MessageListRequest) ([]models.MailMessage, error
 	q := store.MessageQuery{
 		AccountID:  req.AccountID,
 		SearchText: req.SearchText,
-		Limit:      1000,
+		Limit:      2000,
 	}
 	switch req.View {
 	case "unifiedInbox":
@@ -768,11 +768,24 @@ type MessageDetailResult struct {
 	SameSenderCount     int                `json:"sameSenderCount"`
 }
 
+func (a *App) ensureBodyLoaded(msg *models.MailMessage) *models.MailMessage {
+	if msg == nil || msg.IsBodyLoaded || msg.UID == 0 || a.engine == nil {
+		return msg
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	if hydrated, err := a.engine.FetchFullMessageBody(ctx, *msg); err == nil && hydrated != nil {
+		return hydrated
+	}
+	return msg
+}
+
 func (a *App) GetMessageDetail(messageID string) (*MessageDetailResult, error) {
 	msg, err := a.store.FetchMessageDetail(messageID)
 	if err != nil || msg == nil {
 		return nil, err
 	}
+	msg = a.ensureBodyLoaded(msg)
 	prefs := a.store.LoadPreferences()
 	msg.Highlights = services.ExtractSmartHighlights(msg.Subject, msg.TextBody+"\n"+msg.Snippet)
 	preparedHTML, blocked := services.PrepareReaderHTML(*msg, prefs.BlockTrackers, prefs.BlockRemoteImages)
@@ -809,6 +822,7 @@ func (a *App) BuildQuotedReply(messageID, style string) (QuotedBuildResult, erro
 	if err != nil || msg == nil {
 		return QuotedBuildResult{}, fmt.Errorf("未找到原始邮件")
 	}
+	msg = a.ensureBodyLoaded(msg)
 	qs := protocols.QuoteReply
 	if style == "forward" {
 		qs = protocols.QuoteForward
@@ -1035,6 +1049,7 @@ func (a *App) SaveAllAttachments(messageID string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	msg = a.ensureBodyLoaded(msg)
 	var regular []models.MailAttachment
 	for _, att := range msg.Attachments {
 		if !att.IsInline {
@@ -1112,6 +1127,7 @@ func (a *App) ExportMessageEML(messageID string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	msg = a.ensureBodyLoaded(msg)
 	defaultName := sanitizeFilename(msg.Subject, "email") + ".eml"
 	dest, err := wailsRuntime.SaveFileDialog(a.ctx, wailsRuntime.SaveDialogOptions{
 		DefaultFilename: defaultName,

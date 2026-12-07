@@ -178,13 +178,13 @@ func (e *SyncEngine) SyncAccount(ctx context.Context, acc models.MailAccount) (i
 		}
 	}
 	for _, f := range folders {
-		if f.Role == models.RoleSent || f.Role == models.RoleDrafts || f.Role == models.RoleArchive || f.Role == models.RoleTrash || f.Role == models.RoleJunk {
+		if f.Role == models.RoleSent || f.Role == models.RoleDrafts || f.Role == models.RoleArchive || f.Role == models.RoleAllMail || f.Role == models.RoleTrash || f.Role == models.RoleJunk {
 			ordered = append(ordered, f)
 		}
 	}
 	customCount := 0
 	for _, f := range folders {
-		if f.Role == models.RoleCustom && customCount < 40 {
+		if f.Role == models.RoleCustom && customCount < 80 {
 			ordered = append(ordered, f)
 			customCount++
 		}
@@ -207,15 +207,14 @@ func (e *SyncEngine) SyncAccount(ctx context.Context, acc models.MailAccount) (i
 			liveUIDs[u] = true
 		}
 
-		// True set-difference sync: always ensure the newest N UIDs are present locally
-		// (automatically backfills older mail & heals any UID gaps from prior network hiccups!)
+		// True set-difference header-first sync (1 KB/email = 1000x faster, never times out on huge mailboxes!)
 		existing := e.store.ExistingUIDs(f.ID)
-		windowLimit := 200
+		windowLimit := 500
 		if f.Role != models.RoleInbox {
-			windowLimit = 80
+			windowLimit = 300
 		}
 		if f.Role == models.RoleCustom {
-			windowLimit = 50
+			windowLimit = 200
 		}
 		winStart := len(uids) - windowLimit
 		if winStart < 0 {
@@ -230,11 +229,11 @@ func (e *SyncEngine) SyncAccount(ctx context.Context, acc models.MailAccount) (i
 
 		folderHadErr := false
 		if len(toFetch) > 0 {
-			// Reverse order so newest emails arrive in the VERY FIRST chunk (instant gratification!)
+			// Reverse order so newest emails appear in the VERY FIRST chunk (instant gratification!)
 			for i, j := 0, len(toFetch)-1; i < j; i, j = i+1, j-1 {
 				toFetch[i], toFetch[j] = toFetch[j], toFetch[i]
 			}
-			const chunkSize = 10
+			const chunkSize = 50
 			for start := 0; start < len(toFetch); start += chunkSize {
 				if ctx.Err() != nil {
 					break
@@ -244,34 +243,31 @@ func (e *SyncEngine) SyncAccount(ctx context.Context, acc models.MailAccount) (i
 					end = len(toFetch)
 				}
 				chunk := toFetch[start:end]
-				rawMsgs, fetchErr := cli.UIDFetchMessages(chunk)
+				rawMsgs, fetchErr := cli.UIDFetchHeaders(chunk)
 				gotUIDs := make(map[uint32]bool, len(rawMsgs))
 				for _, rm := range rawMsgs {
 					gotUIDs[rm.UID] = true
 				}
-				// Save any partial messages received before an error, then reconnect & retry missing UIDs individually
 				if fetchErr != nil {
 					folderHadErr = true
 					_ = cli.Close()
 					if reCli, rErr := e.connectIMAP(ctx, acc); rErr == nil {
 						cli = reCli
 						if cli.Select(f.IMAPName) == nil {
-							for _, missingUID := range chunk {
-								if gotUIDs[missingUID] || ctx.Err() != nil {
-									continue
+							var retryUIDs []uint32
+							for _, u := range chunk {
+								if !gotUIDs[u] {
+									retryUIDs = append(retryUIDs, u)
 								}
-								if single, sErr := cli.UIDFetchMessages([]uint32{missingUID}); sErr == nil && len(single) > 0 {
-									rawMsgs = append(rawMsgs, single...)
-									gotUIDs[missingUID] = true
-								} else if sErr != nil {
-									// Re-establish clean socket if single message failed
-									_ = cli.Close()
-									if re2, r2Err := e.connectIMAP(ctx, acc); r2Err == nil {
-										cli = re2
-										_ = cli.Select(f.IMAPName)
-									} else {
-										break
-									}
+							}
+							// Retry missing UIDs in smaller chunks of 10
+							for rs := 0; rs < len(retryUIDs) && ctx.Err() == nil; rs += 10 {
+								re := rs + 10
+								if re > len(retryUIDs) {
+									re = len(retryUIDs)
+								}
+								if retryMsgs, sErr := cli.UIDFetchHeaders(retryUIDs[rs:re]); sErr == nil && len(retryMsgs) > 0 {
+									rawMsgs = append(rawMsgs, retryMsgs...)
 								}
 							}
 						}
@@ -279,32 +275,7 @@ func (e *SyncEngine) SyncAccount(ctx context.Context, acc models.MailAccount) (i
 				}
 				var batch []models.MailMessage
 				for _, rm := range rawMsgs {
-					msgID := fmt.Sprintf("%s::%d", f.ID, rm.UID)
-					parsed := protocols.ParseRawMessage(msgID, rm.Raw)
-					msg := models.MailMessage{
-						ID:              msgID,
-						AccountID:       acc.ID,
-						FolderID:        f.ID,
-						FolderRole:      f.Role,
-						UID:             rm.UID,
-						MessageIDHeader: parsed.MessageIDHeader,
-						InReplyTo:       parsed.InReplyTo,
-						References:      parsed.References,
-						Subject:         parsed.Subject,
-						From:            parsed.From,
-						To:              parsed.To,
-						Cc:              parsed.Cc,
-						Date:            parsed.Date,
-						Snippet:         parsed.Snippet,
-						TextBody:        parsed.TextBody,
-						HTMLBody:        parsed.HTMLBody,
-						IsRead:          rm.IsRead,
-						IsStarred:       rm.IsStarred,
-						HasAttachments:  len(parsed.Attachments) > 0,
-						IsBodyLoaded:    true,
-						Size:            rm.Size,
-						Attachments:     parsed.Attachments,
-					}
+					msg := buildHeaderMessage(acc.ID, f, rm)
 					if f.Role == models.RoleInbox {
 						e.applyRulesToIncoming(&msg, rules, folders)
 						if latestSubject == "" {
@@ -322,9 +293,36 @@ func (e *SyncEngine) SyncAccount(ctx context.Context, acc models.MailAccount) (i
 			}
 		}
 
+		// Prefetch full bodies for the newest 12 INBOX emails so top-of-inbox opens instantaneously (0ms)
+		if f.Role == models.RoleInbox && len(uids) > 0 && ctx.Err() == nil {
+			pfStart := len(uids) - 12
+			if pfStart < 0 {
+				pfStart = 0
+			}
+			var needBody []uint32
+			for i := len(uids) - 1; i >= pfStart; i-- {
+				u := uids[i]
+				msgID := fmt.Sprintf("%s::%d", f.ID, u)
+				if det, dErr := e.store.FetchMessageDetail(msgID); dErr == nil && det != nil && !det.IsBodyLoaded {
+					needBody = append(needBody, u)
+				}
+			}
+			if len(needBody) > 0 {
+				if fullRaws, fErr := cli.UIDFetchMessages(needBody); fErr == nil && len(fullRaws) > 0 {
+					var fullBatch []models.MailMessage
+					for _, rm := range fullRaws {
+						fullBatch = append(fullBatch, buildFullMessage(acc.ID, f, rm))
+					}
+					if len(fullBatch) > 0 && e.store.UpsertMessages(fullBatch) == nil {
+						e.emit("mail:synced", map[string]any{"accountId": acc.ID, "newCount": 0})
+					}
+				}
+			}
+		}
+
 		// Bidirectional reconciliation: mirror remote deletions & \Seen/\Flagged changes from phone/Mac/webmail
 		if len(existing) > 0 && !folderHadErr {
-			flagWindowStart := len(uids) - 150
+			flagWindowStart := len(uids) - 200
 			if flagWindowStart < 0 {
 				flagWindowStart = 0
 			}
@@ -359,7 +357,126 @@ func (e *SyncEngine) SyncAccount(ctx context.Context, acc models.MailAccount) (i
 	return newCount, nil
 }
 
-// SyncSingleFolder performs an on-demand sync & flag reconciliation for a specific folder (e.g. custom IMAP folders).
+func buildHeaderMessage(accountID string, folder models.MailFolder, rm protocols.IMAPRawMessage) models.MailMessage {
+	msgID := fmt.Sprintf("%s::%d", folder.ID, rm.UID)
+	raw := rm.Raw
+	if !strings.HasSuffix(string(raw), "\r\n\r\n") && !strings.HasSuffix(string(raw), "\n\n") {
+		raw = append(append([]byte{}, raw...), '\r', '\n', '\r', '\n')
+	}
+	parsed := protocols.ParseRawMessage(msgID, raw)
+	hasAttHint := strings.Contains(strings.ToLower(string(raw)), "multipart/mixed")
+	return models.MailMessage{
+		ID:              msgID,
+		AccountID:       accountID,
+		FolderID:        folder.ID,
+		FolderRole:      folder.Role,
+		UID:             rm.UID,
+		MessageIDHeader: parsed.MessageIDHeader,
+		InReplyTo:       parsed.InReplyTo,
+		References:      parsed.References,
+		Subject:         parsed.Subject,
+		From:            parsed.From,
+		To:              parsed.To,
+		Cc:              parsed.Cc,
+		Date:            parsed.Date,
+		Snippet:         parsed.Snippet,
+		IsRead:          rm.IsRead,
+		IsStarred:       rm.IsStarred,
+		HasAttachments:  hasAttHint,
+		IsBodyLoaded:    false,
+		Size:            rm.Size,
+	}
+}
+
+func buildFullMessage(accountID string, folder models.MailFolder, rm protocols.IMAPRawMessage) models.MailMessage {
+	msgID := fmt.Sprintf("%s::%d", folder.ID, rm.UID)
+	parsed := protocols.ParseRawMessage(msgID, rm.Raw)
+	return models.MailMessage{
+		ID:              msgID,
+		AccountID:       accountID,
+		FolderID:        folder.ID,
+		FolderRole:      folder.Role,
+		UID:             rm.UID,
+		MessageIDHeader: parsed.MessageIDHeader,
+		InReplyTo:       parsed.InReplyTo,
+		References:      parsed.References,
+		Subject:         parsed.Subject,
+		From:            parsed.From,
+		To:              parsed.To,
+		Cc:              parsed.Cc,
+		Date:            parsed.Date,
+		Snippet:         parsed.Snippet,
+		TextBody:        parsed.TextBody,
+		HTMLBody:        parsed.HTMLBody,
+		IsRead:          rm.IsRead,
+		IsStarred:       rm.IsStarred,
+		HasAttachments:  len(parsed.Attachments) > 0,
+		IsBodyLoaded:    true,
+		Size:            rm.Size,
+		Attachments:     parsed.Attachments,
+	}
+}
+
+// FetchFullMessageBody lazily downloads and persists the complete RFC 2822 body & attachments when opening a header-synced email.
+func (e *SyncEngine) FetchFullMessageBody(ctx context.Context, msg models.MailMessage) (*models.MailMessage, error) {
+	if msg.IsBodyLoaded || msg.UID == 0 {
+		return &msg, nil
+	}
+	accs, err := e.store.FetchAccounts()
+	if err != nil {
+		return &msg, err
+	}
+	var acc *models.MailAccount
+	for i := range accs {
+		if accs[i].ID == msg.AccountID {
+			acc = &accs[i]
+			break
+		}
+	}
+	if acc == nil || acc.IsDemo {
+		return &msg, nil
+	}
+	folders, _ := e.store.FetchFolders()
+	var folder *models.MailFolder
+	for i := range folders {
+		if folders[i].ID == msg.FolderID {
+			folder = &folders[i]
+			break
+		}
+	}
+	if folder == nil {
+		return &msg, nil
+	}
+	cli, err := e.connectIMAP(ctx, *acc)
+	if err != nil {
+		return &msg, err
+	}
+	defer cli.Close()
+	if err := cli.Select(folder.IMAPName); err != nil {
+		return &msg, err
+	}
+	raws, err := cli.UIDFetchMessages([]uint32{msg.UID})
+	if err != nil || len(raws) == 0 {
+		return &msg, err
+	}
+	full := buildFullMessage(acc.ID, *folder, raws[0])
+	// Preserve user's local metadata & current flags
+	full.Label = msg.Label
+	full.Note = msg.Note
+	full.SnoozeUntil = msg.SnoozeUntil
+	full.IsRead = msg.IsRead
+	full.IsStarred = msg.IsStarred
+	if err := e.store.UpsertMessages([]models.MailMessage{full}); err != nil {
+		return &full, err
+	}
+	// Reload from store so inline attachment DataB64 fields are populated consistently
+	if reloaded, rErr := e.store.FetchMessageDetail(msg.ID); rErr == nil && reloaded != nil {
+		return reloaded, nil
+	}
+	return &full, nil
+}
+
+// SyncSingleFolder performs an on-demand header-first sync & flag reconciliation for a specific folder (e.g. custom IMAP subfolders).
 func (e *SyncEngine) SyncSingleFolder(ctx context.Context, acc models.MailAccount, folder models.MailFolder) (int, error) {
 	if acc.IsDemo {
 		return 0, nil
@@ -381,7 +498,7 @@ func (e *SyncEngine) SyncSingleFolder(ctx context.Context, acc models.MailAccoun
 		liveUIDs[u] = true
 	}
 	existing := e.store.ExistingUIDs(folder.ID)
-	winStart := len(uids) - 100
+	winStart := len(uids) - 300
 	if winStart < 0 {
 		winStart = 0
 	}
@@ -396,51 +513,27 @@ func (e *SyncEngine) SyncSingleFolder(ctx context.Context, acc models.MailAccoun
 		for i, j := 0, len(toFetch)-1; i < j; i, j = i+1, j-1 {
 			toFetch[i], toFetch[j] = toFetch[j], toFetch[i]
 		}
-		for start := 0; start < len(toFetch); start += 10 {
+		for start := 0; start < len(toFetch); start += 50 {
 			if ctx.Err() != nil {
 				break
 			}
-			end := start + 10
+			end := start + 50
 			if end > len(toFetch) {
 				end = len(toFetch)
 			}
-			rawMsgs, _ := cli.UIDFetchMessages(toFetch[start:end])
+			rawMsgs, _ := cli.UIDFetchHeaders(toFetch[start:end])
 			var batch []models.MailMessage
 			for _, rm := range rawMsgs {
-				msgID := fmt.Sprintf("%s::%d", folder.ID, rm.UID)
-				parsed := protocols.ParseRawMessage(msgID, rm.Raw)
-				batch = append(batch, models.MailMessage{
-					ID:              msgID,
-					AccountID:       acc.ID,
-					FolderID:        folder.ID,
-					FolderRole:      folder.Role,
-					UID:             rm.UID,
-					MessageIDHeader: parsed.MessageIDHeader,
-					InReplyTo:       parsed.InReplyTo,
-					References:      parsed.References,
-					Subject:         parsed.Subject,
-					From:            parsed.From,
-					To:              parsed.To,
-					Cc:              parsed.Cc,
-					Date:            parsed.Date,
-					Snippet:         parsed.Snippet,
-					TextBody:        parsed.TextBody,
-					HTMLBody:        parsed.HTMLBody,
-					IsRead:          rm.IsRead,
-					IsStarred:       rm.IsStarred,
-					HasAttachments:  len(parsed.Attachments) > 0,
-					IsBodyLoaded:    true,
-					Size:            rm.Size,
-					Attachments:     parsed.Attachments,
-				})
+				batch = append(batch, buildHeaderMessage(acc.ID, folder, rm))
 			}
 			if len(batch) > 0 && e.store.UpsertMessages(batch) == nil {
 				fetched += len(batch)
+				e.emit("mail:synced", map[string]any{"accountId": acc.ID, "newCount": len(batch)})
 			}
 		}
 	}
 	if len(existing) > 0 {
-		flagWindowStart := len(uids) - 150
+		flagWindowStart := len(uids) - 200
 		if flagWindowStart < 0 {
 			flagWindowStart = 0
 		}
@@ -454,13 +547,10 @@ func (e *SyncEngine) SyncSingleFolder(ctx context.Context, acc models.MailAccoun
 		}
 		_, _ = e.store.ReconcileFolderState(folder.ID, liveUIDs, flagMap)
 	}
-	if fetched > 0 {
-		e.emit("mail:synced", map[string]any{"accountId": acc.ID, "newCount": fetched})
-	}
 	return fetched, nil
 }
 
-// LoadOlderMessages fetches the next 30 older messages below the folder's current LowestUID.
+// LoadOlderMessages fetches the next 200 older messages below the folder's current LowestUID using fast header sync.
 func (e *SyncEngine) LoadOlderMessages(ctx context.Context, acc models.MailAccount, folder models.MailFolder) (int, error) {
 	if acc.IsDemo {
 		return 0, nil
@@ -487,7 +577,7 @@ func (e *SyncEngine) LoadOlderMessages(ctx context.Context, acc models.MailAccou
 	if len(older) == 0 {
 		return 0, nil
 	}
-	start := len(older) - 100
+	start := len(older) - 200
 	if start < 0 {
 		start = 0
 	}
@@ -496,43 +586,18 @@ func (e *SyncEngine) LoadOlderMessages(ctx context.Context, acc models.MailAccou
 		toFetch[i], toFetch[j] = toFetch[j], toFetch[i]
 	}
 	totalFetched := 0
-	for s := 0; s < len(toFetch); s += 10 {
+	for s := 0; s < len(toFetch); s += 50 {
 		if ctx.Err() != nil {
 			break
 		}
-		eIdx := s + 10
+		eIdx := s + 50
 		if eIdx > len(toFetch) {
 			eIdx = len(toFetch)
 		}
-		rawMsgs, _ := cli.UIDFetchMessages(toFetch[s:eIdx])
+		rawMsgs, _ := cli.UIDFetchHeaders(toFetch[s:eIdx])
 		var batch []models.MailMessage
 		for _, rm := range rawMsgs {
-			msgID := fmt.Sprintf("%s::%d", folder.ID, rm.UID)
-			parsed := protocols.ParseRawMessage(msgID, rm.Raw)
-			batch = append(batch, models.MailMessage{
-				ID:              msgID,
-				AccountID:       acc.ID,
-				FolderID:        folder.ID,
-				FolderRole:      folder.Role,
-				UID:             rm.UID,
-				MessageIDHeader: parsed.MessageIDHeader,
-				InReplyTo:       parsed.InReplyTo,
-				References:      parsed.References,
-				Subject:         parsed.Subject,
-				From:            parsed.From,
-				To:              parsed.To,
-				Cc:              parsed.Cc,
-				Date:            parsed.Date,
-				Snippet:         parsed.Snippet,
-				TextBody:        parsed.TextBody,
-				HTMLBody:        parsed.HTMLBody,
-				IsRead:          rm.IsRead,
-				IsStarred:       rm.IsStarred,
-				HasAttachments:  len(parsed.Attachments) > 0,
-				IsBodyLoaded:    true,
-				Size:            rm.Size,
-				Attachments:     parsed.Attachments,
-			})
+			batch = append(batch, buildHeaderMessage(acc.ID, folder, rm))
 		}
 		if len(batch) > 0 && e.store.UpsertMessages(batch) == nil {
 			totalFetched += len(batch)

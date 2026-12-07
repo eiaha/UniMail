@@ -35,9 +35,14 @@ type App struct {
 	syncStop           chan struct{}
 	forceQuit          bool
 	windowHidden       bool
-	remoteMu           sync.Mutex
-	pendingRemoteTimer *time.Timer
-	pendingRemoteFn    func()
+	remoteMu             sync.Mutex
+	pendingRemoteTimer   *time.Timer
+	pendingRemoteFn      func()
+	updateMu             sync.Mutex
+	stagedUpdatePath     string
+	stagedUpdatePortable bool
+	stagedUpdateRelease  *services.UpdateRelease
+	stagingUpdate        bool
 }
 
 func (a *App) scheduleUndoableRemoteMutation(fn func()) {
@@ -278,8 +283,9 @@ func (a *App) startup(ctx context.Context) {
 				ctxUpd, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 				defer cancel()
 				res, err := services.CheckForUpdates(ctxUpd)
-				if err == nil && res.HasUpdate {
+				if err == nil && res.HasUpdate && res.Release != nil {
 					wailsRuntime.EventsEmit(a.ctx, "app:update-available", res)
+					a.stageUpdateInBackground(*res.Release)
 				} else {
 					wailsRuntime.EventsEmit(a.ctx, "app:update-checked", res)
 				}
@@ -1282,6 +1288,63 @@ func (a *App) OpenDataFolder() error {
 	}
 }
 
+func (a *App) stageUpdateInBackground(rel services.UpdateRelease) {
+	a.updateMu.Lock()
+	if a.stagedUpdateRelease != nil && a.stagedUpdateRelease.Version == rel.Version && a.stagedUpdatePath != "" {
+		if _, err := os.Stat(a.stagedUpdatePath); err == nil {
+			a.updateMu.Unlock()
+			if a.ctx != nil {
+				wailsRuntime.EventsEmit(a.ctx, "app:update-ready", services.UpdateCheckResult{
+					HasUpdate:      true,
+					CurrentVersion: models.AppVersion,
+					CurrentBuild:   models.AppBuild,
+					Release:        &rel,
+					ReadyToRestart: true,
+					Message:        fmt.Sprintf("UniMail v%s 已下载就绪，重启即可生效", rel.Version),
+				})
+			}
+			return
+		}
+	}
+	if a.stagingUpdate {
+		a.updateMu.Unlock()
+		return
+	}
+	a.stagingUpdate = true
+	a.updateMu.Unlock()
+
+	go func() {
+		defer func() {
+			a.updateMu.Lock()
+			a.stagingUpdate = false
+			a.updateMu.Unlock()
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer cancel()
+		stagedPath, isPortable, err := services.StageUpdate(ctx, rel)
+		if err != nil {
+			return
+		}
+		relCopy := rel
+		a.updateMu.Lock()
+		a.stagedUpdatePath = stagedPath
+		a.stagedUpdatePortable = isPortable
+		a.stagedUpdateRelease = &relCopy
+		a.updateMu.Unlock()
+
+		if a.ctx != nil {
+			wailsRuntime.EventsEmit(a.ctx, "app:update-ready", services.UpdateCheckResult{
+				HasUpdate:      true,
+				CurrentVersion: models.AppVersion,
+				CurrentBuild:   models.AppBuild,
+				Release:        &relCopy,
+				ReadyToRestart: true,
+				Message:        fmt.Sprintf("UniMail v%s 已下载就绪，重启即可生效", rel.Version),
+			})
+		}
+	}()
+}
+
 func (a *App) startAutoUpdateChecker() {
 	go func() {
 		select {
@@ -1293,8 +1356,9 @@ func (a *App) startAutoUpdateChecker() {
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			res, err := services.CheckForUpdates(ctx)
 			cancel()
-			if err == nil && res.HasUpdate && a.ctx != nil {
+			if err == nil && res.HasUpdate && res.Release != nil && a.ctx != nil {
 				wailsRuntime.EventsEmit(a.ctx, "app:update-available", res)
+				a.stageUpdateInBackground(*res.Release)
 			}
 			select {
 			case <-time.After(6 * time.Hour):
@@ -1308,22 +1372,82 @@ func (a *App) startAutoUpdateChecker() {
 func (a *App) CheckForUpdates() (services.UpdateCheckResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	return services.CheckForUpdates(ctx)
+	res, err := services.CheckForUpdates(ctx)
+	if err == nil && res.HasUpdate && res.Release != nil {
+		a.updateMu.Lock()
+		ready := a.stagedUpdateRelease != nil && a.stagedUpdateRelease.Version == res.Release.Version && a.stagedUpdatePath != ""
+		a.updateMu.Unlock()
+		res.ReadyToRestart = ready
+		if !ready {
+			a.stageUpdateInBackground(*res.Release)
+		}
+	}
+	return res, err
+}
+
+func (a *App) ApplyStagedUpdateAndRestart() error {
+	a.updateMu.Lock()
+	stagedPath := a.stagedUpdatePath
+	isPortable := a.stagedUpdatePortable
+	rel := a.stagedUpdateRelease
+	a.updateMu.Unlock()
+
+	if stagedPath == "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer cancel()
+		checkRes, err := services.CheckForUpdates(ctx)
+		if err != nil {
+			return err
+		}
+		if !checkRes.HasUpdate || checkRes.Release == nil {
+			return fmt.Errorf("当前已是最新版本")
+		}
+		stagedPath, isPortable, err = services.StageUpdate(ctx, *checkRes.Release)
+		if err != nil {
+			return err
+		}
+		rel = checkRes.Release
+	}
+	_ = rel
+	if err := services.ApplyStagedUpdate(stagedPath, isPortable); err != nil {
+		return err
+	}
+	go func() {
+		time.Sleep(250 * time.Millisecond)
+		a.QuitApplication()
+	}()
+	return nil
 }
 
 func (a *App) DownloadAndInstallUpdate(downloadURL, expectedSHA256 string) (string, error) {
+	a.updateMu.Lock()
+	stagedPath := a.stagedUpdatePath
+	isPortable := a.stagedUpdatePortable
+	a.updateMu.Unlock()
+
+	if stagedPath != "" {
+		if _, err := os.Stat(stagedPath); err == nil {
+			if err := services.ApplyStagedUpdate(stagedPath, isPortable); err != nil {
+				return stagedPath, err
+			}
+			go func() {
+				time.Sleep(250 * time.Millisecond)
+				a.QuitApplication()
+			}()
+			return stagedPath, nil
+		}
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	dest, err := services.DownloadAndLaunchInstaller(ctx, downloadURL, expectedSHA256)
 	if err != nil {
 		return dest, err
 	}
-	if strings.HasSuffix(strings.ToLower(dest), ".exe") {
-		go func() {
-			time.Sleep(1200 * time.Millisecond)
-			a.QuitApplication()
-		}()
-	}
+	go func() {
+		time.Sleep(350 * time.Millisecond)
+		a.QuitApplication()
+	}()
 	return dest, nil
 }
 

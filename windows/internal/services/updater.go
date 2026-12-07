@@ -1,6 +1,7 @@
 package services
 
 import (
+	"archive/zip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -47,6 +49,7 @@ type UpdateCheckResult struct {
 	CurrentBuild   int            `json:"currentBuild"`
 	Release        *UpdateRelease `json:"release,omitempty"`
 	Message        string         `json:"message"`
+	ReadyToRestart bool           `json:"readyToRestart"`
 }
 
 func CheckForUpdates(ctx context.Context) (UpdateCheckResult, error) {
@@ -113,54 +116,209 @@ func IsNewerVersion(remoteVer string, remoteBuild int, curVer string, curBuild i
 	return remoteBuild > curBuild
 }
 
-// DownloadAndLaunchInstaller downloads the Windows Setup.exe, verifies SHA-256, and starts it.
-func DownloadAndLaunchInstaller(ctx context.Context, downloadURL, expectedSHA256 string) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
+// isInstalledCopy reports whether the running UniMail.exe lives in an NSIS-installed directory.
+func isInstalledCopy() bool {
+	exe, err := os.Executable()
 	if err != nil {
-		return "", err
+		return true
+	}
+	uninst := filepath.Join(filepath.Dir(exe), "Uninstall.exe")
+	_, statErr := os.Stat(uninst)
+	return statErr == nil
+}
+
+func fileSHA256(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func downloadFileWithSHA256(ctx context.Context, rawURL, destPath, expectedSHA256 string) error {
+	expected := strings.ToLower(strings.TrimSpace(expectedSHA256))
+	if expected != "" && fileSHA256(destPath) == expected {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return err
 	}
 	client := &http.Client{Timeout: 3 * time.Minute}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("下载更新包失败: %w", err)
+		return fmt.Errorf("下载更新包失败: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("下载更新包失败，HTTP %d", resp.StatusCode)
+		return fmt.Errorf("下载更新包失败，HTTP %d", resp.StatusCode)
 	}
 
-	fileName := filepath.Base(downloadURL)
-	if fileName == "" || fileName == "." || fileName == "/" {
-		fileName = "UniMail-Update-Setup.exe"
-	}
-	dest := filepath.Join(os.TempDir(), fileName)
-	f, err := os.OpenFile(dest, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o755)
+	tmpPath := destPath + ".part"
+	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o755)
 	if err != nil {
-		return "", err
+		return err
 	}
 	h := sha256.New()
 	_, copyErr := io.Copy(io.MultiWriter(f, h), resp.Body)
 	closeErr := f.Close()
 	if copyErr != nil {
-		_ = os.Remove(dest)
-		return "", copyErr
+		_ = os.Remove(tmpPath)
+		return copyErr
 	}
 	if closeErr != nil {
-		_ = os.Remove(dest)
-		return "", closeErr
+		_ = os.Remove(tmpPath)
+		return closeErr
 	}
-
-	expected := strings.ToLower(strings.TrimSpace(expectedSHA256))
 	actual := hex.EncodeToString(h.Sum(nil))
 	if expected != "" && actual != expected {
-		_ = os.Remove(dest)
-		return "", fmt.Errorf("安装包 SHA-256 校验未通过，已终止安装")
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("安装包 SHA-256 校验未通过，已终止更新")
 	}
+	_ = os.Remove(destPath)
+	return os.Rename(tmpPath, destPath)
+}
 
-	if strings.HasSuffix(strings.ToLower(dest), ".exe") {
-		if err := exec.Command(dest).Start(); err != nil {
-			return dest, fmt.Errorf("启动安装向导失败: %w", err)
+func extractPortableBinaries(zipPath, targetDir string) error {
+	zr, err := zip.OpenReader(zipPath)
+	if err != nil {
+		return err
+	}
+	defer zr.Close()
+	if err := os.MkdirAll(targetDir, 0o755); err != nil {
+		return err
+	}
+	extractedMain := false
+	for _, zf := range zr.File {
+		base := filepath.Base(zf.Name)
+		low := strings.ToLower(base)
+		if low != "unimail.exe" && low != "unimail-mcp.exe" {
+			continue
+		}
+		rc, err := zf.Open()
+		if err != nil {
+			return err
+		}
+		outPath := filepath.Join(targetDir, base)
+		outFile, err := os.OpenFile(outPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o755)
+		if err != nil {
+			rc.Close()
+			return err
+		}
+		_, copyErr := io.Copy(outFile, rc)
+		rc.Close()
+		outFile.Close()
+		if copyErr != nil {
+			return copyErr
+		}
+		if low == "unimail.exe" {
+			extractedMain = true
 		}
 	}
-	return dest, nil
+	if !extractedMain {
+		return fmt.Errorf("更新压缩包中未找到 UniMail.exe")
+	}
+	return nil
+}
+
+// StageUpdate downloads & verifies the update silently in background so restarting applies it in ~2 seconds.
+// Installed copies stage the verified NSIS Setup.exe (run with /S); portable copies stage extracted binaries from portableUrl.
+func StageUpdate(ctx context.Context, rel UpdateRelease) (stagedPath string, isPortable bool, err error) {
+	stageRoot := filepath.Join(os.TempDir(), "UniMail-Updates")
+	usePortable := runtime.GOOS == "windows" && !isInstalledCopy() && strings.TrimSpace(rel.PortableURL) != ""
+
+	if usePortable {
+		zipDest := filepath.Join(stageRoot, fmt.Sprintf("UniMail-%s-windows-x64.zip", rel.Version))
+		if err := downloadFileWithSHA256(ctx, rel.PortableURL, zipDest, ""); err != nil {
+			return "", false, err
+		}
+		binDir := filepath.Join(stageRoot, fmt.Sprintf("portable-%s", rel.Version))
+		if err := extractPortableBinaries(zipDest, binDir); err != nil {
+			return "", false, err
+		}
+		return binDir, true, nil
+	}
+
+	fileName := filepath.Base(rel.DownloadURL)
+	if fileName == "" || fileName == "." || fileName == "/" {
+		fileName = fmt.Sprintf("UniMail-%s-Setup.exe", rel.Version)
+	}
+	dest := filepath.Join(stageRoot, fileName)
+	if err := downloadFileWithSHA256(ctx, rel.DownloadURL, dest, rel.SHA256); err != nil {
+		return "", false, err
+	}
+	return dest, false, nil
+}
+
+// ApplyStagedUpdate launches a silent, zero-wizard in-place replacement that automatically restarts UniMail.
+func ApplyStagedUpdate(stagedPath string, isPortable bool) error {
+	if isPortable {
+		exe, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		targetDir := filepath.Dir(exe)
+		pid := os.Getpid()
+		batPath := filepath.Join(os.TempDir(), fmt.Sprintf("unimail-portable-update-%d.cmd", pid))
+		script := fmt.Sprintf("@echo off\r\n"+
+			"setlocal\r\n"+
+			"set PID=%d\r\n"+
+			"set SRC=%s\r\n"+
+			"set DST=%s\r\n"+
+			"set EXE=%s\r\n"+
+			":waitloop\r\n"+
+			"tasklist /FI \"PID eq %%PID%%\" 2>NUL | find /I \"%%PID%%\" >NUL\r\n"+
+			"if not errorlevel 1 (\r\n"+
+			"  ping -n 1 -w 300 127.0.0.1 >NUL\r\n"+
+			"  goto waitloop\r\n"+
+			")\r\n"+
+			"copy /Y \"%%SRC%%\\UniMail.exe\" \"%%DST%%\\UniMail.exe\" >NUL\r\n"+
+			"if exist \"%%SRC%%\\unimail-mcp.exe\" copy /Y \"%%SRC%%\\unimail-mcp.exe\" \"%%DST%%\\unimail-mcp.exe\" >NUL\r\n"+
+			"start \"\" \"%%EXE%%\"\r\n"+
+			"rmdir /S /Q \"%%SRC%%\" >NUL 2>&1\r\n"+
+			"del \"%%~f0\" >NUL 2>&1\r\n",
+			pid, stagedPath, targetDir, exe,
+		)
+		if err := os.WriteFile(batPath, []byte(script), 0o755); err != nil {
+			return err
+		}
+		cmd := exec.Command("cmd", "/C", batPath)
+		hideConsoleWindow(cmd)
+		return cmd.Start()
+	}
+
+	if strings.HasSuffix(strings.ToLower(stagedPath), ".exe") {
+		// Launch NSIS silently (/S) — zero wizard, zero UAC, .onInstSuccess relaunches UniMail.exe automatically!
+		cmd := exec.Command(stagedPath, "/S")
+		hideConsoleWindow(cmd)
+		if err := cmd.Start(); err != nil {
+			return fmt.Errorf("启动静默更新程序失败: %w", err)
+		}
+	}
+	return nil
+}
+
+// DownloadAndLaunchInstaller keeps backwards compatibility while upgrading to silent /S self-update + auto-restart.
+func DownloadAndLaunchInstaller(ctx context.Context, downloadURL, expectedSHA256 string) (string, error) {
+	rel := UpdateRelease{
+		Version:     "latest",
+		DownloadURL: downloadURL,
+		SHA256:      expectedSHA256,
+	}
+	stagedPath, isPortable, err := StageUpdate(ctx, rel)
+	if err != nil {
+		return "", err
+	}
+	if err := ApplyStagedUpdate(stagedPath, isPortable); err != nil {
+		return stagedPath, err
+	}
+	return stagedPath, nil
 }

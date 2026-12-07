@@ -1,10 +1,10 @@
-; UniMail for Windows v3.8.0 Official NSIS Setup Wizard (bundles UniMail.exe + unimail-mcp.exe)
+; UniMail for Windows v3.8.1 Official NSIS Setup Wizard (bundles UniMail.exe + unimail-mcp.exe)
 Unicode True
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
 
-Name "UniMail 3.8.0"
-OutFile "../../../dist/UniMail-3.8.0-Setup.exe"
+Name "UniMail 3.8.1"
+OutFile "../../../dist/UniMail-3.8.1-Setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\UniMail"
 InstallDirRegKey HKCU "Software\UniMail" "InstallDir"
 RequestExecutionLevel user
@@ -40,10 +40,16 @@ Function .onInit
   ${EndIf}
 FunctionEnd
 
+Function .onInstSuccess
+  ; When invoked silently (/S) by UniMail's in-app self-updater, relaunch automatically after swapping binaries
+  IfSilent 0 +2
+    Exec '"$INSTDIR\UniMail.exe"'
+FunctionEnd
+
 Section "UniMail & MCP Server" SecCore
   ; Gracefully close any background/tray UniMail.exe before overwriting binaries
   nsExec::ExecToLog 'taskkill /F /IM UniMail.exe'
-  Sleep 450
+  Sleep 600
 
   SetOutPath "$INSTDIR"
   File "../../../dist/windows-amd64/UniMail.exe"
@@ -58,7 +64,7 @@ Section "UniMail & MCP Server" SecCore
   CreateShortcut "$DESKTOP\UniMail.lnk" "$INSTDIR\UniMail.exe" "" "$INSTDIR\UniMail.exe" 0
 
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\UniMail" "DisplayName" "UniMail"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\UniMail" "DisplayVersion" "3.8.0"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\UniMail" "DisplayVersion" "3.8.1"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\UniMail" "Publisher" "UniMail"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\UniMail" "DisplayIcon" "$INSTDIR\UniMail.exe"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\UniMail" "UninstallString" '"$INSTDIR\Uninstall.exe"'

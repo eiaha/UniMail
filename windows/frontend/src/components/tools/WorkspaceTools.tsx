@@ -980,7 +980,7 @@ const HelpCenterTool: React.FC<{ onToast: (m: string) => void }> = ({ onToast })
                 setInstalling(true);
                 try {
                   await api.downloadAndInstallUpdate(pendingRelease.downloadUrl, pendingRelease.sha256 ?? '');
-                  onToast(t('更新包下载并校验完成，正在启动安装向导…'));
+                  onToast(tr('正在静默原地更新并自动重启 UniMail…', 'Applying update & restarting UniMail…', 'アップデートを適用して再起動中…'));
                 } catch (e) {
                   onToast(tr(`更新失败：${String(e)}`, `Update failed: ${String(e)}`, `アップデート失敗：${String(e)}`));
                 } finally {
@@ -989,8 +989,8 @@ const HelpCenterTool: React.FC<{ onToast: (m: string) => void }> = ({ onToast })
               }}
             >
               {installing
-                ? t('正在下载…')
-                : tr(`下载并安装 v${pendingRelease.version}`, `Download & Install v${pendingRelease.version}`, `v${pendingRelease.version} をダウンロードしてインストール`)}
+                ? tr('正在重启更新…', 'Restarting…', '再起動中…')
+                : tr(`更新并重启至 v${pendingRelease.version}`, `Update & Restart to v${pendingRelease.version}`, `v${pendingRelease.version} に更新して再起動`)}
             </button>
           )}
         </div>

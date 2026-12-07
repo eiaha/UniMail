@@ -313,17 +313,27 @@ struct HelpCenterView: View {
                         }
                         Spacer()
                         if AppUpdateService.shared.availableUpdate != nil {
+                            let ready = AppUpdateService.shared.isReadyToRestart
                             Button {
                                 Task { await AppUpdateService.shared.downloadAndInstallUpdate() }
                             } label: {
-                                Text(AppUpdateService.shared.isDownloading ? L("下载中…") : L("下载并安装"))
+                                Text(
+                                    AppUpdateService.shared.isApplyingUpdate
+                                        ? L("正在重启…", en: "Restarting…", ja: "再起動中…")
+                                        : AppUpdateService.shared.isDownloading
+                                            ? L("后台下载中…", en: "Downloading…", ja: "ダウンロード中…")
+                                            : ready
+                                                ? L("立即重启更新", en: "Restart to Update", ja: "再起動して更新")
+                                                : L("更新并重启", en: "Update & Restart", ja: "更新して再起動")
+                                )
                                     .font(.system(size: 12, weight: .semibold))
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 6)
-                                    .background(Color.accentColor, in: Capsule())
+                                    .background(ready ? Color.green : Color.accentColor, in: Capsule())
                                     .foregroundStyle(.white)
                             }
                             .buttonStyle(.plain)
+                            .disabled(AppUpdateService.shared.isDownloading || AppUpdateService.shared.isApplyingUpdate)
                         }
                         Button {
                             Task { await AppUpdateService.shared.checkForUpdates(manual: true) }

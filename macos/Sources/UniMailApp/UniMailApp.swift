@@ -21,6 +21,10 @@ struct UniMailApp: App {
                     }
                     await viewModel.bootstrap()
                     appDelegate.flushPendingURLs()
+                    AppUpdateService.shared.onRequestQuit = {
+                        appDelegate.forceQuit = true
+                        NSApplication.shared.terminate(nil)
+                    }
                     AppUpdateService.shared.startAutomaticChecks()
                     if let snapshotDir = ProcessInfo.processInfo.environment["UNIMAIL_SNAPSHOT_DIR"],
                        !snapshotDir.isEmpty {

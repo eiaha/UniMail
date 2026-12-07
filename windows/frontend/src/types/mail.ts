@@ -276,6 +276,7 @@ export interface UpdateCheckResult {
   currentBuild: number;
   release?: UpdateRelease;
   message: string;
+  readyToRestart?: boolean;
 }
 
 export interface BootstrapPayload {

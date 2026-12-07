@@ -144,6 +144,7 @@ export const api = {
   openDataFolder: () => invoke<void>('OpenDataFolder'),
   getMCPInfo: () => invoke<MCPInfo>('GetMCPInfo'),
   checkForUpdates: () => invoke<UpdateCheckResult>('CheckForUpdates'),
+  applyStagedUpdateAndRestart: () => invoke<void>('ApplyStagedUpdateAndRestart'),
   downloadAndInstallUpdate: (downloadUrl: string, expectedSha256: string) =>
     invoke<string>('DownloadAndInstallUpdate', downloadUrl, expectedSha256),
 };

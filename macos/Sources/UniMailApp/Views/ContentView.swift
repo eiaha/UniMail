@@ -25,10 +25,15 @@ struct ContentView: View {
 
                 if let release = AppUpdateService.shared.availableUpdate,
                    !AppUpdateService.shared.dismissedBanner {
+                    let ready = AppUpdateService.shared.isReadyToRestart
                     HStack(spacing: 10) {
-                        Image(systemName: "arrow.down.circle.fill")
-                            .foregroundStyle(Color.accentColor)
-                        Text(L("发现新版本 UniMail v\(release.version)", en: "New version available: UniMail v\(release.version)", ja: "新バージョン UniMail v\(release.version) が利用可能"))
+                        Image(systemName: ready ? "sparkles" : "arrow.down.circle.fill")
+                            .foregroundStyle(ready ? Color.green : Color.accentColor)
+                        Text(
+                            ready
+                                ? L("UniMail v\(release.version) 已下载就绪，重启即可生效", en: "UniMail v\(release.version) ready — restart to update", ja: "UniMail v\(release.version) 準備完了（再起動で適用）")
+                                : L("发现新版本 UniMail v\(release.version)", en: "New version available: UniMail v\(release.version)", ja: "新バージョン UniMail v\(release.version) が利用可能")
+                        )
                             .font(.system(size: 12.5, weight: .semibold))
                         if let notes = release.notes, !notes.isEmpty {
                             Text(notes)
@@ -40,15 +45,23 @@ struct ContentView: View {
                         Button {
                             Task { await AppUpdateService.shared.downloadAndInstallUpdate() }
                         } label: {
-                            Text(AppUpdateService.shared.isDownloading ? L("正在下载…") : L("下载并安装"))
+                            Text(
+                                AppUpdateService.shared.isApplyingUpdate
+                                    ? L("正在重启更新…", en: "Restarting…", ja: "再起動中…")
+                                    : AppUpdateService.shared.isDownloading
+                                        ? L("后台下载中…", en: "Downloading…", ja: "ダウンロード中…")
+                                        : ready
+                                            ? L("立即重启更新", en: "Restart to Update", ja: "再起動して更新")
+                                            : L("更新并重启", en: "Update & Restart", ja: "更新して再起動")
+                            )
                                 .font(.system(size: 11.5, weight: .semibold))
-                                .padding(.horizontal, 10)
+                                .padding(.horizontal, 11)
                                 .padding(.vertical, 4)
-                                .background(Color.accentColor, in: Capsule())
+                                .background(ready ? Color.green : Color.accentColor, in: Capsule())
                                 .foregroundStyle(.white)
                         }
                         .buttonStyle(.plain)
-                        .disabled(AppUpdateService.shared.isDownloading)
+                        .disabled(AppUpdateService.shared.isDownloading || AppUpdateService.shared.isApplyingUpdate)
 
                         Button {
                             AppUpdateService.shared.dismissedBanner = true
@@ -61,7 +74,7 @@ struct ContentView: View {
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 7)
-                    .background(Color.accentColor.opacity(0.09))
+                    .background((ready ? Color.green : Color.accentColor).opacity(0.09))
                     Divider()
                 }
 

@@ -261,6 +261,10 @@ export const App: React.FC = () => {
       const res = payload as UpdateCheckResult;
       if (res?.hasUpdate) setUpdateResult(res);
     });
+    const unsubReady = window.runtime?.EventsOn?.('app:update-ready', (payload: unknown) => {
+      const res = payload as UpdateCheckResult;
+      if (res?.hasUpdate) setUpdateResult({ ...res, readyToRestart: true });
+    });
     const unsub3 = window.runtime?.EventsOn?.('app:update-checked', (payload: unknown) => {
       const res = payload as UpdateCheckResult;
       if (res && !res.hasUpdate) {
@@ -279,6 +283,7 @@ export const App: React.FC = () => {
       if (typeof unsubArrivals === 'function') unsubArrivals();
       if (typeof unsubCompose === 'function') unsubCompose();
       if (typeof unsub2 === 'function') unsub2();
+      if (typeof unsubReady === 'function') unsubReady();
       if (typeof unsub3 === 'function') unsub3();
     };
   }, [refreshBootstrap, refreshMessages, showToast, tr, boot]);
@@ -1145,12 +1150,12 @@ export const App: React.FC = () => {
         </div>
       </header>
 
-      {/* Auto-Update Banner */}
+      {/* Auto-Update Banner (Silent Background Staging -> 1-Click Restart to Update) */}
       {updateResult?.hasUpdate && updateResult.release && (
         <div
           style={{
             padding: '7px 16px',
-            background: 'var(--accent-soft)',
+            background: updateResult.readyToRestart ? 'rgba(22, 163, 74, 0.12)' : 'var(--accent-soft)',
             borderBottom: '1px solid var(--hairline)',
             display: 'flex',
             alignItems: 'center',
@@ -1160,13 +1165,19 @@ export const App: React.FC = () => {
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-            <ArrowDownCircle size={15} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+            <ArrowDownCircle size={15} style={{ color: updateResult.readyToRestart ? '#16a34a' : 'var(--accent)', flexShrink: 0 }} />
             <strong>
-              {tr(
-                `发现新版本 UniMail v${updateResult.release.version}`,
-                `New version available: UniMail v${updateResult.release.version}`,
-                `新バージョン利用可能：UniMail v${updateResult.release.version}`,
-              )}
+              {updateResult.readyToRestart
+                ? tr(
+                    `UniMail v${updateResult.release.version} 已下载就绪，重启即可生效`,
+                    `UniMail v${updateResult.release.version} ready — restart to update`,
+                    `UniMail v${updateResult.release.version} 準備完了（再起動で更新）`,
+                  )
+                : tr(
+                    `发现新版本 UniMail v${updateResult.release.version}（正在后台下载…）`,
+                    `Downloading UniMail v${updateResult.release.version} in background…`,
+                    `新バージョン UniMail v${updateResult.release.version} をダウンロード中…`,
+                  )}
             </strong>
             {updateResult.release.notes && (
               <span style={{ color: 'var(--ink-2)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -1178,14 +1189,26 @@ export const App: React.FC = () => {
             <button
               type="button"
               className="btn btn-primary"
-              style={{ padding: '3px 12px', fontSize: 12 }}
+              style={{
+                padding: '3px 12px',
+                fontSize: 12,
+                background: updateResult.readyToRestart ? '#16a34a' : undefined,
+              }}
               disabled={downloadingUpdate}
               onClick={async () => {
                 setDownloadingUpdate(true);
-                showToast(t('正在后台下载更新包并校验 SHA-256…'));
+                showToast(
+                  updateResult.readyToRestart
+                    ? tr('正在静默更新并自动重启 UniMail…', 'Applying update & restarting UniMail…', '更新を適用して再起動中…')
+                    : t('正在后台下载更新包并校验 SHA-256…'),
+                );
                 try {
-                  await api.downloadAndInstallUpdate(updateResult.release!.downloadUrl, updateResult.release!.sha256 ?? '');
-                  showToast(t('下载完成，正在启动安装向导…'));
+                  if (updateResult.readyToRestart) {
+                    await api.applyStagedUpdateAndRestart();
+                  } else {
+                    await api.downloadAndInstallUpdate(updateResult.release!.downloadUrl, updateResult.release!.sha256 ?? '');
+                  }
+                  showToast(tr('正在自动重启以完成更新…', 'Restarting UniMail to finish update…', '再起動して更新を完了します…'));
                 } catch (e) {
                   showToast(tr(`自动更新失败：${String(e)}`, `Auto-update failed: ${String(e)}`, `自動アップデート失敗：${String(e)}`));
                 } finally {
@@ -1193,7 +1216,11 @@ export const App: React.FC = () => {
                 }
               }}
             >
-              {downloadingUpdate ? t('下载中…') : t('一键下载并安装')}
+              {downloadingUpdate
+                ? tr('正在重启更新…', 'Restarting…', '再起動中…')
+                : updateResult.readyToRestart
+                  ? tr('立即重启更新', 'Restart to Update', '再起動して更新')
+                  : tr('更新并重启', 'Update & Restart', '更新して再起動')}
             </button>
             <button type="button" className="btn-icon" style={{ width: 22, height: 22 }} onClick={() => setUpdateResult(null)} title={t('稍后提醒')}>
               <X size={13} />

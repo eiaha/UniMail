@@ -2150,6 +2150,13 @@ final class UniMailCoreTests: XCTestCase {
         let pwdErr = IMAPError.authenticationFailed("NO Login failed")
         XCTAssertTrue(pwdErr.localizedDescription.contains("授权码/专用密码"))
         XCTAssertFalse(MailSyncEngine.isRetryableXOAuth2Error(pwdErr))
+
+        let msByHost = MailAccount(displayName: "O", emailAddress: "a@outlook.com", providerId: "custom", imapHost: "outlook.office365.com", smtpHost: "smtp.office365.com")
+        let msById = MailAccount(displayName: "O2", emailAddress: "b@corp.com", providerId: "outlook", imapHost: "mail.corp.com", smtpHost: "mail.corp.com")
+        let gmailAcc = MailAccount(displayName: "G", emailAddress: "c@gmail.com", providerId: "gmail", imapHost: "imap.gmail.com", smtpHost: "smtp.gmail.com")
+        XCTAssertTrue(MailSyncEngine.isMicrosoftIMAPAccount(msByHost))
+        XCTAssertTrue(MailSyncEngine.isMicrosoftIMAPAccount(msById))
+        XCTAssertFalse(MailSyncEngine.isMicrosoftIMAPAccount(gmailAcc))
     }
 }
 

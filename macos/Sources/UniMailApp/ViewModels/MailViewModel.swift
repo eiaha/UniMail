@@ -339,6 +339,7 @@ final class MailViewModel {
 
     // Activity & sheets
     var syncingAccountIds: Set<UUID> = []
+    private var consecutiveOutlookBusyFailures: [UUID: Int] = [:]
     var isLoadingDetail: Bool = false
     var isLoadingOlderMessages: Bool = false
     var showingAddAccount: Bool = false
@@ -1688,6 +1689,7 @@ final class MailViewModel {
 
         do {
             let outcome = try await engine.syncAccount(account)
+            consecutiveOutlookBusyFailures[account.id] = 0
             if reloadAfterSync || !outcome.newUnreadInboxMessages.isEmpty {
                 await reloadAll(refreshContacts: false)
             }
@@ -1709,7 +1711,24 @@ final class MailViewModel {
             if reloadAfterSync {
                 await reloadAll(refreshContacts: false)
             }
-            if !silent {
+            let isOutlookTransient = error.localizedDescription.lowercased().contains("user is authenticated but not connected")
+            if isOutlookTransient {
+                let nextCount = (consecutiveOutlookBusyFailures[account.id] ?? 0) + 1
+                consecutiveOutlookBusyFailures[account.id] = nextCount
+                if !silent {
+                    // During multi-account "Sync All" (`!reloadAfterSync`), avoid alarming red alerts on a 1st transient Microsoft throttle
+                    if !reloadAfterSync && nextCount < 2 {
+                        showBanner(
+                            L("\(account.displayName) 微软服务器正忙，稍后将自动重试",
+                              en: "\(account.displayName): Microsoft server is busy, will retry automatically",
+                              ja: "\(account.displayName)：Microsoft サーバーが混雑しています（後ほど自動再試行します）"),
+                            isError: false
+                        )
+                    } else {
+                        showBanner("\(account.displayName) 同步失败：\(error.localizedDescription)", isError: true)
+                    }
+                }
+            } else if !silent {
                 showBanner("\(account.displayName) 同步失败：\(error.localizedDescription)", isError: true)
             }
         }

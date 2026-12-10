@@ -31,10 +31,82 @@ public actor MailSyncEngine {
     public let store: MailStore
     public let secretStore: SecretStore
     private var activeSyncTasks: [UUID: Task<SyncAccountOutcome, Error>] = [:]
+    // Strict single-connection gate for Microsoft Outlook/Office 365 accounts:
+    // Live testing confirmed Exchange Online rejects concurrent IMAP sessions with
+    // `NO User is authenticated but not connected.` (0% success under concurrency vs high success serialized).
+    private var microsoftGateLocked: Set<UUID> = []
+    private var microsoftGateWaiters: [UUID: [CheckedContinuation<Void, Never>]] = [:]
+    private var activeIdleClients: [UUID: IMAPClient] = [:]
+    private var preemptedIdleAccounts: Set<UUID> = []
 
     public init(store: MailStore, secretStore: SecretStore) {
         self.store = store
         self.secretStore = secretStore
+    }
+
+    public static func isMicrosoftIMAPAccount(_ account: MailAccount) -> Bool {
+        let pid = account.providerId.lowercased()
+        if pid == "outlook" || pid == "office365" || pid == "microsoft" || pid == "hotmail" || pid == "live" {
+            return true
+        }
+        let host = account.imapHost.lowercased()
+        return host.contains("office365.com")
+            || host.contains("outlook.com")
+            || host.contains("hotmail.com")
+            || host.contains("live.com")
+    }
+
+    private func acquireMicrosoftGate(for accountId: UUID) async {
+        while microsoftGateLocked.contains(accountId) {
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                microsoftGateWaiters[accountId, default: []].append(cont)
+            }
+        }
+        microsoftGateLocked.insert(accountId)
+    }
+
+    private func releaseMicrosoftGate(for accountId: UUID) {
+        microsoftGateLocked.remove(accountId)
+        if var waiters = microsoftGateWaiters[accountId], !waiters.isEmpty {
+            let next = waiters.removeFirst()
+            if waiters.isEmpty {
+                microsoftGateWaiters.removeValue(forKey: accountId)
+            } else {
+                microsoftGateWaiters[accountId] = waiters
+            }
+            next.resume()
+        }
+    }
+
+    private func waitUntilMicrosoftGateFree(for accountId: UUID) async {
+        while microsoftGateLocked.contains(accountId) && !Task.isCancelled {
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                microsoftGateWaiters[accountId, default: []].append(cont)
+            }
+        }
+    }
+
+    private func preemptMicrosoftIdleIfActive(for accountId: UUID) async {
+        guard let idleClient = activeIdleClients.removeValue(forKey: accountId) else { return }
+        preemptedIdleAccounts.insert(accountId)
+        await idleClient.closeImmediately()
+        // Brief cool-down so Exchange Online releases the closed IDLE session slot before foreground connect
+        try? await Task.sleep(for: .milliseconds(350))
+    }
+
+    /// Runs an IMAP operation under a strict per-account single-connection gate for Microsoft Outlook/Office 365
+    /// accounts (preempting IDLE first so no two IMAP sockets ever overlap on Exchange Online).
+    private func withMicrosoftSerialGate<T>(
+        for account: MailAccount,
+        _ operation: () async throws -> T
+    ) async throws -> T {
+        guard Self.isMicrosoftIMAPAccount(account) else {
+            return try await operation()
+        }
+        await acquireMicrosoftGate(for: account.id)
+        defer { releaseMicrosoftGate(for: account.id) }
+        await preemptMicrosoftIdleIfActive(for: account.id)
+        return try await operation()
     }
 
     // MARK: - Unified Dual-Auth Helpers (Password + OAuth 2.0 XOAUTH2)
@@ -138,10 +210,11 @@ public actor MailSyncEngine {
             }
 
             // Exchange Online (outlook.office365.com) periodically returns transient
-            // `NO User is authenticated but not connected.` due to edge token invalidation,
-            // backend mailbox proxy routing hiccups, or truncated refresh scopes.
-            // Open a fresh TLS connection after a short backoff and force-refresh the OAuth token.
-            try await Task.sleep(for: .milliseconds(1200))
+            // `NO User is authenticated but not connected.` due to backend mailbox routing hiccups,
+            // short-term session throttling, or truncated refresh scopes.
+            // Refresh the OAuth token ONCE, then reuse it across up to 4 fresh TLS sockets with
+            // progressive backoff (5 total attempts) without hammering Microsoft's token endpoint.
+            try await Task.sleep(for: .milliseconds(1000))
             try Task.checkCancellation()
 
             let primaryUser = oauthAuthUsername(for: account)
@@ -159,49 +232,39 @@ public actor MailSyncEngine {
                 return tokenEmail
             }()
 
-            let retry1Client = IMAPClient(
-                host: account.imapHost,
-                port: account.imapPort,
-                security: account.imapSecurity,
-                timeout: timeout
-            )
-            do {
-                try await retry1Client.connect()
-                try await retry1Client.authenticateXOAuth2(
-                    username: alternateUser ?? primaryUser,
-                    accessToken: freshToken,
-                    sendIMAPID: account.requiresIMAPID
+            // Attempts 2..5 (retry delays before attempts 3, 4, 5)
+            let retryBackoffsMs: [Int] = [0, 1800, 2600, 3500]
+            var lastError: Error = error
+            for (idx, delayMs) in retryBackoffsMs.enumerated() {
+                if delayMs > 0 {
+                    try await Task.sleep(for: .milliseconds(delayMs))
+                    try Task.checkCancellation()
+                }
+                let attemptUser = (idx == 0 ? (alternateUser ?? primaryUser) : primaryUser)
+                let retryClient = IMAPClient(
+                    host: account.imapHost,
+                    port: account.imapPort,
+                    security: account.imapSecurity,
+                    timeout: timeout
                 )
-                return retry1Client
-            } catch {
-                await retry1Client.closeImmediately()
-                guard Self.isOutlookNotConnectedError(error) else {
-                    throw error
+                do {
+                    try await retryClient.connect()
+                    try await retryClient.authenticateXOAuth2(
+                        username: attemptUser,
+                        accessToken: freshToken,
+                        sendIMAPID: account.requiresIMAPID
+                    )
+                    return retryClient
+                } catch {
+                    await retryClient.closeImmediately()
+                    lastError = error
+                    // Only continue retrying on transient Exchange Online `not connected` rejections
+                    guard Self.isOutlookNotConnectedError(error) else {
+                        throw error
+                    }
                 }
             }
-
-            // One final attempt on a brand-new TLS socket for transient Exchange Online proxy errors
-            try await Task.sleep(for: .milliseconds(2200))
-            try Task.checkCancellation()
-
-            let retry2Client = IMAPClient(
-                host: account.imapHost,
-                port: account.imapPort,
-                security: account.imapSecurity,
-                timeout: timeout
-            )
-            do {
-                try await retry2Client.connect()
-                try await retry2Client.authenticateXOAuth2(
-                    username: primaryUser,
-                    accessToken: freshToken,
-                    sendIMAPID: account.requiresIMAPID
-                )
-                return retry2Client
-            } catch {
-                await retry2Client.closeImmediately()
-                throw error
-            }
+            throw lastError
         }
     }
 
@@ -360,15 +423,16 @@ public actor MailSyncEngine {
             return SyncAccountOutcome(newUnreadInboxMessages: [], syncedFolderCount: 0)
         }
 
-        var client: IMAPClient?
-        var workingAccount = account
-        var newlyArrivedUnreadInbox: [MailMessage] = []
-        var syncedFolderCount = 0
-        do {
-            let connected = try await connectAndAuthenticateIMAP(account: account, timeout: 25)
-            client = connected
+        return try await withMicrosoftSerialGate(for: account) {
+            var client: IMAPClient?
+            var workingAccount = account
+            var newlyArrivedUnreadInbox: [MailMessage] = []
+            var syncedFolderCount = 0
+            do {
+                let connected = try await connectAndAuthenticateIMAP(account: account, timeout: 25)
+                client = connected
 
-            let mailboxes = try await connected.listMailboxes()
+                let mailboxes = try await connected.listMailboxes()
             let existingFolders = try await store.fetchFolders(accountId: account.id)
             let existingByImap = Dictionary(uniqueKeysWithValues: existingFolders.map { ($0.imapName, $0) })
 
@@ -562,16 +626,18 @@ public actor MailSyncEngine {
             try? await store.upsertAccount(workingAccount)
             throw error
         }
+        }
     }
 
     /// On-demand sync for ANY specific folder (including custom folders, Junk, Trash, Archive).
     @discardableResult
     public func syncFolder(_ folder: MailFolder, account: MailAccount, maxMessages: Int = 35) async throws -> Int {
         guard !account.isDemo else { return 0 }
-        let client = try await connectAndAuthenticateIMAP(account: account, timeout: 25)
-        do {
-            var updatedFolder = folder
-            let status = try await client.examine(mailbox: folder.imapName)
+        return try await withMicrosoftSerialGate(for: account) {
+            let client = try await connectAndAuthenticateIMAP(account: account, timeout: 25)
+            do {
+                var updatedFolder = folder
+                let status = try await client.examine(mailbox: folder.imapName)
             // Handle IMAP UIDVALIDITY reset cleanly (purge stale UIDs from old epoch)
             if updatedFolder.uidValidity != 0 && status.uidValidity != 0 && updatedFolder.uidValidity != status.uidValidity {
                 try await store.resetFolderForUIDValidityChange(folderId: updatedFolder.id, newUIDValidity: status.uidValidity)
@@ -645,6 +711,7 @@ public actor MailSyncEngine {
             await client.closeImmediately()
             throw error
         }
+        }
     }
 
     /// Paginates older historical messages strictly before the lowest synced UID in a folder.
@@ -655,25 +722,27 @@ public actor MailSyncEngine {
             return 0
         }
 
-        let client = try await connectAndAuthenticateIMAP(account: account, timeout: 25)
-        do {
-            _ = try await client.examine(mailbox: folder.imapName)
+        return try await withMicrosoftSerialGate(for: account) {
+            let client = try await connectAndAuthenticateIMAP(account: account, timeout: 25)
+            do {
+                _ = try await client.examine(mailbox: folder.imapName)
 
-            let olderUIDs = try await client.searchOlderUIDs(beforeUID: lowest)
-            let batchUIDs = Array(olderUIDs.suffix(pageSize))
-            guard !batchUIDs.isEmpty else {
+                let olderUIDs = try await client.searchOlderUIDs(beforeUID: lowest)
+                let batchUIDs = Array(olderUIDs.suffix(pageSize))
+                guard !batchUIDs.isEmpty else {
+                    await client.logout()
+                    return 0
+                }
+
+                let fetched = try await client.fetchHeaders(uids: batchUIDs)
                 await client.logout()
-                return 0
+                let parsedMessages = parseHeaderBatch(fetched, accountId: account.id, folder: folder)
+                try await store.upsertMessages(parsedMessages)
+                return parsedMessages.count
+            } catch {
+                await client.closeImmediately()
+                throw error
             }
-
-            let fetched = try await client.fetchHeaders(uids: batchUIDs)
-            await client.logout()
-            let parsedMessages = parseHeaderBatch(fetched, accountId: account.id, folder: folder)
-            try await store.upsertMessages(parsedMessages)
-            return parsedMessages.count
-        } catch {
-            await client.closeImmediately()
-            throw error
         }
     }
 
@@ -719,38 +788,40 @@ public actor MailSyncEngine {
         }
         guard existing.uid > 0, let folder else { return existing }
 
-        let client = try await connectAndAuthenticateIMAP(account: account, timeout: 25)
-        do {
-            _ = try await client.examine(mailbox: folder.imapName)
+        return try await withMicrosoftSerialGate(for: account) {
+            let client = try await connectAndAuthenticateIMAP(account: account, timeout: 25)
+            do {
+                _ = try await client.examine(mailbox: folder.imapName)
 
-            guard let full = try await client.fetchFullMessage(uid: existing.uid),
-                  full.uid == existing.uid,
-                  !full.rawData.isEmpty else {
+                guard let full = try await client.fetchFullMessage(uid: existing.uid),
+                      full.uid == existing.uid,
+                      !full.rawData.isEmpty else {
+                    await client.logout()
+                    return existing
+                }
                 await client.logout()
-                return existing
+
+                let parsed = MIMEParser.parse(rawData: full.rawData, messageId: existing.id)
+                let nonInlineAttachments = parsed.attachments.filter { !$0.isInline }
+
+                let updated = try await store.updateMessageBody(
+                    id: existing.id,
+                    subject: parsed.subject,
+                    from: parsed.from,
+                    to: parsed.to,
+                    cc: parsed.cc,
+                    snippet: parsed.snippet,
+                    textBody: parsed.textBody,
+                    htmlBody: parsed.htmlBody,
+                    hasAttachments: !nonInlineAttachments.isEmpty,
+                    attachments: parsed.attachments,
+                    readReceiptTo: parsed.readReceiptTo ?? existing.readReceiptTo
+                )
+                return updated ?? existing
+            } catch {
+                await client.closeImmediately()
+                throw error
             }
-            await client.logout()
-
-            let parsed = MIMEParser.parse(rawData: full.rawData, messageId: existing.id)
-            let nonInlineAttachments = parsed.attachments.filter { !$0.isInline }
-
-            let updated = try await store.updateMessageBody(
-                id: existing.id,
-                subject: parsed.subject,
-                from: parsed.from,
-                to: parsed.to,
-                cc: parsed.cc,
-                snippet: parsed.snippet,
-                textBody: parsed.textBody,
-                htmlBody: parsed.htmlBody,
-                hasAttachments: !nonInlineAttachments.isEmpty,
-                attachments: parsed.attachments,
-                readReceiptTo: parsed.readReceiptTo ?? existing.readReceiptTo
-            )
-            return updated ?? existing
-        } catch {
-            await client.closeImmediately()
-            throw error
         }
     }
 
@@ -765,21 +836,23 @@ public actor MailSyncEngine {
         let groupedByAccount = Dictionary(grouping: messages, by: \.accountId)
         for (accId, accMessages) in groupedByAccount {
             guard let acc = accountsById[accId], !acc.isDemo else { continue }
-            var client: IMAPClient?
-            do {
-                let connected = try await connectAndAuthenticateIMAP(account: acc)
-                client = connected
-                let byFolder = Dictionary(grouping: accMessages, by: \.folderId)
-                for (fid, folderMsgs) in byFolder {
-                    guard let folder = foldersById[fid] else { continue }
-                    _ = try await connected.select(mailbox: folder.imapName)
-                    for m in folderMsgs where m.uid > 0 {
-                        try? await connected.setSeen(uid: m.uid, isRead: isRead)
+            _ = try? await withMicrosoftSerialGate(for: acc) {
+                var client: IMAPClient?
+                do {
+                    let connected = try await connectAndAuthenticateIMAP(account: acc)
+                    client = connected
+                    let byFolder = Dictionary(grouping: accMessages, by: \.folderId)
+                    for (fid, folderMsgs) in byFolder {
+                        guard let folder = foldersById[fid] else { continue }
+                        _ = try await connected.select(mailbox: folder.imapName)
+                        for m in folderMsgs where m.uid > 0 {
+                            try? await connected.setSeen(uid: m.uid, isRead: isRead)
+                        }
                     }
+                    await connected.logout()
+                } catch {
+                    if let client { await client.logout() }
                 }
-                await connected.logout()
-            } catch {
-                if let client { await client.logout() }
             }
         }
     }
@@ -793,21 +866,23 @@ public actor MailSyncEngine {
         let groupedByAccount = Dictionary(grouping: messages, by: \.accountId)
         for (accId, accMessages) in groupedByAccount {
             guard let acc = accountsById[accId], !acc.isDemo else { continue }
-            var client: IMAPClient?
-            do {
-                let connected = try await connectAndAuthenticateIMAP(account: acc)
-                client = connected
-                let byFolder = Dictionary(grouping: accMessages, by: \.folderId)
-                for (fid, folderMsgs) in byFolder {
-                    guard let folder = foldersById[fid] else { continue }
-                    _ = try await connected.select(mailbox: folder.imapName)
-                    for m in folderMsgs where m.uid > 0 {
-                        try? await connected.setFlagged(uid: m.uid, isStarred: isStarred)
+            _ = try? await withMicrosoftSerialGate(for: acc) {
+                var client: IMAPClient?
+                do {
+                    let connected = try await connectAndAuthenticateIMAP(account: acc)
+                    client = connected
+                    let byFolder = Dictionary(grouping: accMessages, by: \.folderId)
+                    for (fid, folderMsgs) in byFolder {
+                        guard let folder = foldersById[fid] else { continue }
+                        _ = try await connected.select(mailbox: folder.imapName)
+                        for m in folderMsgs where m.uid > 0 {
+                            try? await connected.setFlagged(uid: m.uid, isStarred: isStarred)
+                        }
                     }
+                    await connected.logout()
+                } catch {
+                    if let client { await client.logout() }
                 }
-                await connected.logout()
-            } catch {
-                if let client { await client.logout() }
             }
         }
     }
@@ -821,22 +896,24 @@ public actor MailSyncEngine {
         let groupedByAccount = Dictionary(grouping: messages, by: \.accountId)
         for (accId, accMessages) in groupedByAccount {
             guard let acc = accountsById[accId], !acc.isDemo else { continue }
-            var client: IMAPClient?
-            do {
-                let connected = try await connectAndAuthenticateIMAP(account: acc)
-                client = connected
-                await connected.refreshCapabilities()
-                let byFolder = Dictionary(grouping: accMessages, by: \.folderId)
-                for (fid, folderMsgs) in byFolder {
-                    guard let folder = foldersById[fid] else { continue }
-                    let validUIDs = folderMsgs.map(\.uid).filter { $0 > 0 }
-                    guard !validUIDs.isEmpty else { continue }
-                    _ = try await connected.select(mailbox: folder.imapName)
-                    try? await connected.deleteMessages(uids: validUIDs)
+            _ = try? await withMicrosoftSerialGate(for: acc) {
+                var client: IMAPClient?
+                do {
+                    let connected = try await connectAndAuthenticateIMAP(account: acc)
+                    client = connected
+                    await connected.refreshCapabilities()
+                    let byFolder = Dictionary(grouping: accMessages, by: \.folderId)
+                    for (fid, folderMsgs) in byFolder {
+                        guard let folder = foldersById[fid] else { continue }
+                        let validUIDs = folderMsgs.map(\.uid).filter { $0 > 0 }
+                        guard !validUIDs.isEmpty else { continue }
+                        _ = try await connected.select(mailbox: folder.imapName)
+                        try? await connected.deleteMessages(uids: validUIDs)
+                    }
+                    await connected.logout()
+                } catch {
+                    if let client { await client.logout() }
                 }
-                await connected.logout()
-            } catch {
-                if let client { await client.logout() }
             }
         }
     }
@@ -848,15 +925,17 @@ public actor MailSyncEngine {
 
     public func pushRemoteRead(message: MailMessage, isRead: Bool, account: MailAccount, folder: MailFolder?) async {
         guard !account.isDemo, message.uid > 0, let folder else { return }
-        var client: IMAPClient?
-        do {
-            let connected = try await connectAndAuthenticateIMAP(account: account)
-            client = connected
-            _ = try await connected.select(mailbox: folder.imapName)
-            try await connected.setSeen(uid: message.uid, isRead: isRead)
-            await connected.logout()
-        } catch {
-            if let client { await client.logout() }
+        _ = try? await withMicrosoftSerialGate(for: account) {
+            var client: IMAPClient?
+            do {
+                let connected = try await connectAndAuthenticateIMAP(account: account)
+                client = connected
+                _ = try await connected.select(mailbox: folder.imapName)
+                try await connected.setSeen(uid: message.uid, isRead: isRead)
+                await connected.logout()
+            } catch {
+                if let client { await client.logout() }
+            }
         }
     }
 
@@ -867,15 +946,17 @@ public actor MailSyncEngine {
 
     public func pushRemoteStarred(message: MailMessage, isStarred: Bool, account: MailAccount, folder: MailFolder?) async {
         guard !account.isDemo, message.uid > 0, let folder else { return }
-        var client: IMAPClient?
-        do {
-            let connected = try await connectAndAuthenticateIMAP(account: account)
-            client = connected
-            _ = try await connected.select(mailbox: folder.imapName)
-            try await connected.setFlagged(uid: message.uid, isStarred: isStarred)
-            await connected.logout()
-        } catch {
-            if let client { await client.logout() }
+        _ = try? await withMicrosoftSerialGate(for: account) {
+            var client: IMAPClient?
+            do {
+                let connected = try await connectAndAuthenticateIMAP(account: account)
+                client = connected
+                _ = try await connected.select(mailbox: folder.imapName)
+                try await connected.setFlagged(uid: message.uid, isStarred: isStarred)
+                await connected.logout()
+            } catch {
+                if let client { await client.logout() }
+            }
         }
     }
 
@@ -886,15 +967,17 @@ public actor MailSyncEngine {
 
     public func pushRemoteDelete(message: MailMessage, account: MailAccount, folder: MailFolder?) async {
         guard !account.isDemo, message.uid > 0, let folder else { return }
-        var client: IMAPClient?
-        do {
-            let connected = try await connectAndAuthenticateIMAP(account: account)
-            client = connected
-            _ = try await connected.select(mailbox: folder.imapName)
-            try await connected.deleteMessage(uid: message.uid)
-            await connected.logout()
-        } catch {
-            if let client { await client.logout() }
+        _ = try? await withMicrosoftSerialGate(for: account) {
+            var client: IMAPClient?
+            do {
+                let connected = try await connectAndAuthenticateIMAP(account: account)
+                client = connected
+                _ = try await connected.select(mailbox: folder.imapName)
+                try await connected.deleteMessage(uid: message.uid)
+                await connected.logout()
+            } catch {
+                if let client { await client.logout() }
+            }
         }
     }
 
@@ -930,30 +1013,32 @@ public actor MailSyncEngine {
         for (accId, accMessages) in groupedByAccount {
             guard let acc = accountsById[accId], !acc.isDemo,
                   let archiveFolder = remoteArchiveFoldersByAccount[accId] else { continue }
-            var client: IMAPClient?
-            do {
-                let connected = try await connectAndAuthenticateIMAP(account: acc)
-                client = connected
-                await connected.refreshCapabilities()
-                // Ensure the destination Archive mailbox exists on the server before moving/copying
-                let remoteBoxes = (try? await connected.listMailboxes()) ?? []
-                let archiveExists = remoteBoxes.contains {
-                    $0.rawName.caseInsensitiveCompare(archiveFolder.imapName) == .orderedSame
+            _ = try? await withMicrosoftSerialGate(for: acc) {
+                var client: IMAPClient?
+                do {
+                    let connected = try await connectAndAuthenticateIMAP(account: acc)
+                    client = connected
+                    await connected.refreshCapabilities()
+                    // Ensure the destination Archive mailbox exists on the server before moving/copying
+                    let remoteBoxes = (try? await connected.listMailboxes()) ?? []
+                    let archiveExists = remoteBoxes.contains {
+                        $0.rawName.caseInsensitiveCompare(archiveFolder.imapName) == .orderedSame
+                    }
+                    if !archiveExists {
+                        _ = try? await connected.createMailbox(ModifiedUTF7.decode(archiveFolder.imapName))
+                    }
+                    let byFolder = Dictionary(grouping: accMessages, by: \.folderId)
+                    for (fid, folderMsgs) in byFolder {
+                        guard let srcFolder = foldersById[fid], srcFolder.id != archiveFolder.id else { continue }
+                        let validUIDs = folderMsgs.map(\.uid).filter { $0 > 0 }
+                        guard !validUIDs.isEmpty else { continue }
+                        _ = try await connected.select(mailbox: srcFolder.imapName)
+                        try? await connected.moveMessages(uids: validUIDs, to: archiveFolder.imapName)
+                    }
+                    await connected.logout()
+                } catch {
+                    if let client { await client.logout() }
                 }
-                if !archiveExists {
-                    _ = try? await connected.createMailbox(ModifiedUTF7.decode(archiveFolder.imapName))
-                }
-                let byFolder = Dictionary(grouping: accMessages, by: \.folderId)
-                for (fid, folderMsgs) in byFolder {
-                    guard let srcFolder = foldersById[fid], srcFolder.id != archiveFolder.id else { continue }
-                    let validUIDs = folderMsgs.map(\.uid).filter { $0 > 0 }
-                    guard !validUIDs.isEmpty else { continue }
-                    _ = try await connected.select(mailbox: srcFolder.imapName)
-                    try? await connected.moveMessages(uids: validUIDs, to: archiveFolder.imapName)
-                }
-                await connected.logout()
-            } catch {
-                if let client { await client.logout() }
             }
         }
     }
@@ -986,21 +1071,23 @@ public actor MailSyncEngine {
     ) async {
         guard !account.isDemo else { return }
         let byFolder = Dictionary(grouping: messages, by: \.folderId)
-        var client: IMAPClient?
-        do {
-            let connected = try await connectAndAuthenticateIMAP(account: account)
-            client = connected
-            await connected.refreshCapabilities()
-            for (fid, folderMsgs) in byFolder {
-                guard let srcFolder = foldersById[fid], srcFolder.id != destinationFolder.id else { continue }
-                let validUIDs = folderMsgs.map(\.uid).filter { $0 > 0 }
-                guard !validUIDs.isEmpty else { continue }
-                _ = try await connected.select(mailbox: srcFolder.imapName)
-                try? await connected.moveMessages(uids: validUIDs, to: destinationFolder.imapName)
+        _ = try? await withMicrosoftSerialGate(for: account) {
+            var client: IMAPClient?
+            do {
+                let connected = try await connectAndAuthenticateIMAP(account: account)
+                client = connected
+                await connected.refreshCapabilities()
+                for (fid, folderMsgs) in byFolder {
+                    guard let srcFolder = foldersById[fid], srcFolder.id != destinationFolder.id else { continue }
+                    let validUIDs = folderMsgs.map(\.uid).filter { $0 > 0 }
+                    guard !validUIDs.isEmpty else { continue }
+                    _ = try await connected.select(mailbox: srcFolder.imapName)
+                    try? await connected.moveMessages(uids: validUIDs, to: destinationFolder.imapName)
+                }
+                await connected.logout()
+            } catch {
+                if let client { await client.logout() }
             }
-            await connected.logout()
-        } catch {
-            if let client { await client.logout() }
         }
     }
 
@@ -1008,17 +1095,19 @@ public actor MailSyncEngine {
     public func emptyFolder(_ folder: MailFolder, account: MailAccount) async throws {
         try await store.emptyFolder(folderId: folder.id)
         guard !account.isDemo else { return }
-        var client: IMAPClient?
-        do {
-            let connected = try await connectAndAuthenticateIMAP(account: account)
-            client = connected
-            let status = try await connected.select(mailbox: folder.imapName)
-            if status.exists > 0 {
-                try await connected.emptySelectedMailbox()
+        _ = try? await withMicrosoftSerialGate(for: account) {
+            var client: IMAPClient?
+            do {
+                let connected = try await connectAndAuthenticateIMAP(account: account)
+                client = connected
+                let status = try await connected.select(mailbox: folder.imapName)
+                if status.exists > 0 {
+                    try await connected.emptySelectedMailbox()
+                }
+                await connected.logout()
+            } catch {
+                if let client { await client.logout() }
             }
-            await connected.logout()
-        } catch {
-            if let client { await client.logout() }
         }
     }
 
@@ -1030,13 +1119,16 @@ public actor MailSyncEngine {
         }
         var rawImapName = ModifiedUTF7.encode(trimmed)
         if !account.isDemo {
-            let client = try await connectAndAuthenticateIMAP(account: account)
-            do {
-                rawImapName = try await client.createMailbox(trimmed)
-                await client.logout()
-            } catch {
-                await client.logout()
-                throw error
+            rawImapName = try await withMicrosoftSerialGate(for: account) {
+                let client = try await connectAndAuthenticateIMAP(account: account)
+                do {
+                    let created = try await client.createMailbox(trimmed)
+                    await client.logout()
+                    return created
+                } catch {
+                    await client.logout()
+                    throw error
+                }
             }
         }
         let folder = MailFolder(
@@ -1053,13 +1145,15 @@ public actor MailSyncEngine {
     /// Deletes a custom folder from both the IMAP server and local SQLite.
     public func deleteFolder(_ folder: MailFolder, account: MailAccount) async throws {
         if !account.isDemo {
-            let client = try await connectAndAuthenticateIMAP(account: account)
-            do {
-                try await client.deleteMailbox(folder.imapName)
-                await client.logout()
-            } catch {
-                await client.logout()
-                throw error
+            try await withMicrosoftSerialGate(for: account) {
+                let client = try await connectAndAuthenticateIMAP(account: account)
+                do {
+                    try await client.deleteMailbox(folder.imapName)
+                    await client.logout()
+                } catch {
+                    await client.logout()
+                    throw error
+                }
             }
         }
         try await store.deleteFolder(id: folder.id)
@@ -1073,13 +1167,16 @@ public actor MailSyncEngine {
         }
         var encodedNew = ModifiedUTF7.encode(trimmed)
         if !account.isDemo {
-            let client = try await connectAndAuthenticateIMAP(account: account)
-            do {
-                encodedNew = try await client.renameMailbox(from: folder.imapName, to: trimmed)
-                await client.logout()
-            } catch {
-                await client.logout()
-                throw error
+            encodedNew = try await withMicrosoftSerialGate(for: account) {
+                let client = try await connectAndAuthenticateIMAP(account: account)
+                do {
+                    let renamed = try await client.renameMailbox(from: folder.imapName, to: trimmed)
+                    await client.logout()
+                    return renamed
+                } catch {
+                    await client.logout()
+                    throw error
+                }
             }
         }
         return try await store.renameFolder(oldFolder: folder, newDisplayName: trimmed, newImapName: encodedNew)
@@ -1378,14 +1475,30 @@ public actor MailSyncEngine {
         guard !account.isDemo, account.isEnabled else { return }
         var backoffSeconds: UInt64 = 5
 
+        let isMicrosoft = Self.isMicrosoftIMAPAccount(account)
+
         while !Task.isCancelled {
+            if isMicrosoft {
+                // Never open an IDLE connection while a foreground sync/fetch/mutation owns the single Outlook slot
+                await waitUntilMicrosoftGateFree(for: account.id)
+                if Task.isCancelled { break }
+            }
             var activeClient: IMAPClient?
             do {
                 let client = try await connectAndAuthenticateIMAP(account: account, timeout: 180)
                 activeClient = client
+                if isMicrosoft {
+                    if microsoftGateLocked.contains(account.id) {
+                        // Foreground operation acquired the slot while we were connecting; yield immediately
+                        await client.closeImmediately()
+                        continue
+                    }
+                    activeIdleClients[account.id] = client
+                }
                 try await withTaskCancellationHandler {
                     let supported = try await client.supportsIDLE()
                     guard supported else {
+                        if isMicrosoft { activeIdleClients.removeValue(forKey: account.id) }
                         await client.logout()
                         onStateChange(false)
                         // Server does not advertise IDLE — fall back quietly to periodic auto-sync
@@ -1399,31 +1512,53 @@ public actor MailSyncEngine {
                     while !Task.isCancelled {
                         let changed = try await client.idleWaitForChange()
                         if changed {
-                            await onServerPush()
+                            if isMicrosoft {
+                                // Release the IDLE socket BEFORE triggering sync so Exchange Online never sees 2 concurrent sessions!
+                                activeIdleClients.removeValue(forKey: account.id)
+                                await client.logout()
+                                activeClient = nil
+                                onStateChange(false)
+                                try? await Task.sleep(for: .milliseconds(300))
+                                await onServerPush()
+                                break
+                            } else {
+                                await onServerPush()
+                            }
                         } else {
                             // Socket timed out cleanly at 180s or received BYE -> cycle fresh IDLE session
                             break
                         }
                     }
-                    await client.logout()
+                    if let remaining = activeClient {
+                        if isMicrosoft { activeIdleClients.removeValue(forKey: account.id) }
+                        await remaining.logout()
+                    }
                 } onCancel: {
                     Task { await client.closeImmediately() }
                 }
             } catch {
+                if isMicrosoft { activeIdleClients.removeValue(forKey: account.id) }
                 if let activeClient {
                     await activeClient.closeImmediately()
                 }
                 onStateChange(false)
                 if Task.isCancelled { break }
+                if isMicrosoft && preemptedIdleAccounts.remove(account.id) != nil {
+                    // Clean preemption by foreground sync/fetch — wait for it to finish plus a brief cool-down
+                    await waitUntilMicrosoftGateFree(for: account.id)
+                    try? await Task.sleep(for: .seconds(3))
+                    continue
+                }
                 if Self.isOutlookNotConnectedError(error) {
-                    // Back off more gently on Exchange Online concurrency/proxy rejections so IDLE doesn't pile on sessions
-                    backoffSeconds = max(backoffSeconds, 15)
+                    // Back off gently on Exchange Online session throttling so IDLE never piles onto the mailbox
+                    backoffSeconds = max(backoffSeconds, 30)
                 }
                 try? await Task.sleep(for: .seconds(backoffSeconds))
-                let maxBackoff: UInt64 = Self.isOutlookNotConnectedError(error) ? 120 : 60
+                let maxBackoff: UInt64 = Self.isOutlookNotConnectedError(error) ? 180 : 60
                 backoffSeconds = min(maxBackoff, backoffSeconds * 2)
             }
         }
+        if isMicrosoft { activeIdleClients.removeValue(forKey: account.id) }
         onStateChange(false)
     }
 }

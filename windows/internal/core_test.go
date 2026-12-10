@@ -268,8 +268,8 @@ func TestUnsubscribeAndRemoteImageBlocking(t *testing.T) {
 }
 
 func TestUpdaterVersionComparison(t *testing.T) {
-	if models.AppVersion != "4.0.1" || models.AppBuild != 45 {
-		t.Fatalf("expected version 4.0.1 build 45, got %s build %d", models.AppVersion, models.AppBuild)
+	if models.AppVersion != "4.0.2" || models.AppBuild != 46 {
+		t.Fatalf("expected version 4.0.2 build 46, got %s build %d", models.AppVersion, models.AppBuild)
 	}
 	prefs := models.DefaultPreferences()
 	if prefs.Language != "system" {
@@ -278,16 +278,16 @@ func TestUpdaterVersionComparison(t *testing.T) {
 	if prefs.UndoSendDelay != 5 {
 		t.Fatalf("expected default UndoSendDelay to be 5, got %d", prefs.UndoSendDelay)
 	}
-	if !services.IsNewerVersion("4.0.2", 45, "4.0.1", 45) {
-		t.Fatal("expected 4.0.2 > 4.0.1")
+	if !services.IsNewerVersion("4.0.3", 46, "4.0.2", 46) {
+		t.Fatal("expected 4.0.3 > 4.0.2")
 	}
-	if !services.IsNewerVersion("4.0.1", 46, "4.0.1", 45) {
-		t.Fatal("expected build 46 > build 45")
+	if !services.IsNewerVersion("4.0.2", 47, "4.0.2", 46) {
+		t.Fatal("expected build 47 > build 46")
 	}
-	if services.IsNewerVersion("4.0.1", 45, "4.0.1", 45) {
+	if services.IsNewerVersion("4.0.2", 46, "4.0.2", 46) {
 		t.Fatal("expected same version & build not newer")
 	}
-	if services.IsNewerVersion("4.0.0", 99, "4.0.1", 45) {
+	if services.IsNewerVersion("4.0.1", 99, "4.0.2", 46) {
 		t.Fatal("expected older version not newer")
 	}
 }
@@ -309,6 +309,12 @@ func TestOutlookXOAuth2RetryableErrorDetection(t *testing.T) {
 		!strings.Contains(joined, "https://outlook.office.com/SMTP.Send") ||
 		!strings.Contains(joined, "offline_access") {
 		t.Fatalf("unexpected microsoft OAuth scopes: %s", joined)
+	}
+	if !services.IsMicrosoftIMAPAccount(models.MailAccount{ProviderID: "custom", IMAPHost: "outlook.office365.com"}) {
+		t.Fatalf("expected outlook.office365.com to be matched for single-connection gate")
+	}
+	if services.IsMicrosoftIMAPAccount(models.MailAccount{ProviderID: "gmail", IMAPHost: "imap.gmail.com"}) {
+		t.Fatalf("expected gmail not to be matched for Microsoft single-connection gate")
 	}
 }
 

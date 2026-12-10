@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"unimail-windows/internal/models"
@@ -28,6 +29,16 @@ type IMAPClient struct {
 	tagSeq          int
 	host            string
 	lastUIDValidity uint32
+	closeMu         sync.Mutex
+	closeOnce       sync.Once
+	onClose         func()
+}
+
+// SetOnClose registers a single-fire cleanup callback invoked when Close or ForceClose completes.
+func (c *IMAPClient) SetOnClose(fn func()) {
+	c.closeMu.Lock()
+	c.onClose = fn
+	c.closeMu.Unlock()
 }
 
 func (c *IMAPClient) LastUIDValidity() uint32 {
@@ -88,11 +99,34 @@ func DialIMAP(ctx context.Context, host string, port int, sec models.SecurityMod
 	return c, nil
 }
 
+func (c *IMAPClient) runOnClose() {
+	c.closeOnce.Do(func() {
+		c.closeMu.Lock()
+		fn := c.onClose
+		c.onClose = nil
+		c.closeMu.Unlock()
+		if fn != nil {
+			fn()
+		}
+	})
+}
+
 func (c *IMAPClient) Close() error {
+	defer c.runOnClose()
 	if c.conn == nil {
 		return nil
 	}
 	_, _ = c.cmd("LOGOUT")
+	return c.conn.Close()
+}
+
+// ForceClose immediately tears down the underlying TCP socket without waiting for LOGOUT
+// (safe to call from another goroutine to preempt an active IMAP IDLE session).
+func (c *IMAPClient) ForceClose() error {
+	defer c.runOnClose()
+	if c.conn == nil {
+		return nil
+	}
 	return c.conn.Close()
 }
 

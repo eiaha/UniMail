@@ -18,23 +18,98 @@ import (
 )
 
 type SyncEngine struct {
-	store     *store.MailStore
-	vault     *security.Vault
-	onNotify  func(event string, payload any)
-	mu        sync.Mutex
-	idleStops map[string]context.CancelFunc
-	syncing   map[string]bool
-	oauthMu   map[string]*sync.Mutex
+	store           *store.MailStore
+	vault           *security.Vault
+	onNotify        func(event string, payload any)
+	mu              sync.Mutex
+	idleStops       map[string]context.CancelFunc
+	activeIdleConns map[string]*protocols.IMAPClient
+	preemptedIdle   map[string]bool
+	msGates         map[string]chan struct{}
+	syncing         map[string]bool
+	oauthMu         map[string]*sync.Mutex
 }
 
 func NewSyncEngine(st *store.MailStore, v *security.Vault, onNotify func(string, any)) *SyncEngine {
 	return &SyncEngine{
-		store:     st,
-		vault:     v,
-		onNotify:  onNotify,
-		idleStops: make(map[string]context.CancelFunc),
-		syncing:   make(map[string]bool),
-		oauthMu:   make(map[string]*sync.Mutex),
+		store:           st,
+		vault:           v,
+		onNotify:        onNotify,
+		idleStops:       make(map[string]context.CancelFunc),
+		activeIdleConns: make(map[string]*protocols.IMAPClient),
+		preemptedIdle:   make(map[string]bool),
+		msGates:         make(map[string]chan struct{}),
+		syncing:         make(map[string]bool),
+		oauthMu:         make(map[string]*sync.Mutex),
+	}
+}
+
+func IsMicrosoftIMAPAccount(acc models.MailAccount) bool {
+	p := strings.ToLower(strings.TrimSpace(acc.ProviderID))
+	switch p {
+	case "outlook", "office365", "microsoft", "hotmail", "live":
+		return true
+	}
+	host := strings.ToLower(strings.TrimSpace(acc.IMAPHost))
+	return strings.Contains(host, "office365.com") ||
+		strings.Contains(host, "outlook.com") ||
+		strings.Contains(host, "hotmail.com") ||
+		strings.Contains(host, "live.com")
+}
+
+func (e *SyncEngine) getMicrosoftGate(accountID string) chan struct{} {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.msGates == nil {
+		e.msGates = make(map[string]chan struct{})
+	}
+	ch, ok := e.msGates[accountID]
+	if !ok {
+		ch = make(chan struct{}, 1)
+		e.msGates[accountID] = ch
+	}
+	return ch
+}
+
+func (e *SyncEngine) acquireMicrosoftGate(ctx context.Context, accountID string) (func(), error) {
+	gate := e.getMicrosoftGate(accountID)
+	select {
+	case gate <- struct{}{}:
+		var once sync.Once
+		return func() {
+			once.Do(func() { <-gate })
+		}, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (e *SyncEngine) waitMicrosoftGateFree(ctx context.Context, accountID string) error {
+	gate := e.getMicrosoftGate(accountID)
+	select {
+	case gate <- struct{}{}:
+		<-gate
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (e *SyncEngine) preemptMicrosoftIdle(ctx context.Context, accountID string) {
+	e.mu.Lock()
+	idleCli := e.activeIdleConns[accountID]
+	if idleCli != nil {
+		delete(e.activeIdleConns, accountID)
+		if e.preemptedIdle == nil {
+			e.preemptedIdle = make(map[string]bool)
+		}
+		e.preemptedIdle[accountID] = true
+	}
+	e.mu.Unlock()
+	if idleCli != nil {
+		_ = idleCli.ForceClose()
+		// Brief cool-down so Exchange Online releases the closed IDLE session slot
+		_ = sleepWithContext(ctx, 350*time.Millisecond)
 	}
 }
 
@@ -138,12 +213,35 @@ func (e *SyncEngine) resolveAuthWithOptions(ctx context.Context, acc models.Mail
 }
 
 func (e *SyncEngine) connectIMAP(ctx context.Context, acc models.MailAccount) (*protocols.IMAPClient, error) {
+	return e.connectIMAPInternal(ctx, acc, false)
+}
+
+func (e *SyncEngine) connectIMAPInternal(ctx context.Context, acc models.MailAccount, forIdle bool) (*protocols.IMAPClient, error) {
+	var releaseGate func()
+	if !forIdle && IsMicrosoftIMAPAccount(acc) {
+		rel, err := e.acquireMicrosoftGate(ctx, acc.ID)
+		if err != nil {
+			return nil, err
+		}
+		releaseGate = rel
+		e.preemptMicrosoftIdle(ctx, acc.ID)
+	}
+
+	cleanupGate := func() {
+		if releaseGate != nil {
+			releaseGate()
+			releaseGate = nil
+		}
+	}
+
 	pw, tok, _, err := e.resolveAuthWithOptions(ctx, acc, false)
 	if err != nil {
+		cleanupGate()
 		return nil, err
 	}
 	cli, err := protocols.DialIMAP(ctx, acc.IMAPHost, acc.IMAPPort, acc.IMAPSecurity)
 	if err != nil {
+		cleanupGate()
 		return nil, err
 	}
 	if acc.AuthMethod == models.AuthOAuth2 {
@@ -152,57 +250,77 @@ func (e *SyncEngine) connectIMAP(ctx context.Context, acc models.MailAccount) (*
 		err = cli.Login(acc.EmailAddress, pw, acc.RequiresIMAPID)
 	}
 	if err == nil {
+		if releaseGate != nil {
+			cli.SetOnClose(releaseGate)
+		}
 		return cli, nil
 	}
-	_ = cli.Close()
+	_ = cli.ForceClose()
 
 	// Exchange Online (outlook.office365.com) periodically returns transient
-	// `NO User is authenticated but not connected.` due to edge token invalidation,
-	// backend mailbox proxy routing hiccups, or truncated refresh scopes.
-	// Retry on a brand-new TLS socket after a short backoff with a force-refreshed token.
+	// `NO User is authenticated but not connected.` due to backend mailbox routing hiccups,
+	// short-term session throttling, or truncated refresh scopes.
+	// Refresh the OAuth token ONCE, then reuse it across up to 4 fresh TLS sockets with
+	// progressive backoff (5 total attempts) without hammering Microsoft's token endpoint.
 	if acc.AuthMethod != models.AuthOAuth2 || !IsRetryableXOAuth2Error(err) {
+		cleanupGate()
 		return nil, err
 	}
-	if waitErr := sleepWithContext(ctx, 1200*time.Millisecond); waitErr != nil {
+	if waitErr := sleepWithContext(ctx, 1000*time.Millisecond); waitErr != nil {
+		cleanupGate()
 		return nil, waitErr
 	}
 	_, freshTok, tokenEmail, refErr := e.resolveAuthWithOptions(ctx, acc, true)
 	if refErr != nil {
+		cleanupGate()
 		return nil, refErr
 	}
 
-	retryUser := acc.EmailAddress
+	alternateUser := acc.EmailAddress
 	if tokenEmail != "" && strings.Contains(tokenEmail, "@") && !strings.EqualFold(tokenEmail, acc.EmailAddress) {
-		retryUser = tokenEmail
+		alternateUser = tokenEmail
 	}
 
-	retryCli, dialErr := protocols.DialIMAP(ctx, acc.IMAPHost, acc.IMAPPort, acc.IMAPSecurity)
-	if dialErr != nil {
-		return nil, dialErr
+	retryBackoffs := []time.Duration{
+		0,
+		1800 * time.Millisecond,
+		2600 * time.Millisecond,
+		3500 * time.Millisecond,
 	}
-	retryErr := retryCli.AuthenticateXOAuth2(retryUser, freshTok)
-	if retryErr == nil {
-		return retryCli, nil
+	lastErr := err
+	for idx, waitDur := range retryBackoffs {
+		if waitDur > 0 {
+			if waitErr := sleepWithContext(ctx, waitDur); waitErr != nil {
+				cleanupGate()
+				return nil, waitErr
+			}
+		}
+		attemptUser := acc.EmailAddress
+		if idx == 0 {
+			attemptUser = alternateUser
+		}
+		retryCli, dialErr := protocols.DialIMAP(ctx, acc.IMAPHost, acc.IMAPPort, acc.IMAPSecurity)
+		if dialErr != nil {
+			lastErr = dialErr
+			continue
+		}
+		retryErr := retryCli.AuthenticateXOAuth2(attemptUser, freshTok)
+		if retryErr == nil {
+			if releaseGate != nil {
+				retryCli.SetOnClose(releaseGate)
+			}
+			return retryCli, nil
+		}
+		_ = retryCli.ForceClose()
+		lastErr = retryErr
+		if !isOutlookNotConnectedError(retryErr) {
+			cleanupGate()
+			return nil, retryErr
+		}
 	}
-	_ = retryCli.Close()
 
-	if !isOutlookNotConnectedError(retryErr) {
-		return nil, retryErr
-	}
-
-	// One final attempt on a fresh TLS socket after 2.2s backoff for transient Exchange Online routing
-	if waitErr := sleepWithContext(ctx, 2200*time.Millisecond); waitErr != nil {
-		return nil, waitErr
-	}
-	finalCli, dialErr2 := protocols.DialIMAP(ctx, acc.IMAPHost, acc.IMAPPort, acc.IMAPSecurity)
-	if dialErr2 != nil {
-		return nil, dialErr2
-	}
-	if finalErr := finalCli.AuthenticateXOAuth2(acc.EmailAddress, freshTok); finalErr != nil {
-		_ = finalCli.Close()
-		return nil, finalErr
-	}
-	return finalCli, nil
+	cleanupGate()
+	return nil, lastErr
 }
 
 func (e *SyncEngine) TestConnection(ctx context.Context, acc models.MailAccount, rawPassword, oauthToken string) error {
@@ -933,22 +1051,38 @@ func (e *SyncEngine) StopIdleWatcher(accountID string) {
 	if ok {
 		delete(e.idleStops, accountID)
 	}
+	idleCli := e.activeIdleConns[accountID]
+	delete(e.activeIdleConns, accountID)
 	e.mu.Unlock()
 	if ok && cancel != nil {
 		cancel()
+	}
+	if idleCli != nil {
+		_ = idleCli.ForceClose()
 	}
 }
 
 func (e *SyncEngine) StopIdleWatchers() {
 	e.mu.Lock()
-	defer e.mu.Unlock()
+	var conns []*protocols.IMAPClient
 	for id, cancel := range e.idleStops {
 		cancel()
 		delete(e.idleStops, id)
 	}
+	for id, c := range e.activeIdleConns {
+		if c != nil {
+			conns = append(conns, c)
+		}
+		delete(e.activeIdleConns, id)
+	}
+	e.mu.Unlock()
+	for _, c := range conns {
+		_ = c.ForceClose()
+	}
 }
 
 func (e *SyncEngine) idleLoop(ctx context.Context, acc models.MailAccount) {
+	isMS := IsMicrosoftIMAPAccount(acc)
 	backoff := 10 * time.Second
 	const maxBackoff = 5 * time.Minute
 	sleepBackoff := func() bool {
@@ -967,22 +1101,62 @@ func (e *SyncEngine) idleLoop(ctx context.Context, acc models.MailAccount) {
 		}
 	}
 
+	clearIdleConn := func(c *protocols.IMAPClient) {
+		if !isMS {
+			return
+		}
+		e.mu.Lock()
+		if e.activeIdleConns[acc.ID] == c {
+			delete(e.activeIdleConns, acc.ID)
+		}
+		e.mu.Unlock()
+	}
+
+	consumePreempted := func() bool {
+		if !isMS {
+			return false
+		}
+		e.mu.Lock()
+		was := e.preemptedIdle[acc.ID]
+		delete(e.preemptedIdle, acc.ID)
+		e.mu.Unlock()
+		return was
+	}
+
 	for {
 		if ctx.Err() != nil {
 			return
 		}
-		cli, err := e.connectIMAP(ctx, acc)
+		if isMS {
+			if err := e.waitMicrosoftGateFree(ctx, acc.ID); err != nil {
+				return
+			}
+		}
+		cli, err := e.connectIMAPInternal(ctx, acc, true)
 		if err != nil {
-			if isOutlookNotConnectedError(err) && backoff < 20*time.Second {
-				backoff = 20 * time.Second
+			if isOutlookNotConnectedError(err) && backoff < 30*time.Second {
+				backoff = 30 * time.Second
 			}
 			if !sleepBackoff() {
 				return
 			}
 			continue
 		}
+		if isMS {
+			e.mu.Lock()
+			e.activeIdleConns[acc.ID] = cli
+			e.mu.Unlock()
+		}
 		if err := cli.Examine("INBOX"); err != nil {
+			clearIdleConn(cli)
 			_ = cli.Close()
+			if consumePreempted() {
+				_ = e.waitMicrosoftGateFree(ctx, acc.ID)
+				if sleepWithContext(ctx, 3*time.Second) != nil {
+					return
+				}
+				continue
+			}
 			if !sleepBackoff() {
 				return
 			}
@@ -999,10 +1173,22 @@ func (e *SyncEngine) idleLoop(ctx context.Context, acc models.MailAccount) {
 			}
 			backoff = 10 * time.Second
 			if notified {
+				if isMS {
+					// Release the IDLE connection BEFORE triggering SyncAccount so Exchange Online never sees 2 concurrent sessions!
+					clearIdleConn(cli)
+					_ = cli.Close()
+					cli = nil
+					_ = sleepWithContext(ctx, 300*time.Millisecond)
+					_, _ = e.SyncAccount(ctx, acc)
+					break
+				}
 				_, _ = e.SyncAccount(ctx, acc)
 			}
 		}
-		_ = cli.Close()
+		if cli != nil {
+			clearIdleConn(cli)
+			_ = cli.Close()
+		}
 		if unsupported {
 			// Server returned BAD/NO on IDLE; stop IDLE loop so periodic auto-sync handles this account cleanly
 			e.StopIdleWatcher(acc.ID)
@@ -1010,6 +1196,15 @@ func (e *SyncEngine) idleLoop(ctx context.Context, acc models.MailAccount) {
 		}
 		if ctx.Err() != nil {
 			return
+		}
+		if consumePreempted() {
+			if err := e.waitMicrosoftGateFree(ctx, acc.ID); err != nil {
+				return
+			}
+			if sleepWithContext(ctx, 3*time.Second) != nil {
+				return
+			}
+			continue
 		}
 		if !sleepBackoff() {
 			return

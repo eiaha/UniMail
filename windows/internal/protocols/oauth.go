@@ -187,6 +187,11 @@ func RefreshOAuthToken(ctx context.Context, bundle models.OAuthTokenBundle) (*mo
 	form.Set("client_id", clientID)
 	form.Set("grant_type", "refresh_token")
 	form.Set("refresh_token", bundle.RefreshToken)
+	if spec.ID == "microsoft" && len(spec.Scopes) > 0 {
+		// Microsoft Entra ID requires resource-qualified Outlook scopes on refresh so the minted token
+		// always retains the https://outlook.office.com/IMAP.AccessAsUser.All audience.
+		form.Set("scope", strings.Join(spec.Scopes, " "))
+	}
 	if clientSecret != "" {
 		form.Set("client_secret", clientSecret)
 	}
@@ -199,6 +204,9 @@ func RefreshOAuthToken(ctx context.Context, bundle models.OAuthTokenBundle) (*mo
 	}
 	if refreshed.Email == "" {
 		refreshed.Email = bundle.Email
+	}
+	if spec.ID == "microsoft" && len(spec.Scopes) > 0 {
+		refreshed.Scope = strings.Join(spec.Scopes, " ")
 	}
 	refreshed.ClientID = clientID
 	refreshed.ClientSecret = clientSecret

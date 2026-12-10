@@ -262,7 +262,10 @@ func (c *IMAPClient) AuthenticateXOAuth2(email, accessToken string) error {
 			if strings.HasPrefix(strings.ToUpper(rest), "OK") {
 				return nil
 			}
-			return fmt.Errorf("XOAUTH2 认证失败: %s", rest)
+			if strings.Contains(strings.ToLower(rest), "user is authenticated but not connected") {
+				return fmt.Errorf("Outlook / Microsoft 365 服务器临时拒绝连接（%s），请稍后重试；若持续出现请在账号设置中重新进行 Microsoft OAuth 授权并确认邮箱已启用 IMAP", rest)
+			}
+			return fmt.Errorf("XOAUTH2 认证失败（请在账号设置中重新授权登录）: %s", rest)
 		}
 	}
 }

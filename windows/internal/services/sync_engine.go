@@ -70,7 +70,42 @@ func (e *SyncEngine) emit(event string, payload any) {
 	}
 }
 
+func IsRetryableXOAuth2Error(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "user is authenticated but not connected") ||
+		strings.Contains(lower, "xoauth2") ||
+		strings.Contains(lower, "authenticate") ||
+		strings.Contains(lower, "not connected") ||
+		strings.Contains(lower, "535")
+}
+
+func isOutlookNotConnectedError(err error) bool {
+	if err == nil {
+		return false
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "user is authenticated but not connected")
+}
+
+func sleepWithContext(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
 func (e *SyncEngine) resolveAuth(ctx context.Context, acc models.MailAccount) (password string, oauthToken string, err error) {
+	pw, tok, _, err := e.resolveAuthWithOptions(ctx, acc, false)
+	return pw, tok, err
+}
+
+func (e *SyncEngine) resolveAuthWithOptions(ctx context.Context, acc models.MailAccount, forceRefresh bool) (password string, oauthToken string, tokenEmail string, err error) {
 	if acc.AuthMethod == models.AuthOAuth2 {
 		accLock := e.getOAuthLock(acc.ID)
 		accLock.Lock()
@@ -78,32 +113,32 @@ func (e *SyncEngine) resolveAuth(ctx context.Context, acc models.MailAccount) (p
 
 		bundle, ok := e.vault.GetOAuthTokens(acc.ID)
 		if !ok {
-			return "", "", fmt.Errorf("未找到账号 %s 的 OAuth 令牌，请重新授权", acc.EmailAddress)
+			return "", "", "", fmt.Errorf("未找到账号 %s 的 OAuth 令牌，请重新授权", acc.EmailAddress)
 		}
-		if bundle.IsExpired() {
+		if forceRefresh || bundle.IsExpired() {
 			if bundle.RefreshToken == "" {
-				return "", "", fmt.Errorf("账号 %s 的 OAuth 令牌已过期，请重新授权", acc.EmailAddress)
+				return "", "", "", fmt.Errorf("账号 %s 的 OAuth 令牌已过期，请重新授权", acc.EmailAddress)
 			}
 			refreshed, refErr := protocols.RefreshOAuthToken(ctx, *bundle)
 			if refErr != nil {
-				return "", "", fmt.Errorf("刷新账号 %s 的 OAuth 令牌失败: %w", acc.EmailAddress, refErr)
+				return "", "", "", fmt.Errorf("刷新账号 %s 的 OAuth 令牌失败: %w", acc.EmailAddress, refErr)
 			}
 			if saveErr := e.vault.SaveOAuthTokens(acc.ID, *refreshed); saveErr != nil {
-				return "", "", fmt.Errorf("保存刷新后的 OAuth 令牌失败: %w", saveErr)
+				return "", "", "", fmt.Errorf("保存刷新后的 OAuth 令牌失败: %w", saveErr)
 			}
 			bundle = refreshed
 		}
-		return "", bundle.AccessToken, nil
+		return "", bundle.AccessToken, strings.TrimSpace(bundle.Email), nil
 	}
 	pw, ok := e.vault.GetPassword(acc.ID)
 	if !ok {
-		return "", "", fmt.Errorf("未找到账号 %s 的本地加密密码", acc.EmailAddress)
+		return "", "", "", fmt.Errorf("未找到账号 %s 的本地加密密码", acc.EmailAddress)
 	}
-	return pw, "", nil
+	return pw, "", "", nil
 }
 
 func (e *SyncEngine) connectIMAP(ctx context.Context, acc models.MailAccount) (*protocols.IMAPClient, error) {
-	pw, tok, err := e.resolveAuth(ctx, acc)
+	pw, tok, _, err := e.resolveAuthWithOptions(ctx, acc, false)
 	if err != nil {
 		return nil, err
 	}
@@ -116,11 +151,58 @@ func (e *SyncEngine) connectIMAP(ctx context.Context, acc models.MailAccount) (*
 	} else {
 		err = cli.Login(acc.EmailAddress, pw, acc.RequiresIMAPID)
 	}
-	if err != nil {
-		_ = cli.Close()
+	if err == nil {
+		return cli, nil
+	}
+	_ = cli.Close()
+
+	// Exchange Online (outlook.office365.com) periodically returns transient
+	// `NO User is authenticated but not connected.` due to edge token invalidation,
+	// backend mailbox proxy routing hiccups, or truncated refresh scopes.
+	// Retry on a brand-new TLS socket after a short backoff with a force-refreshed token.
+	if acc.AuthMethod != models.AuthOAuth2 || !IsRetryableXOAuth2Error(err) {
 		return nil, err
 	}
-	return cli, nil
+	if waitErr := sleepWithContext(ctx, 1200*time.Millisecond); waitErr != nil {
+		return nil, waitErr
+	}
+	_, freshTok, tokenEmail, refErr := e.resolveAuthWithOptions(ctx, acc, true)
+	if refErr != nil {
+		return nil, refErr
+	}
+
+	retryUser := acc.EmailAddress
+	if tokenEmail != "" && strings.Contains(tokenEmail, "@") && !strings.EqualFold(tokenEmail, acc.EmailAddress) {
+		retryUser = tokenEmail
+	}
+
+	retryCli, dialErr := protocols.DialIMAP(ctx, acc.IMAPHost, acc.IMAPPort, acc.IMAPSecurity)
+	if dialErr != nil {
+		return nil, dialErr
+	}
+	retryErr := retryCli.AuthenticateXOAuth2(retryUser, freshTok)
+	if retryErr == nil {
+		return retryCli, nil
+	}
+	_ = retryCli.Close()
+
+	if !isOutlookNotConnectedError(retryErr) {
+		return nil, retryErr
+	}
+
+	// One final attempt on a fresh TLS socket after 2.2s backoff for transient Exchange Online routing
+	if waitErr := sleepWithContext(ctx, 2200*time.Millisecond); waitErr != nil {
+		return nil, waitErr
+	}
+	finalCli, dialErr2 := protocols.DialIMAP(ctx, acc.IMAPHost, acc.IMAPPort, acc.IMAPSecurity)
+	if dialErr2 != nil {
+		return nil, dialErr2
+	}
+	if finalErr := finalCli.AuthenticateXOAuth2(acc.EmailAddress, freshTok); finalErr != nil {
+		_ = finalCli.Close()
+		return nil, finalErr
+	}
+	return finalCli, nil
 }
 
 func (e *SyncEngine) TestConnection(ctx context.Context, acc models.MailAccount, rawPassword, oauthToken string) error {
@@ -891,6 +973,9 @@ func (e *SyncEngine) idleLoop(ctx context.Context, acc models.MailAccount) {
 		}
 		cli, err := e.connectIMAP(ctx, acc)
 		if err != nil {
+			if isOutlookNotConnectedError(err) && backoff < 20*time.Second {
+				backoff = 20 * time.Second
+			}
 			if !sleepBackoff() {
 				return
 			}
@@ -970,6 +1055,13 @@ func (e *SyncEngine) SendEmail(ctx context.Context, req models.SendEmailRequest)
 			return err
 		}
 		rawMIME, err = protocols.SendSMTPMessage(ctx, *acc, pw, tok, req)
+		if err != nil && acc.AuthMethod == models.AuthOAuth2 && IsRetryableXOAuth2Error(err) {
+			if waitErr := sleepWithContext(ctx, 1200*time.Millisecond); waitErr == nil {
+				if _, freshTok, _, refErr := e.resolveAuthWithOptions(ctx, *acc, true); refErr == nil {
+					rawMIME, err = protocols.SendSMTPMessage(ctx, *acc, pw, freshTok, req)
+				}
+			}
+		}
 		if err != nil {
 			return err
 		}

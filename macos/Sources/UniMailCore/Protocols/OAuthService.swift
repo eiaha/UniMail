@@ -431,14 +431,15 @@ public enum OAuthService {
     /// callers never race and invalidate rotating refresh tokens.
     public static func validAccessToken(
         for account: MailAccount,
-        secretStore: SecretStore
+        secretStore: SecretStore,
+        forceRefresh: Bool = false
     ) async throws -> String {
         guard let stored = try secretStore.loadPassword(forAccount: account.id),
               let bundle = OAuthTokenBundle.decode(from: stored) else {
             throw OAuthError.missingTokenBundle
         }
 
-        if !bundle.isExpiredOrExpiringSoon {
+        if !forceRefresh && !bundle.isExpiredOrExpiringSoon {
             return bundle.accessToken
         }
 
@@ -447,7 +448,7 @@ public enum OAuthService {
             let latestBundle: OAuthTokenBundle
             if let latestRaw = try secretStore.loadPassword(forAccount: account.id),
                let latest = OAuthTokenBundle.decode(from: latestRaw) {
-                if !latest.isExpiredOrExpiringSoon {
+                if !forceRefresh && !latest.isExpiredOrExpiringSoon {
                     return latest
                 }
                 latestBundle = latest
@@ -460,6 +461,37 @@ public enum OAuthService {
             return next
         }
         return refreshed.accessToken
+    }
+
+    /// Returns the canonical email/UPN recorded inside the account's OAuth token bundle, if available.
+    public static func tokenUserEmail(for account: MailAccount, secretStore: SecretStore) -> String? {
+        guard let stored = try? secretStore.loadPassword(forAccount: account.id),
+              let bundle = OAuthTokenBundle.decode(from: stored),
+              let email = bundle.userEmail?.trimmingCharacters(in: .whitespacesAndNewlines),
+              email.contains("@") else {
+            return nil
+        }
+        return email
+    }
+
+    public static func canonicalMicrosoftRefreshScope(existing: String) -> String {
+        // Microsoft Entra ID often returns shortened scope names (e.g. `IMAP.AccessAsUser.All` without the
+        // `https://outlook.office.com/` resource prefix) or omits `offline_access` in token responses.
+        // Passing truncated scopes on subsequent refreshes can mint tokens lacking the Outlook IMAP audience,
+        // causing `NO User is authenticated but not connected.` on outlook.office365.com.
+        let required = OAuthProviderCatalog.microsoft.scopes
+        var ordered = required
+        var seen = Set(required.map { $0.lowercased() })
+        for raw in existing.split(whereSeparator: \.isWhitespace) {
+            let tok = String(raw)
+            let low = tok.lowercased()
+            // Skip bare short duplicates of Outlook scopes
+            if low == "imap.accessasuser.all" || low == "smtp.send" { continue }
+            if seen.insert(low).inserted {
+                ordered.append(tok)
+            }
+        }
+        return ordered.joined(separator: " ")
     }
 
     public static func refreshAccessToken(bundle: OAuthTokenBundle) async throws -> OAuthTokenBundle {
@@ -475,9 +507,13 @@ public enum OAuthService {
             form["client_secret"] = secret
         }
         // Google's OAuth 2.0 refresh endpoint rejects or breaks on extra `scope` parameters;
-        // Microsoft endpoints accept/use scope on refresh.
-        let isGoogleEndpoint = bundle.tokenEndpoint.lowercased().contains("googleapis.com")
-        if !isGoogleEndpoint && !bundle.scope.isEmpty {
+        // Microsoft endpoints REQUIRE full resource-qualified Outlook scopes on refresh.
+        let lowerEndpoint = bundle.tokenEndpoint.lowercased()
+        let isGoogleEndpoint = lowerEndpoint.contains("googleapis.com")
+        let isMicrosoftEndpoint = lowerEndpoint.contains("microsoftonline.com") || lowerEndpoint.contains("live.com")
+        if isMicrosoftEndpoint {
+            form["scope"] = canonicalMicrosoftRefreshScope(existing: bundle.scope)
+        } else if !isGoogleEndpoint && !bundle.scope.isEmpty {
             form["scope"] = bundle.scope
         }
 
@@ -489,6 +525,10 @@ public enum OAuthService {
         let expiresIn = (json["expires_in"] as? Double) ?? Double(json["expires_in"] as? Int ?? 3600)
         let rotatedRefresh = (json["refresh_token"] as? String) ?? refreshToken
         let identity = (json["id_token"] as? String).map { XOAuth2.extractIdentityFromIDToken($0) }
+        let returnedScope = (json["scope"] as? String) ?? bundle.scope
+        let storedScope = isMicrosoftEndpoint
+            ? canonicalMicrosoftRefreshScope(existing: returnedScope)
+            : returnedScope
 
         return OAuthTokenBundle(
             accessToken: accessToken,
@@ -497,7 +537,7 @@ public enum OAuthService {
             tokenEndpoint: bundle.tokenEndpoint,
             clientId: bundle.clientId,
             clientSecret: bundle.clientSecret,
-            scope: (json["scope"] as? String) ?? bundle.scope,
+            scope: storedScope,
             userEmail: identity?.email ?? bundle.userEmail,
             userDisplayName: identity?.name ?? bundle.userDisplayName
         )
@@ -531,7 +571,11 @@ public enum OAuthService {
 
         let expiresIn = (json["expires_in"] as? Double) ?? Double(json["expires_in"] as? Int ?? 3600)
         let refreshToken = json["refresh_token"] as? String
-        let scope = (json["scope"] as? String) ?? fallbackScope
+        let rawScope = (json["scope"] as? String) ?? fallbackScope
+        let lowerEndpoint = tokenEndpoint.lowercased()
+        let scope = (lowerEndpoint.contains("microsoftonline.com") || lowerEndpoint.contains("live.com"))
+            ? canonicalMicrosoftRefreshScope(existing: rawScope)
+            : rawScope
         let identity = (json["id_token"] as? String).map { XOAuth2.extractIdentityFromIDToken($0) }
 
         return OAuthTokenBundle(

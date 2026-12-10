@@ -3,6 +3,7 @@ package internal_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -267,8 +268,8 @@ func TestUnsubscribeAndRemoteImageBlocking(t *testing.T) {
 }
 
 func TestUpdaterVersionComparison(t *testing.T) {
-	if models.AppVersion != "4.0.0" || models.AppBuild != 44 {
-		t.Fatalf("expected version 4.0.0 build 44, got %s build %d", models.AppVersion, models.AppBuild)
+	if models.AppVersion != "4.0.1" || models.AppBuild != 45 {
+		t.Fatalf("expected version 4.0.1 build 45, got %s build %d", models.AppVersion, models.AppBuild)
 	}
 	prefs := models.DefaultPreferences()
 	if prefs.Language != "system" {
@@ -277,17 +278,37 @@ func TestUpdaterVersionComparison(t *testing.T) {
 	if prefs.UndoSendDelay != 5 {
 		t.Fatalf("expected default UndoSendDelay to be 5, got %d", prefs.UndoSendDelay)
 	}
-	if !services.IsNewerVersion("4.0.1", 44, "4.0.0", 44) {
-		t.Fatal("expected 4.0.1 > 4.0.0")
+	if !services.IsNewerVersion("4.0.2", 45, "4.0.1", 45) {
+		t.Fatal("expected 4.0.2 > 4.0.1")
 	}
-	if !services.IsNewerVersion("4.0.0", 45, "4.0.0", 44) {
-		t.Fatal("expected build 45 > build 44")
+	if !services.IsNewerVersion("4.0.1", 46, "4.0.1", 45) {
+		t.Fatal("expected build 46 > build 45")
 	}
-	if services.IsNewerVersion("4.0.0", 44, "4.0.0", 44) {
+	if services.IsNewerVersion("4.0.1", 45, "4.0.1", 45) {
 		t.Fatal("expected same version & build not newer")
 	}
-	if services.IsNewerVersion("3.9.2", 99, "4.0.0", 44) {
+	if services.IsNewerVersion("4.0.0", 99, "4.0.1", 45) {
 		t.Fatal("expected older version not newer")
+	}
+}
+
+func TestOutlookXOAuth2RetryableErrorDetection(t *testing.T) {
+	outlookErr := errors.New("Outlook / Microsoft 365 服务器临时拒绝连接（NO User is authenticated but not connected.）")
+	if !services.IsRetryableXOAuth2Error(outlookErr) {
+		t.Fatalf("expected Outlook not connected error to be retryable")
+	}
+	if !services.IsRetryableXOAuth2Error(errors.New("XOAUTH2 认证失败: NO AUTHENTICATE failed")) {
+		t.Fatalf("expected XOAUTH2 auth error to be retryable")
+	}
+	if services.IsRetryableXOAuth2Error(errors.New("connection refused")) {
+		t.Fatalf("expected generic network error not to trigger OAuth force refresh")
+	}
+	spec := protocols.OAuthSpecForProvider("outlook")
+	joined := strings.Join(spec.Scopes, " ")
+	if !strings.Contains(joined, "https://outlook.office.com/IMAP.AccessAsUser.All") ||
+		!strings.Contains(joined, "https://outlook.office.com/SMTP.Send") ||
+		!strings.Contains(joined, "offline_access") {
+		t.Fatalf("unexpected microsoft OAuth scopes: %s", joined)
 	}
 }
 

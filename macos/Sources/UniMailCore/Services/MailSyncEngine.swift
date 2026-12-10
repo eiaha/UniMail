@@ -102,6 +102,164 @@ public actor MailSyncEngine {
         }
     }
 
+    public static func isRetryableXOAuth2Error(_ error: Error) -> Bool {
+        let lower = error.localizedDescription.lowercased()
+        return lower.contains("user is authenticated but not connected")
+            || lower.contains("xoauth2")
+            || lower.contains("authenticate failed")
+            || lower.contains("not connected")
+    }
+
+    private static func isOutlookNotConnectedError(_ error: Error) -> Bool {
+        error.localizedDescription.lowercased().contains("user is authenticated but not connected")
+    }
+
+    private func connectAndAuthenticateIMAP(
+        account: MailAccount,
+        overrideSecret: String? = nil,
+        timeout: TimeInterval = 25
+    ) async throws -> IMAPClient {
+        let firstClient = IMAPClient(
+            host: account.imapHost,
+            port: account.imapPort,
+            security: account.imapSecurity,
+            timeout: timeout
+        )
+        do {
+            try await firstClient.connect()
+            try await authenticateIMAP(firstClient, account: account, overrideSecret: overrideSecret)
+            return firstClient
+        } catch {
+            await firstClient.closeImmediately()
+            guard account.authMethod == .oauth2,
+                  overrideSecret == nil,
+                  Self.isRetryableXOAuth2Error(error) else {
+                throw error
+            }
+
+            // Exchange Online (outlook.office365.com) periodically returns transient
+            // `NO User is authenticated but not connected.` due to edge token invalidation,
+            // backend mailbox proxy routing hiccups, or truncated refresh scopes.
+            // Open a fresh TLS connection after a short backoff and force-refresh the OAuth token.
+            try await Task.sleep(for: .milliseconds(1200))
+            try Task.checkCancellation()
+
+            let primaryUser = oauthAuthUsername(for: account)
+            let freshToken = try await OAuthService.validAccessToken(
+                for: account,
+                secretStore: secretStore,
+                forceRefresh: true
+            )
+            let tokenEmail = OAuthService.tokenUserEmail(for: account, secretStore: secretStore)
+            let alternateUser: String? = {
+                guard let tokenEmail,
+                      tokenEmail.caseInsensitiveCompare(primaryUser) != .orderedSame else {
+                    return nil
+                }
+                return tokenEmail
+            }()
+
+            let retry1Client = IMAPClient(
+                host: account.imapHost,
+                port: account.imapPort,
+                security: account.imapSecurity,
+                timeout: timeout
+            )
+            do {
+                try await retry1Client.connect()
+                try await retry1Client.authenticateXOAuth2(
+                    username: alternateUser ?? primaryUser,
+                    accessToken: freshToken,
+                    sendIMAPID: account.requiresIMAPID
+                )
+                return retry1Client
+            } catch {
+                await retry1Client.closeImmediately()
+                guard Self.isOutlookNotConnectedError(error) else {
+                    throw error
+                }
+            }
+
+            // One final attempt on a brand-new TLS socket for transient Exchange Online proxy errors
+            try await Task.sleep(for: .milliseconds(2200))
+            try Task.checkCancellation()
+
+            let retry2Client = IMAPClient(
+                host: account.imapHost,
+                port: account.imapPort,
+                security: account.imapSecurity,
+                timeout: timeout
+            )
+            do {
+                try await retry2Client.connect()
+                try await retry2Client.authenticateXOAuth2(
+                    username: primaryUser,
+                    accessToken: freshToken,
+                    sendIMAPID: account.requiresIMAPID
+                )
+                return retry2Client
+            } catch {
+                await retry2Client.closeImmediately()
+                throw error
+            }
+        }
+    }
+
+    private func connectAndAuthenticateSMTPWithRetry(
+        account: MailAccount,
+        overrideSecret: String? = nil,
+        timeout: TimeInterval = 25
+    ) async throws -> SMTPClient {
+        let firstSMTP = SMTPClient(
+            host: account.smtpHost,
+            port: account.smtpPort,
+            security: account.smtpSecurity,
+            timeout: timeout
+        )
+        do {
+            try await connectAndAuthenticateSMTP(firstSMTP, account: account, overrideSecret: overrideSecret)
+            return firstSMTP
+        } catch {
+            await firstSMTP.quit()
+            guard account.authMethod == .oauth2,
+                  overrideSecret == nil,
+                  Self.isRetryableXOAuth2Error(error) else {
+                throw error
+            }
+
+            try await Task.sleep(for: .milliseconds(1200))
+            try Task.checkCancellation()
+
+            let freshToken = try await OAuthService.validAccessToken(
+                for: account,
+                secretStore: secretStore,
+                forceRefresh: true
+            )
+            let primaryUser = oauthAuthUsername(for: account)
+            let tokenEmail = OAuthService.tokenUserEmail(for: account, secretStore: secretStore)
+            let retryUser: String
+            if let tokenEmail, tokenEmail.caseInsensitiveCompare(primaryUser) != .orderedSame {
+                retryUser = tokenEmail
+            } else {
+                retryUser = primaryUser
+            }
+
+            let retrySMTP = SMTPClient(
+                host: account.smtpHost,
+                port: account.smtpPort,
+                security: account.smtpSecurity,
+                timeout: timeout
+            )
+            do {
+                try await retrySMTP.connectAndAuthenticateXOAuth2(username: retryUser, accessToken: freshToken)
+                return retrySMTP
+            } catch {
+                await retrySMTP.quit()
+                throw error
+            }
+        }
+    }
+
     // MARK: - Live Connection Diagnostics (Add Account Wizard)
 
     /// `password` carries either the app password OR the serialized `OAuthTokenBundle` JSON for `.oauth2` accounts.
@@ -202,21 +360,15 @@ public actor MailSyncEngine {
             return SyncAccountOutcome(newUnreadInboxMessages: [], syncedFolderCount: 0)
         }
 
-        let client = IMAPClient(
-            host: account.imapHost,
-            port: account.imapPort,
-            security: account.imapSecurity,
-            timeout: 25
-        )
-
+        var client: IMAPClient?
         var workingAccount = account
         var newlyArrivedUnreadInbox: [MailMessage] = []
         var syncedFolderCount = 0
         do {
-            try await client.connect()
-            try await authenticateIMAP(client, account: account)
+            let connected = try await connectAndAuthenticateIMAP(account: account, timeout: 25)
+            client = connected
 
-            let mailboxes = try await client.listMailboxes()
+            let mailboxes = try await connected.listMailboxes()
             let existingFolders = try await store.fetchFolders(accountId: account.id)
             let existingByImap = Dictionary(uniqueKeysWithValues: existingFolders.map { ($0.imapName, $0) })
 
@@ -252,7 +404,7 @@ public actor MailSyncEngine {
 
             for var folder in targetFolders {
                 do {
-                    let status = try await client.examine(mailbox: folder.imapName)
+                    let status = try await connected.examine(mailbox: folder.imapName)
                     // Handle IMAP UIDVALIDITY reset cleanly (purge stale UIDs from old epoch)
                     if folder.uidValidity != 0 && status.uidValidity != 0 && folder.uidValidity != status.uidValidity {
                         try await store.resetFolderForUIDValidityChange(folderId: folder.id, newUIDValidity: status.uidValidity)
@@ -266,7 +418,7 @@ public actor MailSyncEngine {
                     // sync read/star/delete changes made on phone/webmail
                     if isIncrementalSync && (folder.role == .inbox || folder.role == .archive),
                        let bounds = try? await store.fetchRecentUIDBounds(inFolderId: folder.id, limit: 60) {
-                        if let remoteFlags = try? await client.fetchFlags(from: bounds.minUID, to: bounds.maxUID) {
+                        if let remoteFlags = try? await connected.fetchFlags(from: bounds.minUID, to: bounds.maxUID) {
                             _ = try? await store.reconcileRemoteFolderFlags(
                                 folderId: folder.id,
                                 remoteFlags: remoteFlags,
@@ -277,7 +429,7 @@ public actor MailSyncEngine {
                         }
                     }
 
-                    let allUIDs = try await client.searchAllUIDs(afterUID: 0)
+                    let allUIDs = try await connected.searchAllUIDs(afterUID: 0)
                     let existingUIDs = (try? await store.existingMessageUIDs(inFolderId: folder.id)) ?? []
                     let targetWindow: Int
                     switch folder.role {
@@ -304,7 +456,7 @@ public actor MailSyncEngine {
                             idx = end
                             let fetched: [IMAPFetchedMessage]
                             do {
-                                fetched = try await client.fetchHeaders(uids: chunk)
+                                fetched = try await connected.fetchHeaders(uids: chunk)
                             } catch let transportErr as TransportError {
                                 folderHadChunkFailure = true
                                 throw transportErr
@@ -373,7 +525,7 @@ public actor MailSyncEngine {
                 }
             }
 
-            await client.logout()
+            await connected.logout()
 
             // Execute enabled Mail Auto-Rules against newly arrived INBOX messages
             if !newlyArrivedUnreadInbox.isEmpty {
@@ -399,10 +551,12 @@ public actor MailSyncEngine {
                 syncedFolderCount: syncedFolderCount
             )
         } catch {
-            if error is TransportError {
-                await client.closeImmediately()
-            } else {
-                await client.logout()
+            if let client {
+                if error is TransportError {
+                    await client.closeImmediately()
+                } else {
+                    await client.logout()
+                }
             }
             workingAccount.lastError = error.localizedDescription
             try? await store.upsertAccount(workingAccount)
@@ -414,16 +568,8 @@ public actor MailSyncEngine {
     @discardableResult
     public func syncFolder(_ folder: MailFolder, account: MailAccount, maxMessages: Int = 35) async throws -> Int {
         guard !account.isDemo else { return 0 }
-        let client = IMAPClient(
-            host: account.imapHost,
-            port: account.imapPort,
-            security: account.imapSecurity,
-            timeout: 25
-        )
+        let client = try await connectAndAuthenticateIMAP(account: account, timeout: 25)
         do {
-            try await client.connect()
-            try await authenticateIMAP(client, account: account)
-
             var updatedFolder = folder
             let status = try await client.examine(mailbox: folder.imapName)
             // Handle IMAP UIDVALIDITY reset cleanly (purge stale UIDs from old epoch)
@@ -509,15 +655,8 @@ public actor MailSyncEngine {
             return 0
         }
 
-        let client = IMAPClient(
-            host: account.imapHost,
-            port: account.imapPort,
-            security: account.imapSecurity,
-            timeout: 25
-        )
+        let client = try await connectAndAuthenticateIMAP(account: account, timeout: 25)
         do {
-            try await client.connect()
-            try await authenticateIMAP(client, account: account)
             _ = try await client.examine(mailbox: folder.imapName)
 
             let olderUIDs = try await client.searchOlderUIDs(beforeUID: lowest)
@@ -580,15 +719,8 @@ public actor MailSyncEngine {
         }
         guard existing.uid > 0, let folder else { return existing }
 
-        let client = IMAPClient(
-            host: account.imapHost,
-            port: account.imapPort,
-            security: account.imapSecurity,
-            timeout: 25
-        )
+        let client = try await connectAndAuthenticateIMAP(account: account, timeout: 25)
         do {
-            try await client.connect()
-            try await authenticateIMAP(client, account: account)
             _ = try await client.examine(mailbox: folder.imapName)
 
             guard let full = try await client.fetchFullMessage(uid: existing.uid),
@@ -633,21 +765,21 @@ public actor MailSyncEngine {
         let groupedByAccount = Dictionary(grouping: messages, by: \.accountId)
         for (accId, accMessages) in groupedByAccount {
             guard let acc = accountsById[accId], !acc.isDemo else { continue }
-            let client = IMAPClient(host: acc.imapHost, port: acc.imapPort, security: acc.imapSecurity)
+            var client: IMAPClient?
             do {
-                try await client.connect()
-                try await authenticateIMAP(client, account: acc)
+                let connected = try await connectAndAuthenticateIMAP(account: acc)
+                client = connected
                 let byFolder = Dictionary(grouping: accMessages, by: \.folderId)
                 for (fid, folderMsgs) in byFolder {
                     guard let folder = foldersById[fid] else { continue }
-                    _ = try await client.select(mailbox: folder.imapName)
+                    _ = try await connected.select(mailbox: folder.imapName)
                     for m in folderMsgs where m.uid > 0 {
-                        try? await client.setSeen(uid: m.uid, isRead: isRead)
+                        try? await connected.setSeen(uid: m.uid, isRead: isRead)
                     }
                 }
-                await client.logout()
+                await connected.logout()
             } catch {
-                await client.logout()
+                if let client { await client.logout() }
             }
         }
     }
@@ -661,21 +793,21 @@ public actor MailSyncEngine {
         let groupedByAccount = Dictionary(grouping: messages, by: \.accountId)
         for (accId, accMessages) in groupedByAccount {
             guard let acc = accountsById[accId], !acc.isDemo else { continue }
-            let client = IMAPClient(host: acc.imapHost, port: acc.imapPort, security: acc.imapSecurity)
+            var client: IMAPClient?
             do {
-                try await client.connect()
-                try await authenticateIMAP(client, account: acc)
+                let connected = try await connectAndAuthenticateIMAP(account: acc)
+                client = connected
                 let byFolder = Dictionary(grouping: accMessages, by: \.folderId)
                 for (fid, folderMsgs) in byFolder {
                     guard let folder = foldersById[fid] else { continue }
-                    _ = try await client.select(mailbox: folder.imapName)
+                    _ = try await connected.select(mailbox: folder.imapName)
                     for m in folderMsgs where m.uid > 0 {
-                        try? await client.setFlagged(uid: m.uid, isStarred: isStarred)
+                        try? await connected.setFlagged(uid: m.uid, isStarred: isStarred)
                     }
                 }
-                await client.logout()
+                await connected.logout()
             } catch {
-                await client.logout()
+                if let client { await client.logout() }
             }
         }
     }
@@ -689,22 +821,22 @@ public actor MailSyncEngine {
         let groupedByAccount = Dictionary(grouping: messages, by: \.accountId)
         for (accId, accMessages) in groupedByAccount {
             guard let acc = accountsById[accId], !acc.isDemo else { continue }
-            let client = IMAPClient(host: acc.imapHost, port: acc.imapPort, security: acc.imapSecurity)
+            var client: IMAPClient?
             do {
-                try await client.connect()
-                try await authenticateIMAP(client, account: acc)
-                await client.refreshCapabilities()
+                let connected = try await connectAndAuthenticateIMAP(account: acc)
+                client = connected
+                await connected.refreshCapabilities()
                 let byFolder = Dictionary(grouping: accMessages, by: \.folderId)
                 for (fid, folderMsgs) in byFolder {
                     guard let folder = foldersById[fid] else { continue }
                     let validUIDs = folderMsgs.map(\.uid).filter { $0 > 0 }
                     guard !validUIDs.isEmpty else { continue }
-                    _ = try await client.select(mailbox: folder.imapName)
-                    try? await client.deleteMessages(uids: validUIDs)
+                    _ = try await connected.select(mailbox: folder.imapName)
+                    try? await connected.deleteMessages(uids: validUIDs)
                 }
-                await client.logout()
+                await connected.logout()
             } catch {
-                await client.logout()
+                if let client { await client.logout() }
             }
         }
     }
@@ -716,15 +848,15 @@ public actor MailSyncEngine {
 
     public func pushRemoteRead(message: MailMessage, isRead: Bool, account: MailAccount, folder: MailFolder?) async {
         guard !account.isDemo, message.uid > 0, let folder else { return }
-        let client = IMAPClient(host: account.imapHost, port: account.imapPort, security: account.imapSecurity)
+        var client: IMAPClient?
         do {
-            try await client.connect()
-            try await authenticateIMAP(client, account: account)
-            _ = try await client.select(mailbox: folder.imapName)
-            try await client.setSeen(uid: message.uid, isRead: isRead)
-            await client.logout()
+            let connected = try await connectAndAuthenticateIMAP(account: account)
+            client = connected
+            _ = try await connected.select(mailbox: folder.imapName)
+            try await connected.setSeen(uid: message.uid, isRead: isRead)
+            await connected.logout()
         } catch {
-            await client.logout()
+            if let client { await client.logout() }
         }
     }
 
@@ -735,15 +867,15 @@ public actor MailSyncEngine {
 
     public func pushRemoteStarred(message: MailMessage, isStarred: Bool, account: MailAccount, folder: MailFolder?) async {
         guard !account.isDemo, message.uid > 0, let folder else { return }
-        let client = IMAPClient(host: account.imapHost, port: account.imapPort, security: account.imapSecurity)
+        var client: IMAPClient?
         do {
-            try await client.connect()
-            try await authenticateIMAP(client, account: account)
-            _ = try await client.select(mailbox: folder.imapName)
-            try await client.setFlagged(uid: message.uid, isStarred: isStarred)
-            await client.logout()
+            let connected = try await connectAndAuthenticateIMAP(account: account)
+            client = connected
+            _ = try await connected.select(mailbox: folder.imapName)
+            try await connected.setFlagged(uid: message.uid, isStarred: isStarred)
+            await connected.logout()
         } catch {
-            await client.logout()
+            if let client { await client.logout() }
         }
     }
 
@@ -754,15 +886,15 @@ public actor MailSyncEngine {
 
     public func pushRemoteDelete(message: MailMessage, account: MailAccount, folder: MailFolder?) async {
         guard !account.isDemo, message.uid > 0, let folder else { return }
-        let client = IMAPClient(host: account.imapHost, port: account.imapPort, security: account.imapSecurity)
+        var client: IMAPClient?
         do {
-            try await client.connect()
-            try await authenticateIMAP(client, account: account)
-            _ = try await client.select(mailbox: folder.imapName)
-            try await client.deleteMessage(uid: message.uid)
-            await client.logout()
+            let connected = try await connectAndAuthenticateIMAP(account: account)
+            client = connected
+            _ = try await connected.select(mailbox: folder.imapName)
+            try await connected.deleteMessage(uid: message.uid)
+            await connected.logout()
         } catch {
-            await client.logout()
+            if let client { await client.logout() }
         }
     }
 
@@ -798,30 +930,30 @@ public actor MailSyncEngine {
         for (accId, accMessages) in groupedByAccount {
             guard let acc = accountsById[accId], !acc.isDemo,
                   let archiveFolder = remoteArchiveFoldersByAccount[accId] else { continue }
-            let client = IMAPClient(host: acc.imapHost, port: acc.imapPort, security: acc.imapSecurity)
+            var client: IMAPClient?
             do {
-                try await client.connect()
-                try await authenticateIMAP(client, account: acc)
-                await client.refreshCapabilities()
+                let connected = try await connectAndAuthenticateIMAP(account: acc)
+                client = connected
+                await connected.refreshCapabilities()
                 // Ensure the destination Archive mailbox exists on the server before moving/copying
-                let remoteBoxes = (try? await client.listMailboxes()) ?? []
+                let remoteBoxes = (try? await connected.listMailboxes()) ?? []
                 let archiveExists = remoteBoxes.contains {
                     $0.rawName.caseInsensitiveCompare(archiveFolder.imapName) == .orderedSame
                 }
                 if !archiveExists {
-                    _ = try? await client.createMailbox(ModifiedUTF7.decode(archiveFolder.imapName))
+                    _ = try? await connected.createMailbox(ModifiedUTF7.decode(archiveFolder.imapName))
                 }
                 let byFolder = Dictionary(grouping: accMessages, by: \.folderId)
                 for (fid, folderMsgs) in byFolder {
                     guard let srcFolder = foldersById[fid], srcFolder.id != archiveFolder.id else { continue }
                     let validUIDs = folderMsgs.map(\.uid).filter { $0 > 0 }
                     guard !validUIDs.isEmpty else { continue }
-                    _ = try await client.select(mailbox: srcFolder.imapName)
-                    try? await client.moveMessages(uids: validUIDs, to: archiveFolder.imapName)
+                    _ = try await connected.select(mailbox: srcFolder.imapName)
+                    try? await connected.moveMessages(uids: validUIDs, to: archiveFolder.imapName)
                 }
-                await client.logout()
+                await connected.logout()
             } catch {
-                await client.logout()
+                if let client { await client.logout() }
             }
         }
     }
@@ -854,21 +986,21 @@ public actor MailSyncEngine {
     ) async {
         guard !account.isDemo else { return }
         let byFolder = Dictionary(grouping: messages, by: \.folderId)
-        let client = IMAPClient(host: account.imapHost, port: account.imapPort, security: account.imapSecurity)
+        var client: IMAPClient?
         do {
-            try await client.connect()
-            try await authenticateIMAP(client, account: account)
-            await client.refreshCapabilities()
+            let connected = try await connectAndAuthenticateIMAP(account: account)
+            client = connected
+            await connected.refreshCapabilities()
             for (fid, folderMsgs) in byFolder {
                 guard let srcFolder = foldersById[fid], srcFolder.id != destinationFolder.id else { continue }
                 let validUIDs = folderMsgs.map(\.uid).filter { $0 > 0 }
                 guard !validUIDs.isEmpty else { continue }
-                _ = try await client.select(mailbox: srcFolder.imapName)
-                try? await client.moveMessages(uids: validUIDs, to: destinationFolder.imapName)
+                _ = try await connected.select(mailbox: srcFolder.imapName)
+                try? await connected.moveMessages(uids: validUIDs, to: destinationFolder.imapName)
             }
-            await client.logout()
+            await connected.logout()
         } catch {
-            await client.logout()
+            if let client { await client.logout() }
         }
     }
 
@@ -876,17 +1008,17 @@ public actor MailSyncEngine {
     public func emptyFolder(_ folder: MailFolder, account: MailAccount) async throws {
         try await store.emptyFolder(folderId: folder.id)
         guard !account.isDemo else { return }
-        let client = IMAPClient(host: account.imapHost, port: account.imapPort, security: account.imapSecurity)
+        var client: IMAPClient?
         do {
-            try await client.connect()
-            try await authenticateIMAP(client, account: account)
-            let status = try await client.select(mailbox: folder.imapName)
+            let connected = try await connectAndAuthenticateIMAP(account: account)
+            client = connected
+            let status = try await connected.select(mailbox: folder.imapName)
             if status.exists > 0 {
-                try await client.emptySelectedMailbox()
+                try await connected.emptySelectedMailbox()
             }
-            await client.logout()
+            await connected.logout()
         } catch {
-            await client.logout()
+            if let client { await client.logout() }
         }
     }
 
@@ -898,10 +1030,8 @@ public actor MailSyncEngine {
         }
         var rawImapName = ModifiedUTF7.encode(trimmed)
         if !account.isDemo {
-            let client = IMAPClient(host: account.imapHost, port: account.imapPort, security: account.imapSecurity)
+            let client = try await connectAndAuthenticateIMAP(account: account)
             do {
-                try await client.connect()
-                try await authenticateIMAP(client, account: account)
                 rawImapName = try await client.createMailbox(trimmed)
                 await client.logout()
             } catch {
@@ -923,10 +1053,8 @@ public actor MailSyncEngine {
     /// Deletes a custom folder from both the IMAP server and local SQLite.
     public func deleteFolder(_ folder: MailFolder, account: MailAccount) async throws {
         if !account.isDemo {
-            let client = IMAPClient(host: account.imapHost, port: account.imapPort, security: account.imapSecurity)
+            let client = try await connectAndAuthenticateIMAP(account: account)
             do {
-                try await client.connect()
-                try await authenticateIMAP(client, account: account)
                 try await client.deleteMailbox(folder.imapName)
                 await client.logout()
             } catch {
@@ -945,10 +1073,8 @@ public actor MailSyncEngine {
         }
         var encodedNew = ModifiedUTF7.encode(trimmed)
         if !account.isDemo {
-            let client = IMAPClient(host: account.imapHost, port: account.imapPort, security: account.imapSecurity)
+            let client = try await connectAndAuthenticateIMAP(account: account)
             do {
-                try await client.connect()
-                try await authenticateIMAP(client, account: account)
                 encodedNew = try await client.renameMailbox(from: folder.imapName, to: trimmed)
                 await client.logout()
             } catch {
@@ -1123,14 +1249,8 @@ public actor MailSyncEngine {
         var sentMessageIdHeader: String? = nil
 
         if !account.isDemo {
-            let smtp = SMTPClient(
-                host: account.smtpHost,
-                port: account.smtpPort,
-                security: account.smtpSecurity,
-                timeout: 25
-            )
+            let smtp = try await connectAndAuthenticateSMTPWithRetry(account: account, timeout: 25)
             do {
-                try await connectAndAuthenticateSMTP(smtp, account: account)
                 let rawMIME = try await smtp.send(from: fromAddr, message: effectiveDraft)
                 await smtp.quit()
 
@@ -1142,14 +1262,14 @@ public actor MailSyncEngine {
                 if !Self.providerAutoSavesSent(account) {
                     let folders = try await store.fetchFolders(accountId: account.id)
                     if let sentFolder = folders.first(where: { $0.role == .sent }) {
-                        let imap = IMAPClient(host: account.imapHost, port: account.imapPort, security: account.imapSecurity)
+                        var imap: IMAPClient?
                         do {
-                            try await imap.connect()
-                            try await authenticateIMAP(imap, account: account)
-                            try await imap.appendMessage(to: sentFolder.imapName, rawData: rawMIME)
-                            await imap.logout()
+                            let connected = try await connectAndAuthenticateIMAP(account: account)
+                            imap = connected
+                            try await connected.appendMessage(to: sentFolder.imapName, rawData: rawMIME)
+                            await connected.logout()
                         } catch {
-                            await imap.logout()
+                            if let imap { await imap.logout() }
                         }
                     }
                 }
@@ -1259,16 +1379,11 @@ public actor MailSyncEngine {
         var backoffSeconds: UInt64 = 5
 
         while !Task.isCancelled {
-            let client = IMAPClient(
-                host: account.imapHost,
-                port: account.imapPort,
-                security: account.imapSecurity,
-                timeout: 180
-            )
+            var activeClient: IMAPClient?
             do {
+                let client = try await connectAndAuthenticateIMAP(account: account, timeout: 180)
+                activeClient = client
                 try await withTaskCancellationHandler {
-                    try await client.connect()
-                    try await authenticateIMAP(client, account: account)
                     let supported = try await client.supportsIDLE()
                     guard supported else {
                         await client.logout()
@@ -1295,11 +1410,18 @@ public actor MailSyncEngine {
                     Task { await client.closeImmediately() }
                 }
             } catch {
-                await client.closeImmediately()
+                if let activeClient {
+                    await activeClient.closeImmediately()
+                }
                 onStateChange(false)
                 if Task.isCancelled { break }
+                if Self.isOutlookNotConnectedError(error) {
+                    // Back off more gently on Exchange Online concurrency/proxy rejections so IDLE doesn't pile on sessions
+                    backoffSeconds = max(backoffSeconds, 15)
+                }
                 try? await Task.sleep(for: .seconds(backoffSeconds))
-                backoffSeconds = min(60, backoffSeconds * 2)
+                let maxBackoff: UInt64 = Self.isOutlookNotConnectedError(error) ? 120 : 60
+                backoffSeconds = min(maxBackoff, backoffSeconds * 2)
             }
         }
         onStateChange(false)

@@ -12,6 +12,13 @@ public enum IMAPError: LocalizedError {
         case .greetingFailed(let msg):
             return "IMAP 服务器握手失败：\(msg)"
         case .authenticationFailed(let msg):
+            let lower = msg.lowercased()
+            if lower.contains("user is authenticated but not connected") {
+                return "Outlook / Microsoft 365 服务器临时拒绝连接（\(msg)），请稍后重试；若持续出现请在账号设置中重新进行 Microsoft OAuth 授权并确认邮箱已启用 IMAP。"
+            }
+            if lower.contains("xoauth2") {
+                return "OAuth 2.0 认证失败（请在账号设置中重新授权登录）：\(msg)"
+            }
             return "IMAP 登录验证失败（请确认是否开启了 IMAP 服务并使用授权码/专用密码）：\(msg)"
         case .unsafeLoginRequired(let msg):
             return "邮箱服务器拒绝访问（需要客户端 ID 声明）：\(msg)"

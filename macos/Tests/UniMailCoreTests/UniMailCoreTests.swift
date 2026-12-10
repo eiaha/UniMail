@@ -2129,6 +2129,28 @@ final class UniMailCoreTests: XCTestCase {
         let afterEmpty = try await store.fetchMessages(folderId: inbox.id)
         XCTAssertTrue(afterEmpty.isEmpty)
     }
+
+    func testOutlookXOAuth2ScopeCanonicalizationAndErrorHandling() {
+        let normalized = OAuthService.canonicalMicrosoftRefreshScope(existing: "openid email IMAP.AccessAsUser.All SMTP.Send profile")
+        let tokens = normalized.split(whereSeparator: \.isWhitespace).map(String.init)
+        XCTAssertTrue(tokens.contains("offline_access"))
+        XCTAssertTrue(tokens.contains("https://outlook.office.com/IMAP.AccessAsUser.All"))
+        XCTAssertTrue(tokens.contains("https://outlook.office.com/SMTP.Send"))
+        XCTAssertTrue(tokens.contains("profile"))
+        XCTAssertFalse(tokens.contains("IMAP.AccessAsUser.All"))
+        XCTAssertFalse(tokens.contains("SMTP.Send"))
+
+        let err = IMAPError.authenticationFailed("XOAUTH2 认证被拒绝：NO User is authenticated but not connected.")
+        let desc = err.localizedDescription
+        XCTAssertTrue(desc.contains("Outlook / Microsoft 365"))
+        XCTAssertTrue(desc.contains("User is authenticated but not connected"))
+        XCTAssertFalse(desc.contains("授权码/专用密码"))
+        XCTAssertTrue(MailSyncEngine.isRetryableXOAuth2Error(err))
+
+        let pwdErr = IMAPError.authenticationFailed("NO Login failed")
+        XCTAssertTrue(pwdErr.localizedDescription.contains("授权码/专用密码"))
+        XCTAssertFalse(MailSyncEngine.isRetryableXOAuth2Error(pwdErr))
+    }
 }
 
 // MARK: - Deterministic Mock Transport for Protocol Testing

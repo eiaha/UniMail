@@ -96,7 +96,7 @@ public actor MailSyncEngine {
 
     /// Runs an IMAP operation under a strict per-account single-connection gate for Microsoft Outlook/Office 365
     /// accounts (preempting IDLE first so no two IMAP sockets ever overlap on Exchange Online).
-    private func withMicrosoftSerialGate<T>(
+    private func withMicrosoftSerialGate<T: Sendable>(
         for account: MailAccount,
         _ operation: () async throws -> T
     ) async throws -> T {

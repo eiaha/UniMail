@@ -2158,6 +2158,21 @@ final class UniMailCoreTests: XCTestCase {
         XCTAssertTrue(MailSyncEngine.isMicrosoftIMAPAccount(msById))
         XCTAssertFalse(MailSyncEngine.isMicrosoftIMAPAccount(gmailAcc))
     }
+
+    func testUnchangedFolderSyncSkipAndWALCompaction() async throws {
+        let accId = UUID()
+        let synced = MailFolder(accountId: accId, imapName: "Sent", displayName: "已发送", role: .sent, totalCount: 40, uidValidity: 7, highestUID: 90)
+        XCTAssertTrue(MailSyncEngine.shouldSkipUnchangedFolderSearch(folder: synced, remoteExists: 40, remoteUIDValidity: 7, remoteUIDNext: 91, localCount: 40, targetWindow: 300))
+        XCTAssertFalse(MailSyncEngine.shouldSkipUnchangedFolderSearch(folder: synced, remoteExists: 41, remoteUIDValidity: 7, remoteUIDNext: 92, localCount: 40, targetWindow: 300))
+        XCTAssertFalse(MailSyncEngine.shouldSkipUnchangedFolderSearch(folder: synced, remoteExists: 40, remoteUIDValidity: 8, remoteUIDNext: 91, localCount: 40, targetWindow: 300))
+        XCTAssertFalse(MailSyncEngine.shouldSkipUnchangedFolderSearch(folder: synced, remoteExists: 40, remoteUIDValidity: 7, remoteUIDNext: 91, localCount: 10, targetWindow: 300))
+        XCTAssertTrue(MailSyncEngine.shouldUseIncrementalUIDSearch(folder: synced, remoteExists: 41, remoteUIDValidity: 7, localCount: 40, targetWindow: 300))
+        XCTAssertFalse(MailSyncEngine.shouldUseIncrementalUIDSearch(folder: synced, remoteExists: 41, remoteUIDValidity: 9, localCount: 40, targetWindow: 300))
+
+        let store = try MailStore(inMemory: true)
+        await store.checkpointWALIfNeeded()
+        _ = try await store.vacuumAndCompact()
+    }
 }
 
 // MARK: - Deterministic Mock Transport for Protocol Testing

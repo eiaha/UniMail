@@ -94,6 +94,54 @@ public actor MailSyncEngine {
         try? await Task.sleep(for: .milliseconds(350))
     }
 
+    /// Determines whether an unchanged folder can safely skip `UID SEARCH` completely based on
+    /// RFC 3501 `EXAMINE` metadata (`UIDVALIDITY`, `EXISTS`, `UIDNEXT`) and local cached window completeness.
+    public static func shouldSkipUnchangedFolderSearch(
+        folder: MailFolder,
+        remoteExists: Int,
+        remoteUIDValidity: UInt32,
+        remoteUIDNext: UInt32,
+        localCount: Int,
+        targetWindow: Int
+    ) -> Bool {
+        guard folder.uidValidity > 0, remoteUIDValidity > 0, folder.uidValidity == remoteUIDValidity else {
+            return false
+        }
+        if remoteExists == 0 && localCount == 0 {
+            return true
+        }
+        guard folder.highestUID > 0 else { return false }
+        let expectedWindow = min(remoteExists, targetWindow)
+        guard localCount >= expectedWindow else { return false }
+        if remoteUIDNext > 0 && remoteUIDNext <= folder.highestUID + 1 {
+            return true
+        }
+        // For non-INBOX/Archive folders, identical EXISTS + full window also guarantees no new mail arrived
+        if folder.role != .inbox && folder.role != .archive && remoteExists == folder.totalCount {
+            return true
+        }
+        return false
+    }
+
+    /// Determines whether we can issue a fast incremental `UID SEARCH UID (highest+1):*`
+    /// instead of fetching all historical UIDs in the folder.
+    public static func shouldUseIncrementalUIDSearch(
+        folder: MailFolder,
+        remoteExists: Int,
+        remoteUIDValidity: UInt32,
+        localCount: Int,
+        targetWindow: Int
+    ) -> Bool {
+        guard folder.uidValidity > 0, remoteUIDValidity > 0, folder.uidValidity == remoteUIDValidity else {
+            return false
+        }
+        guard folder.highestUID > 0 else { return false }
+        // Judge window completeness against the PREVIOUSLY synced total (not the new remote EXISTS),
+        // so a freshly arrived message still qualifies for the cheap incremental `UID SEARCH`.
+        let expectedWindow = min(max(folder.totalCount, 0), targetWindow)
+        return localCount >= expectedWindow
+    }
+
     /// Runs an IMAP operation under a strict per-account single-connection gate for Microsoft Outlook/Office 365
     /// accounts (preempting IDLE first so no two IMAP sockets ever overlap on Exchange Online).
     private func withMicrosoftSerialGate<T: Sendable>(
@@ -493,7 +541,6 @@ public actor MailSyncEngine {
                         }
                     }
 
-                    let allUIDs = try await connected.searchAllUIDs(afterUID: 0)
                     let existingUIDs = (try? await store.existingMessageUIDs(inFolderId: folder.id)) ?? []
                     let targetWindow: Int
                     switch folder.role {
@@ -504,9 +551,31 @@ public actor MailSyncEngine {
                     default:
                         targetWindow = min(maxMessagesPerFolder, 200)
                     }
-                    let windowUIDs = Array(allUIDs.suffix(targetWindow))
+
+                    let skipSearch = Self.shouldSkipUnchangedFolderSearch(
+                        folder: folder,
+                        remoteExists: status.exists,
+                        remoteUIDValidity: status.uidValidity,
+                        remoteUIDNext: status.uidNext,
+                        localCount: existingUIDs.count,
+                        targetWindow: targetWindow
+                    )
                     let prevHighest = folder.highestUID
-                    let recentUIDs = windowUIDs.filter { !existingUIDs.contains($0) }
+                    let recentUIDs: [UInt32]
+                    if skipSearch {
+                        recentUIDs = []
+                    } else {
+                        let useIncremental = Self.shouldUseIncrementalUIDSearch(
+                            folder: folder,
+                            remoteExists: status.exists,
+                            remoteUIDValidity: status.uidValidity,
+                            localCount: existingUIDs.count,
+                            targetWindow: targetWindow
+                        )
+                        let allUIDs = try await connected.searchAllUIDs(afterUID: useIncremental ? folder.highestUID : 0)
+                        let windowUIDs = Array(allUIDs.suffix(targetWindow))
+                        recentUIDs = windowUIDs.filter { !existingUIDs.contains($0) }
+                    }
                     if !recentUIDs.isEmpty {
                         // Fetch headers in chunks of 50 (newest first) so large mailboxes never hit IMAP command limits
                         let orderedFetch = Array(recentUIDs.reversed())
@@ -610,6 +679,7 @@ public actor MailSyncEngine {
             workingAccount.lastSyncDate = Date()
             workingAccount.lastError = nil
             try await store.upsertAccount(workingAccount)
+            await store.checkpointWALIfNeeded()
             return SyncAccountOutcome(
                 newUnreadInboxMessages: newlyArrivedUnreadInbox,
                 syncedFolderCount: syncedFolderCount
@@ -626,6 +696,149 @@ public actor MailSyncEngine {
             try? await store.upsertAccount(workingAccount)
             throw error
         }
+        }
+    }
+
+    /// Ultra-fast INBOX-only sync triggered by IMAP `IDLE` server push (<1s latency, zero multi-folder scan overhead).
+    /// Automatically falls back to full `syncAccount` if the account has not been initialized yet.
+    @discardableResult
+    public func syncInboxFast(_ account: MailAccount, maxMessages: Int = 500) async throws -> SyncAccountOutcome {
+        if account.isDemo {
+            return SyncAccountOutcome(newUnreadInboxMessages: [], syncedFolderCount: 0)
+        }
+        if let existingTask = activeSyncTasks[account.id] {
+            return try await existingTask.value
+        }
+        let existingFolders = try await store.fetchFolders(accountId: account.id)
+        guard var inbox = existingFolders.first(where: { $0.role == .inbox }) else {
+            return try await syncAccount(account, maxMessagesPerFolder: maxMessages)
+        }
+
+        return try await withMicrosoftSerialGate(for: account) {
+            var client: IMAPClient?
+            var workingAccount = account
+            var newlyArrivedUnreadInbox: [MailMessage] = []
+            do {
+                let connected = try await connectAndAuthenticateIMAP(account: account, timeout: 20)
+                client = connected
+
+                let status = try await connected.examine(mailbox: inbox.imapName)
+                if inbox.uidValidity != 0 && status.uidValidity != 0 && inbox.uidValidity != status.uidValidity {
+                    try await store.resetFolderForUIDValidityChange(folderId: inbox.id, newUIDValidity: status.uidValidity)
+                    inbox.uidValidity = status.uidValidity
+                    inbox.highestUID = 0
+                }
+
+                let isIncremental = (inbox.highestUID > 0 && status.uidValidity > 0 && inbox.uidValidity == status.uidValidity)
+                if isIncremental,
+                   let bounds = try? await store.fetchRecentUIDBounds(inFolderId: inbox.id, limit: 60) {
+                    if let remoteFlags = try? await connected.fetchFlags(from: bounds.minUID, to: bounds.maxUID) {
+                        _ = try? await store.reconcileRemoteFolderFlags(
+                            folderId: inbox.id,
+                            remoteFlags: remoteFlags,
+                            minUID: bounds.minUID,
+                            maxUID: bounds.maxUID,
+                            remoteExists: status.exists
+                        )
+                    }
+                }
+
+                let existingUIDs = (try? await store.existingMessageUIDs(inFolderId: inbox.id)) ?? []
+                let skipSearch = Self.shouldSkipUnchangedFolderSearch(
+                    folder: inbox,
+                    remoteExists: status.exists,
+                    remoteUIDValidity: status.uidValidity,
+                    remoteUIDNext: status.uidNext,
+                    localCount: existingUIDs.count,
+                    targetWindow: maxMessages
+                )
+                let prevHighest = inbox.highestUID
+                let recentUIDs: [UInt32]
+                if skipSearch {
+                    recentUIDs = []
+                } else {
+                    let useIncremental = Self.shouldUseIncrementalUIDSearch(
+                        folder: inbox,
+                        remoteExists: status.exists,
+                        remoteUIDValidity: status.uidValidity,
+                        localCount: existingUIDs.count,
+                        targetWindow: maxMessages
+                    )
+                    let uids = try await connected.searchAllUIDs(afterUID: useIncremental ? inbox.highestUID : 0)
+                    recentUIDs = Array(uids.suffix(maxMessages)).filter { !existingUIDs.contains($0) }
+                }
+
+                if !recentUIDs.isEmpty {
+                    let orderedFetch = Array(recentUIDs.reversed())
+                    var parsedMessages: [MailMessage] = []
+                    var folderHadChunkFailure = false
+                    var maxFetchedUID: UInt32 = 0
+                    var idx = 0
+                    while idx < orderedFetch.count {
+                        let end = min(idx + 50, orderedFetch.count)
+                        let chunk = Array(orderedFetch[idx..<end])
+                        idx = end
+                        let fetched: [IMAPFetchedMessage]
+                        do {
+                            fetched = try await connected.fetchHeaders(uids: chunk)
+                        } catch let transportErr as TransportError {
+                            folderHadChunkFailure = true
+                            throw transportErr
+                        } catch {
+                            folderHadChunkFailure = true
+                            continue
+                        }
+                        for item in fetched {
+                            if item.uid > maxFetchedUID { maxFetchedUID = item.uid }
+                        }
+                        let batch = parseHeaderBatch(fetched, accountId: account.id, folder: inbox)
+                        parsedMessages.append(contentsOf: batch)
+                        for msg in batch where isIncremental && !msg.isRead && msg.uid > prevHighest {
+                            newlyArrivedUnreadInbox.append(msg)
+                        }
+                    }
+                    if !parsedMessages.isEmpty {
+                        try await store.upsertMessages(parsedMessages)
+                    }
+                    if !folderHadChunkFailure && maxFetchedUID > 0 {
+                        inbox.highestUID = max(inbox.highestUID, maxFetchedUID)
+                    }
+                }
+                inbox.uidValidity = status.uidValidity
+                inbox.totalCount = max(inbox.totalCount, status.exists)
+                try await store.upsertFolders([inbox])
+                await connected.logout()
+
+                if !newlyArrivedUnreadInbox.isEmpty {
+                    let enabledRules = ((try? await store.fetchRules()) ?? []).filter(\.isEnabled)
+                    if !enabledRules.isEmpty {
+                        let suppressedIds = await applyRules(
+                            enabledRules,
+                            to: newlyArrivedUnreadInbox,
+                            account: workingAccount,
+                            accountFolders: existingFolders
+                        )
+                        if !suppressedIds.isEmpty {
+                            newlyArrivedUnreadInbox.removeAll { suppressedIds.contains($0.id) }
+                        }
+                    }
+                }
+
+                workingAccount.lastSyncDate = Date()
+                workingAccount.lastError = nil
+                try await store.upsertAccount(workingAccount)
+                await store.checkpointWALIfNeeded()
+                return SyncAccountOutcome(newUnreadInboxMessages: newlyArrivedUnreadInbox, syncedFolderCount: 1)
+            } catch {
+                if let client {
+                    if error is TransportError {
+                        await client.closeImmediately()
+                    } else {
+                        await client.logout()
+                    }
+                }
+                throw error
+            }
         }
     }
 

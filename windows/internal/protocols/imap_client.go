@@ -29,10 +29,15 @@ type IMAPClient struct {
 	tagSeq          int
 	host            string
 	lastUIDValidity uint32
+	lastExists      int
+	lastUIDNext     uint32
 	closeMu         sync.Mutex
 	closeOnce       sync.Once
 	onClose         func()
 }
+
+func (c *IMAPClient) LastExists() int      { return c.lastExists }
+func (c *IMAPClient) LastUIDNext() uint32  { return c.lastUIDNext }
 
 // SetOnClose registers a single-fire cleanup callback invoked when Close or ForceClose completes.
 func (c *IMAPClient) SetOnClose(fn func()) {
@@ -377,13 +382,39 @@ func (c *IMAPClient) ListFolders(accountID string) ([]models.MailFolder, error) 
 	return out, nil
 }
 
-var reUIDValidity = regexp.MustCompile(`(?i)\[UIDVALIDITY\s+(\d+)\]`)
+var (
+	reUIDValidity = regexp.MustCompile(`(?i)\[UIDVALIDITY\s+(\d+)\]`)
+	reUIDNext     = regexp.MustCompile(`(?i)\[UIDNEXT\s+(\d+)\]`)
+	reExists      = regexp.MustCompile(`(?i)^\*\s+(\d+)\s+EXISTS\b`)
+)
 
 func parseUIDValidity(lines []string) uint32 {
 	for _, l := range lines {
 		if m := reUIDValidity.FindStringSubmatch(l); len(m) == 2 {
 			if v, err := strconv.ParseUint(m[1], 10, 32); err == nil {
 				return uint32(v)
+			}
+		}
+	}
+	return 0
+}
+
+func parseUIDNext(lines []string) uint32 {
+	for _, l := range lines {
+		if m := reUIDNext.FindStringSubmatch(l); len(m) == 2 {
+			if v, err := strconv.ParseUint(m[1], 10, 32); err == nil {
+				return uint32(v)
+			}
+		}
+	}
+	return 0
+}
+
+func parseExists(lines []string) int {
+	for _, l := range lines {
+		if m := reExists.FindStringSubmatch(l); len(m) == 2 {
+			if v, err := strconv.Atoi(m[1]); err == nil {
+				return v
 			}
 		}
 	}
@@ -399,6 +430,8 @@ func (c *IMAPClient) Select(mailbox string) error {
 	}
 	if err == nil {
 		c.lastUIDValidity = parseUIDValidity(lines)
+		c.lastUIDNext = parseUIDNext(lines)
+		c.lastExists = parseExists(lines)
 	}
 	return err
 }
@@ -414,6 +447,8 @@ func (c *IMAPClient) Examine(mailbox string) error {
 	}
 	if err == nil {
 		c.lastUIDValidity = parseUIDValidity(lines)
+		c.lastUIDNext = parseUIDNext(lines)
+		c.lastExists = parseExists(lines)
 	}
 	return err
 }
@@ -434,7 +469,15 @@ func (c *IMAPClient) DeleteMailbox(imapName string) error {
 }
 
 func (c *IMAPClient) UIDSearchAll() ([]uint32, error) {
-	lines, err := c.cmd("UID SEARCH ALL")
+	return c.UIDSearchAfter(0)
+}
+
+func (c *IMAPClient) UIDSearchAfter(afterUID uint32) ([]uint32, error) {
+	cmd := "UID SEARCH ALL"
+	if afterUID > 0 {
+		cmd = fmt.Sprintf("UID SEARCH UID %d:*", afterUID+1)
+	}
+	lines, err := c.cmd(cmd)
 	if err != nil {
 		return nil, err
 	}
@@ -444,7 +487,9 @@ func (c *IMAPClient) UIDSearchAll() ([]uint32, error) {
 			fields := strings.Fields(l)[2:]
 			for _, f := range fields {
 				if v, err := strconv.ParseUint(f, 10, 32); err == nil {
-					uids = append(uids, uint32(v))
+					if uint32(v) > afterUID {
+						uids = append(uids, uint32(v))
+					}
 				}
 			}
 		}

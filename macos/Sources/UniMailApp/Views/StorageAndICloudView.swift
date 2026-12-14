@@ -166,6 +166,29 @@ struct StorageAndICloudView: View {
                             }
                             .padding(.horizontal, 18)
                             .padding(.vertical, 14)
+
+                            Divider().padding(.leading, 18)
+
+                            // Row 3: Compact & Optimize SQLite Database (WAL Truncate + VACUUM)
+                            HStack(spacing: 12) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(L("压缩优化本地数据库", en: "Compact & Optimize Database", ja: "ローカル DB の圧縮と最適化"))
+                                        .font(.system(size: 13.5, weight: .medium))
+                                    Text(L("立即合并 WAL 日志并回收已删邮件碎片空间，减少 iCloud 云盘同步体积", en: "Merge WAL journal and reclaim deleted message space to keep iCloud Drive sync lightweight", ja: "WAL ログを統合して削除済み領域を回収し、iCloud Drive 同期を軽量化します"))
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(.tertiary)
+                                }
+                                Spacer()
+
+                                Button(L("立即压缩优化", en: "Compact Now", ja: "今すぐ最適化")) {
+                                    Task { await viewModel.compactLocalDatabase() }
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .disabled(viewModel.isBusyStorageOperation)
+                            }
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 14)
                         }
                     }
 

@@ -753,6 +753,30 @@ const StorageBackupTool: React.FC<{ onToast: (m: string) => void; onRefreshMail:
             >
               {t('恢复默认目录')}
             </button>
+            <button
+              type="button"
+              className="btn"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                try {
+                  const r = await api.compactDatabase();
+                  reload();
+                  const fmt = (n: number) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+                  onToast(
+                    r.savedBytes > 10240
+                      ? tr(`数据库已压缩优化，释放 ${fmt(r.savedBytes)}（当前 ${fmt(r.afterBytes)}）`, `Database compacted, reclaimed ${fmt(r.savedBytes)} (now ${fmt(r.afterBytes)})`, `データベースを最適化し ${fmt(r.savedBytes)} を解放しました（現在 ${fmt(r.afterBytes)}）`)
+                      : tr(`数据库已完成 WAL 合并与优化（当前 ${fmt(r.afterBytes)}）`, `Database WAL checkpointed and optimized (now ${fmt(r.afterBytes)})`, `WAL 統合と最適化が完了しました（現在 ${fmt(r.afterBytes)}）`),
+                  );
+                } catch (e) {
+                  onToast(tr(`压缩优化失败：${String(e)}`, `Compaction failed: ${String(e)}`, `最適化に失敗しました：${String(e)}`));
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              <HardDrive size={13} /> {tr('压缩优化数据库', 'Compact Database', 'DB を最適化')}
+            </button>
           </div>
 
           <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>

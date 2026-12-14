@@ -78,9 +78,9 @@ cat > "$APP_BUNDLE/Contents/Info.plist" << 'EOF'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>4.0.2</string>
+    <string>4.1.0</string>
     <key>CFBundleVersion</key>
-    <string>46</string>
+    <string>47</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>

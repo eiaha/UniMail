@@ -51,6 +51,56 @@ func (s *MailStore) CheckpointWAL() error {
 	return nil
 }
 
+// CheckpointWALIfNeeded performs lightweight post-sync WAL maintenance:
+// PASSIVE normally, or TRUNCATE when `-wal` grows beyond truncateThresholdBytes.
+func (s *MailStore) CheckpointWALIfNeeded(truncateThresholdBytes int64) {
+	if truncateThresholdBytes <= 0 {
+		truncateThresholdBytes = 1 << 20
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.db == nil {
+		return
+	}
+	walSize := int64(0)
+	if info, err := os.Stat(s.dbPath + "-wal"); err == nil {
+		walSize = info.Size()
+	}
+	if walSize >= truncateThresholdBytes {
+		_, _ = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+	} else {
+		_, _ = s.db.Exec(`PRAGMA wal_checkpoint(PASSIVE)`)
+	}
+}
+
+// CompactDatabase merges WAL and runs SQLite VACUUM to reclaim freed disk space.
+func (s *MailStore) CompactDatabase() (beforeBytes int64, afterBytes int64, err error) {
+	totalBytes := func() int64 {
+		var sum int64
+		for _, p := range []string{s.dbPath, s.dbPath + "-wal", s.dbPath + "-shm"} {
+			if info, stErr := os.Stat(p); stErr == nil {
+				sum += info.Size()
+			}
+		}
+		return sum
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.db == nil {
+		return 0, 0, fmt.Errorf("数据库未打开")
+	}
+	beforeBytes = totalBytes()
+	if _, err = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+		return beforeBytes, beforeBytes, err
+	}
+	if _, err = s.db.Exec(`VACUUM`); err != nil {
+		return beforeBytes, beforeBytes, err
+	}
+	_, _ = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+	afterBytes = totalBytes()
+	return beforeBytes, afterBytes, nil
+}
+
 func (s *MailStore) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

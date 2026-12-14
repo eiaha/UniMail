@@ -268,8 +268,8 @@ func TestUnsubscribeAndRemoteImageBlocking(t *testing.T) {
 }
 
 func TestUpdaterVersionComparison(t *testing.T) {
-	if models.AppVersion != "4.0.2" || models.AppBuild != 46 {
-		t.Fatalf("expected version 4.0.2 build 46, got %s build %d", models.AppVersion, models.AppBuild)
+	if models.AppVersion != "4.1.0" || models.AppBuild != 47 {
+		t.Fatalf("expected version 4.1.0 build 47, got %s build %d", models.AppVersion, models.AppBuild)
 	}
 	prefs := models.DefaultPreferences()
 	if prefs.Language != "system" {
@@ -278,16 +278,16 @@ func TestUpdaterVersionComparison(t *testing.T) {
 	if prefs.UndoSendDelay != 5 {
 		t.Fatalf("expected default UndoSendDelay to be 5, got %d", prefs.UndoSendDelay)
 	}
-	if !services.IsNewerVersion("4.0.3", 46, "4.0.2", 46) {
-		t.Fatal("expected 4.0.3 > 4.0.2")
+	if !services.IsNewerVersion("4.1.1", 47, "4.1.0", 47) {
+		t.Fatal("expected 4.1.1 > 4.1.0")
 	}
-	if !services.IsNewerVersion("4.0.2", 47, "4.0.2", 46) {
-		t.Fatal("expected build 47 > build 46")
+	if !services.IsNewerVersion("4.1.0", 48, "4.1.0", 47) {
+		t.Fatal("expected build 48 > build 47")
 	}
-	if services.IsNewerVersion("4.0.2", 46, "4.0.2", 46) {
+	if services.IsNewerVersion("4.1.0", 47, "4.1.0", 47) {
 		t.Fatal("expected same version & build not newer")
 	}
-	if services.IsNewerVersion("4.0.1", 99, "4.0.2", 46) {
+	if services.IsNewerVersion("4.0.2", 99, "4.1.0", 47) {
 		t.Fatal("expected older version not newer")
 	}
 }
@@ -315,6 +315,40 @@ func TestOutlookXOAuth2RetryableErrorDetection(t *testing.T) {
 	}
 	if services.IsMicrosoftIMAPAccount(models.MailAccount{ProviderID: "gmail", IMAPHost: "imap.gmail.com"}) {
 		t.Fatalf("expected gmail not to be matched for Microsoft single-connection gate")
+	}
+}
+
+func TestUnchangedFolderSkipAndDatabaseCompaction(t *testing.T) {
+	// Unchanged non-INBOX folder with full local window must skip UID SEARCH
+	if !services.ShouldSkipUnchangedFolderSearch(models.RoleSent, 7, 7, 90, 91, 40, 40, 300) {
+		t.Fatal("expected unchanged Sent folder to skip UID SEARCH")
+	}
+	// New mail (UIDNEXT advanced) must search
+	if services.ShouldSkipUnchangedFolderSearch(models.RoleSent, 7, 7, 90, 92, 40, 41, 300) {
+		t.Fatal("expected new UIDNEXT to force UID SEARCH")
+	}
+	// UIDVALIDITY reset must search
+	if services.ShouldSkipUnchangedFolderSearch(models.RoleSent, 7, 8, 90, 91, 40, 40, 300) {
+		t.Fatal("expected UIDVALIDITY change to force UID SEARCH")
+	}
+	// INBOX is never skipped (flag reconciliation always required)
+	if services.ShouldSkipUnchangedFolderSearch(models.RoleInbox, 7, 7, 90, 91, 40, 40, 500) {
+		t.Fatal("expected INBOX never to skip")
+	}
+	// Incomplete local window must search
+	if services.ShouldSkipUnchangedFolderSearch(models.RoleCustom, 7, 7, 90, 91, 10, 40, 200) {
+		t.Fatal("expected incomplete local window to force UID SEARCH")
+	}
+
+	tmp := t.TempDir()
+	st, err := store.Open(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	st.CheckpointWALIfNeeded(1 << 20)
+	if _, _, err := st.CompactDatabase(); err != nil {
+		t.Fatalf("CompactDatabase failed: %v", err)
 	}
 }
 

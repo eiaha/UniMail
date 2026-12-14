@@ -127,6 +127,38 @@ func (e *SyncEngine) getOAuthLock(accountID string) *sync.Mutex {
 	return m
 }
 
+// ShouldSkipUnchangedFolderSearch returns true when EXAMINE metadata proves a non-INBOX/Archive
+// folder has no new UIDs and our local window is already complete (avoids redundant UID SEARCH ALL).
+func ShouldSkipUnchangedFolderSearch(
+	role models.FolderRole,
+	storedUIDValidity, remoteUIDValidity, maxLocalUID, remoteUIDNext uint32,
+	localCount, remoteExists, windowLimit int,
+) bool {
+	if role == models.RoleInbox || role == models.RoleArchive {
+		return false
+	}
+	if storedUIDValidity == 0 || remoteUIDValidity == 0 || storedUIDValidity != remoteUIDValidity {
+		return false
+	}
+	if remoteExists == 0 && localCount == 0 {
+		return true
+	}
+	if maxLocalUID == 0 {
+		return false
+	}
+	expectedWindow := remoteExists
+	if expectedWindow > windowLimit {
+		expectedWindow = windowLimit
+	}
+	if localCount < expectedWindow {
+		return false
+	}
+	if remoteUIDNext > 0 && remoteUIDNext <= maxLocalUID+1 {
+		return true
+	}
+	return false
+}
+
 func (e *SyncEngine) checkUIDValidity(folderID string, uidValidity uint32) {
 	if uidValidity == 0 {
 		return
@@ -439,7 +471,30 @@ func (e *SyncEngine) SyncAccount(ctx context.Context, acc models.MailAccount) (i
 		if err := cli.Examine(f.IMAPName); err != nil {
 			continue
 		}
-		e.checkUIDValidity(f.ID, cli.LastUIDValidity())
+		storedValidity := e.store.GetFolderUIDValidity(f.ID)
+		remoteValidity := cli.LastUIDValidity()
+		remoteExists := cli.LastExists()
+		remoteUIDNext := cli.LastUIDNext()
+		e.checkUIDValidity(f.ID, remoteValidity)
+
+		existing := e.store.ExistingUIDs(f.ID)
+		windowLimit := 500
+		if f.Role != models.RoleInbox {
+			windowLimit = 300
+		}
+		if f.Role == models.RoleCustom {
+			windowLimit = 200
+		}
+		var maxLocalUID uint32
+		for u := range existing {
+			if u > maxLocalUID {
+				maxLocalUID = u
+			}
+		}
+		if ShouldSkipUnchangedFolderSearch(f.Role, storedValidity, remoteValidity, maxLocalUID, remoteUIDNext, len(existing), remoteExists, windowLimit) {
+			continue
+		}
+
 		uids, err := cli.UIDSearchAll()
 		if err != nil {
 			continue
@@ -450,14 +505,6 @@ func (e *SyncEngine) SyncAccount(ctx context.Context, acc models.MailAccount) (i
 		}
 
 		// True set-difference header-first sync (1 KB/email = 1000x faster, never times out on huge mailboxes!)
-		existing := e.store.ExistingUIDs(f.ID)
-		windowLimit := 500
-		if f.Role != models.RoleInbox {
-			windowLimit = 300
-		}
-		if f.Role == models.RoleCustom {
-			windowLimit = 200
-		}
 		winStart := len(uids) - windowLimit
 		if winStart < 0 {
 			winStart = 0
@@ -602,6 +649,7 @@ func (e *SyncEngine) SyncAccount(ctx context.Context, acc models.MailAccount) (i
 
 	now := time.Now()
 	_ = e.store.UpdateAccountSyncStatus(acc.ID, &now, "")
+	e.store.CheckpointWALIfNeeded(1 << 20)
 	e.emit("mail:sync-status", map[string]any{"accountId": acc.ID, "status": "done", "error": ""})
 	e.emit("mail:synced", map[string]any{"accountId": acc.ID, "newCount": newCount, "reconciled": reconciledTotal})
 	if newCount > 0 {
@@ -1081,6 +1129,128 @@ func (e *SyncEngine) StopIdleWatchers() {
 	}
 }
 
+// SyncInboxFast performs an ultra-fast INBOX-only sync for IMAP IDLE push notifications
+// (<1s latency, avoids scanning 8-80 secondary folders on every new-mail push).
+func (e *SyncEngine) SyncInboxFast(ctx context.Context, acc models.MailAccount) (int, error) {
+	if acc.IsDemo {
+		return 0, nil
+	}
+	folders, _ := e.store.FetchFolders()
+	inbox := findFolderByRole(folders, acc.ID, models.RoleInbox)
+	if inbox == nil {
+		return e.SyncAccount(ctx, acc)
+	}
+
+	e.mu.Lock()
+	if e.syncing[acc.ID] {
+		e.mu.Unlock()
+		return 0, nil
+	}
+	e.syncing[acc.ID] = true
+	e.mu.Unlock()
+	defer func() {
+		e.mu.Lock()
+		delete(e.syncing, acc.ID)
+		e.mu.Unlock()
+	}()
+
+	cli, err := e.connectIMAP(ctx, acc)
+	if err != nil {
+		return 0, err
+	}
+	defer func() {
+		if cli != nil {
+			_ = cli.Close()
+		}
+	}()
+
+	if err := cli.Examine(inbox.IMAPName); err != nil {
+		return 0, err
+	}
+	storedValidity := e.store.GetFolderUIDValidity(inbox.ID)
+	remoteValidity := cli.LastUIDValidity()
+	e.checkUIDValidity(inbox.ID, remoteValidity)
+
+	existing := e.store.ExistingUIDs(inbox.ID)
+	var maxLocalUID uint32
+	for u := range existing {
+		if u > maxLocalUID {
+			maxLocalUID = u
+		}
+	}
+
+	var uids []uint32
+	// Gaps from any earlier partial sync are healed by the periodic full SyncAccount; IDLE fast-path only needs new UIDs.
+	incremental := storedValidity > 0 && storedValidity == remoteValidity && maxLocalUID > 0
+	if incremental {
+		uids, err = cli.UIDSearchAfter(maxLocalUID)
+	} else {
+		uids, err = cli.UIDSearchAll()
+	}
+	if err != nil {
+		return 0, err
+	}
+
+	winStart := len(uids) - 500
+	if winStart < 0 {
+		winStart = 0
+	}
+	var toFetch []uint32
+	for _, u := range uids[winStart:] {
+		if !existing[u] {
+			toFetch = append(toFetch, u)
+		}
+	}
+
+	rules, _ := e.store.FetchRules()
+	newCount := 0
+	latestSubject := ""
+	if len(toFetch) > 0 {
+		for i, j := 0, len(toFetch)-1; i < j; i, j = i+1, j-1 {
+			toFetch[i], toFetch[j] = toFetch[j], toFetch[i]
+		}
+		for start := 0; start < len(toFetch) && ctx.Err() == nil; start += 50 {
+			end := start + 50
+			if end > len(toFetch) {
+				end = len(toFetch)
+			}
+			rawMsgs, fetchErr := cli.UIDFetchHeaders(toFetch[start:end])
+			if fetchErr != nil && len(rawMsgs) == 0 {
+				break
+			}
+			var batch []models.MailMessage
+			for _, rm := range rawMsgs {
+				msg := buildHeaderMessage(acc.ID, *inbox, rm)
+				e.applyRulesToIncoming(&msg, rules, folders)
+				if latestSubject == "" {
+					latestSubject = msg.Subject
+				}
+				batch = append(batch, msg)
+			}
+			if len(batch) > 0 {
+				if err := e.store.UpsertMessages(batch); err == nil {
+					newCount += len(batch)
+					e.emit("mail:synced", map[string]any{"accountId": acc.ID, "newCount": len(batch)})
+				}
+			}
+		}
+	}
+
+	now := time.Now()
+	_ = e.store.UpdateAccountSyncStatus(acc.ID, &now, "")
+	e.store.CheckpointWALIfNeeded(1 << 20)
+	e.emit("mail:sync-status", map[string]any{"accountId": acc.ID, "status": "done", "error": ""})
+	if newCount > 0 {
+		e.emit("mail:new-arrivals", map[string]any{
+			"accountId":     acc.ID,
+			"accountEmail":  acc.EmailAddress,
+			"count":         newCount,
+			"latestSubject": latestSubject,
+		})
+	}
+	return newCount, nil
+}
+
 func (e *SyncEngine) idleLoop(ctx context.Context, acc models.MailAccount) {
 	isMS := IsMicrosoftIMAPAccount(acc)
 	backoff := 10 * time.Second
@@ -1174,15 +1344,15 @@ func (e *SyncEngine) idleLoop(ctx context.Context, acc models.MailAccount) {
 			backoff = 10 * time.Second
 			if notified {
 				if isMS {
-					// Release the IDLE connection BEFORE triggering SyncAccount so Exchange Online never sees 2 concurrent sessions!
+					// Release the IDLE connection BEFORE triggering INBOX fast sync so Exchange Online never sees 2 concurrent sessions!
 					clearIdleConn(cli)
 					_ = cli.Close()
 					cli = nil
 					_ = sleepWithContext(ctx, 300*time.Millisecond)
-					_, _ = e.SyncAccount(ctx, acc)
+					_, _ = e.SyncInboxFast(ctx, acc)
 					break
 				}
-				_, _ = e.SyncAccount(ctx, acc)
+				_, _ = e.SyncInboxFast(ctx, acc)
 			}
 		}
 		if cli != nil {

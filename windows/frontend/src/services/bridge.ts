@@ -147,6 +147,7 @@ export const api = {
   resetStorageToDefault: () => invoke<string>('ResetStorageToDefault'),
   useOneDriveStorage: () => invoke<string>('UseOneDriveStorage'),
   createBackupNow: () => invoke<string>('CreateBackupNow'),
+  compactDatabase: () => invoke<{ beforeBytes: number; afterBytes: number; savedBytes: number }>('CompactDatabase'),
   restoreBackupNow: (backupDir: string) => invoke<void>('RestoreBackupNow', backupDir),
   openDataFolder: () => invoke<void>('OpenDataFolder'),
   getMCPInfo: () => invoke<MCPInfo>('GetMCPInfo'),

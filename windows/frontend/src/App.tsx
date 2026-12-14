@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   PenSquare, RefreshCw, Command, Plus, Lock, Undo2, Sun, Moon,
   PanelLeft, SlidersHorizontal, Trash2, X, ArrowDownCircle, Globe, Check, Keyboard,
@@ -13,12 +13,14 @@ import { ACCOUNT_COLOR_HEX, applyThemeVariables, resolveDarkMode } from './theme
 import { Sidebar } from './components/Sidebar';
 import { MessageList } from './components/MessageList';
 import { MessageDetail } from './components/MessageDetail';
-import { ComposeModal } from './components/ComposeModal';
-import { AddAccountModal } from './components/AddAccountModal';
-import { CommandPalette } from './components/CommandPalette';
-import { StandaloneReaderModal } from './components/StandaloneReaderModal';
-import { WorkspaceTools } from './components/tools/WorkspaceTools';
 import { LANGUAGE_LABELS, normalizeLangPref, resolveLanguage, resolveSystemLang, useI18n } from './i18n';
+
+// Secondary surfaces are code-split so the first paint only parses the 3-pane mail core
+const ComposeModal = lazy(() => import('./components/ComposeModal').then((m) => ({ default: m.ComposeModal })));
+const AddAccountModal = lazy(() => import('./components/AddAccountModal').then((m) => ({ default: m.AddAccountModal })));
+const CommandPalette = lazy(() => import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette })));
+const StandaloneReaderModal = lazy(() => import('./components/StandaloneReaderModal').then((m) => ({ default: m.StandaloneReaderModal })));
+const WorkspaceTools = lazy(() => import('./components/tools/WorkspaceTools').then((m) => ({ default: m.WorkspaceTools })));
 
 const SIDEBAR_WIDTH_KEY = 'unimail.sidebarWidth';
 const LIST_WIDTH_KEY = 'unimail.listWidth';
@@ -583,7 +585,12 @@ export const App: React.FC = () => {
           : t('全部邮箱已是最新状态'),
       );
     } catch (e) {
-      showToast(tr(`同步遇到问题：${String(e)}`, `Sync error: ${String(e)}`, `同期エラー：${String(e)}`));
+      const msg = String(e);
+      if (/user is authenticated but not connected/i.test(msg)) {
+        showToast(tr('Outlook 服务器正忙，稍后将自动重试', 'Outlook server is busy, will retry automatically', 'Outlook サーバーが混雑しています（自動で再試行します）'));
+      } else {
+        showToast(tr(`同步遇到问题：${msg}`, `Sync error: ${msg}`, `同期エラー：${msg}`));
+      }
     } finally {
       setSyncing(false);
     }
@@ -1794,6 +1801,7 @@ export const App: React.FC = () => {
 
         {nav.kind === 'tool' ? (
           <section className="detail-pane">
+            <Suspense fallback={<div style={{ padding: 24, color: 'var(--ink-3)', fontSize: 13 }}>{t('加载中…')}</div>}>
             <WorkspaceTools
               tool={nav.tool}
               appVersion={boot.version}
@@ -1809,6 +1817,7 @@ export const App: React.FC = () => {
               onUpdateNotice={setUpdateNoticeDialog}
               onRefreshMail={handleRefreshMail}
             />
+            </Suspense>
           </section>
         ) : (
           <>
@@ -2072,6 +2081,7 @@ export const App: React.FC = () => {
       )}
 
       {composeInit && (
+        <Suspense fallback={null}>
         <ComposeModal
           key={composeKey}
           init={composeInit}
@@ -2087,9 +2097,11 @@ export const App: React.FC = () => {
           }}
           onQueueSend={(req, reopen) => queueUndoableSend(req, reopen)}
         />
+        </Suspense>
       )}
 
       {showAddAccount && (
+        <Suspense fallback={null}>
         <AddAccountModal
           providers={boot.providers}
           onClose={() => setShowAddAccount(false)}
@@ -2105,9 +2117,11 @@ export const App: React.FC = () => {
             );
           }}
         />
+        </Suspense>
       )}
 
       {showPalette && (
+        <Suspense fallback={null}>
         <CommandPalette
           messages={messages}
           onClose={() => setShowPalette(false)}
@@ -2127,9 +2141,11 @@ export const App: React.FC = () => {
           onSwitchLanguage={(l: AppLanguagePref) => void handleSwitchLanguage(l)}
           onShowShortcuts={() => setShowShortcuts(true)}
         />
+        </Suspense>
       )}
 
       {standaloneId && (
+        <Suspense fallback={null}>
         <StandaloneReaderModal
           messageId={standaloneId}
           allMessages={messages}
@@ -2147,6 +2163,7 @@ export const App: React.FC = () => {
           onArchive={(m) => void handleArchive(m)}
           onDelete={(m) => void handleDelete(m)}
         />
+        </Suspense>
       )}
 
       {pendingSend && (

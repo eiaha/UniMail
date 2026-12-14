@@ -1746,6 +1746,22 @@ func (a *App) CreateBackupNow() (string, error) {
 	return security.CreateBackupSnapshot(a.dataDir, a.store.BackupTo)
 }
 
+func (a *App) CompactDatabase() (map[string]int64, error) {
+	before, after, err := a.store.CompactDatabase()
+	if err != nil {
+		return nil, err
+	}
+	saved := before - after
+	if saved < 0 {
+		saved = 0
+	}
+	return map[string]int64{
+		"beforeBytes": before,
+		"afterBytes":  after,
+		"savedBytes":  saved,
+	}, nil
+}
+
 func (a *App) OpenDataFolder() error {
 	switch runtime.GOOS {
 	case "windows":

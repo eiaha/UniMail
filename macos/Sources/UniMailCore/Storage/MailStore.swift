@@ -20,6 +20,7 @@ private let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.sel
 /// Local offline SQLite + FTS5 database storing accounts, folders, messages, and attachments.
 public actor MailStore {
     nonisolated(unsafe) private var db: OpaquePointer?
+    private let databasePath: String
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
 
@@ -43,6 +44,7 @@ public actor MailStore {
             throw MailStoreError.openFailed(err)
         }
         self.db = handle
+        self.databasePath = path
         try Self.initializeSchema(db: handle)
     }
 
@@ -57,6 +59,7 @@ public actor MailStore {
             throw MailStoreError.openFailed(err)
         }
         self.db = handle
+        self.databasePath = path
         try Self.initializeSchema(db: handle)
     }
 
@@ -2418,6 +2421,37 @@ public actor MailStore {
     /// Flushes WAL journal into main SQLite file.
     public func checkpointWAL() throws {
         try exec("PRAGMA wal_checkpoint(TRUNCATE);")
+    }
+
+    /// Lightweight post-sync WAL maintenance: runs PASSIVE checkpoint normally,
+    /// or TRUNCATE when `-wal` grows past `truncateThresholdBytes` (keeps iCloud Drive sync tidy).
+    public func checkpointWALIfNeeded(truncateThresholdBytes: Int64 = 1_048_576) {
+        guard databasePath != ":memory:", let db else { return }
+        let walPath = databasePath + "-wal"
+        let walSize = (try? FileManager.default.attributesOfItem(atPath: walPath)[.size] as? Int64) ?? 0
+        let mode: Int32 = walSize >= truncateThresholdBytes ? SQLITE_CHECKPOINT_TRUNCATE : SQLITE_CHECKPOINT_PASSIVE
+        sqlite3_wal_checkpoint_v2(db, nil, mode, nil, nil)
+    }
+
+    /// Reclaims deleted space and truncates WAL (`VACUUM`), returning total disk bytes before and after.
+    public func vacuumAndCompact() throws -> (beforeBytes: Int64, afterBytes: Int64) {
+        let totalBytesOnDisk: () -> Int64 = { [databasePath] in
+            guard databasePath != ":memory:" else { return 0 }
+            let fm = FileManager.default
+            var sum: Int64 = 0
+            for p in [databasePath, databasePath + "-wal", databasePath + "-shm"] {
+                if let sz = (try? fm.attributesOfItem(atPath: p)[.size] as? Int64) {
+                    sum += sz
+                }
+            }
+            return sum
+        }
+        let before = totalBytesOnDisk()
+        try exec("PRAGMA wal_checkpoint(TRUNCATE);")
+        try exec("VACUUM;")
+        try exec("PRAGMA wal_checkpoint(TRUNCATE);")
+        let after = totalBytesOnDisk()
+        return (before, after)
     }
 
     private func folderIdForMessage(id: String) throws -> String? {

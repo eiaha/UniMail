@@ -1734,6 +1734,73 @@ final class MailViewModel {
         }
     }
 
+    /// Ultra-fast INBOX-only sync invoked by IMAP IDLE push notifications (<1s, zero full-folder scan).
+    func syncInboxFast(_ account: MailAccount, silent: Bool = true) async {
+        guard let engine else { return }
+        guard !syncingAccountIds.contains(account.id) else { return }
+
+        syncingAccountIds.insert(account.id)
+        defer { syncingAccountIds.remove(account.id) }
+
+        do {
+            let outcome = try await engine.syncInboxFast(account)
+            consecutiveOutlookBusyFailures[account.id] = 0
+            if !outcome.newUnreadInboxMessages.isEmpty {
+                await reloadAll(refreshContacts: false)
+                let count = outcome.newUnreadInboxMessages.count
+                if enableNewMailNotifications {
+                    DesktopNotificationService.notifyNewMail(
+                        messages: outcome.newUnreadInboxMessages,
+                        accountName: account.displayName
+                    )
+                }
+                showBanner(
+                    L("「\(account.displayName)」收到 \(count) 封新邮件", en: "\(account.displayName): \(count) new message(s)", ja: "「\(account.displayName)」に \(count) 件の新着メール"),
+                    isError: false
+                )
+            } else {
+                await reloadAll(refreshContacts: false)
+            }
+        } catch {
+            if !silent {
+                showBanner("\(account.displayName) 同步失败：\(error.localizedDescription)", isError: true)
+            }
+        }
+    }
+
+    func compactLocalDatabase() async {
+        guard let store, !isBusyStorageOperation else { return }
+        isBusyStorageOperation = true
+        defer { isBusyStorageOperation = false }
+        do {
+            let (before, after) = try await store.vacuumAndCompact()
+            refreshStorageStats()
+            let saved = max(0, before - after)
+            let formatter = ByteCountFormatter()
+            formatter.allowedUnits = [.useKB, .useMB, .useGB]
+            formatter.countStyle = .file
+            let afterStr = formatter.string(fromByteCount: after)
+            if saved > 10_240 {
+                let savedStr = formatter.string(fromByteCount: saved)
+                showBanner(
+                    L("数据库已压缩优化，释放 \(savedStr)（当前 \(afterStr)）",
+                      en: "Database compacted, reclaimed \(savedStr) (now \(afterStr))",
+                      ja: "データベースを最適化し \(savedStr) を解放しました（現在 \(afterStr)）"),
+                    isError: false
+                )
+            } else {
+                showBanner(
+                    L("数据库已完成 WAL 合并与优化（当前 \(afterStr)）",
+                      en: "Database WAL checkpointed and optimized (now \(afterStr))",
+                      ja: "データベースの WAL 統合と最適化が完了しました（現在 \(afterStr)）"),
+                    isError: false
+                )
+            }
+        } catch {
+            showBanner(L("压缩优化数据库失败：\(error.localizedDescription)", en: "Database compaction failed: \(error.localizedDescription)", ja: "データベース最適化失敗：\(error.localizedDescription)"), isError: true)
+        }
+    }
+
     // MARK: - Message Actions (100% Instant Local-First Optimistic UI + Background IMAP Sync)
 
     func toggleRead(_ message: MailMessage) async {
@@ -2347,7 +2414,7 @@ final class MailViewModel {
                         await MainActor.run {
                             guard let self, let liveAcc = self.account(for: accId) else { return }
                             Task {
-                                await self.syncAccount(liveAcc, silent: true)
+                                await self.syncInboxFast(liveAcc, silent: true)
                             }
                         }
                     }

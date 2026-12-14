@@ -4,7 +4,7 @@
 
 # UniMail
 
-**极速轻量的原生桌面邮箱（macOS & Windows）· 零云端中转 · 原生内置 14 个 AI MCP 工具**
+**极速轻量的原生跨端邮箱（macOS / Windows / Android）· 零云端中转 · 桌面端原生内置 14 个 AI MCP 工具**
 
 [English](README.md) | **简体中文** | [日本語](README.ja.md)
 
@@ -15,6 +15,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![macOS](https://img.shields.io/badge/macOS-14.0%2B%20SwiftUI-000000?logo=apple)](macos/)
 [![Windows](https://img.shields.io/badge/Windows-10%2F11%20Go%20%2B%20Wails-0078D6?logo=windows)](windows/)
+[![Android](https://img.shields.io/badge/Android-8.0%2B%20Kotlin%20Compose%20%2B%20Go-3DDC84?logo=android)](android/)
 [![MCP](https://img.shields.io/badge/MCP-14%20Native%20Tools-7C3AED)](#原生-mcp--ai-agent-集成)
 
 [官网下载](https://unimail.51clb.com/?lang=zh) · [GitHub Releases](https://github.com/eiaha/UniMail/releases) · [核心优势](#为什么选择-unimail) · [MCP 配置](#原生-mcp--ai-agent-集成) · [本地构建](#从源码构建)
@@ -103,6 +104,10 @@ UniMail/
 │   ├── frontend/           # React 19 + TypeScript + Vite 界面（1:1 复刻 macOS 8 套主题）
 │   ├── tray_windows.go     # 纯 Go Win32 原生系统托盘后台运行
 │   └── scripts/            # build-windows.sh（支持 macOS 一键交叉编译 .exe & NSIS Setup.exe）
+├── android/                # Android 原生客户端（Kotlin Jetpack Compose + gomobile Go MobileCore）
+│   ├── mobilecore/         # 纯 Go 协议/SQLite/凭据库/规则/附件/模板引擎（gomobile bind 绑定）
+│   ├── app/                # Material 3 Compose 界面、8 套主题、待办完成、工具中心与生物识别锁
+│   └── scripts/            # build-mobilecore.sh（一键生成 arm64/arm unimailcore.aar）
 ├── docs/screenshots/       # 产品界面预览图
 └── .env.example            # 自建 OAuth 2.0 环境变量示例
 ```
@@ -134,6 +139,18 @@ go test -v ./internal/...
 # 安装前端依赖并打包（支持在 Windows 本地或 macOS 上交叉编译）
 cd frontend && pnpm install && pnpm run build && cd ..
 ./scripts/build-windows.sh
+```
+
+### Android (Android 8.0+, Go 1.24+, `gomobile`, JDK 21, Android SDK/NDK)
+
+```bash
+cd android
+
+# 1. 运行 Go MobileCore 单元测试并生成 unimailcore.aar
+./scripts/build-mobilecore.sh
+
+# 2. 运行 Kotlin 单元测试并构建 Release APK
+./gradlew testDebugUnitTest assembleRelease
 ```
 
 ### 自建 Google / Microsoft OAuth 2.0 配置（可选）

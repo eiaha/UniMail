@@ -4,7 +4,7 @@
 
 # UniMail
 
-**macOS・Windows 対応の超軽量ネイティブメールクライアント · クラウド中継ゼロ · 14 個のローカル AI MCP ツールを標準内蔵**
+**macOS・Windows・Android 対応の超軽量ネイティブメールクライアント · クラウド中継ゼロ · デスクトップ版は 14 個のローカル AI MCP ツールを標準内蔵**
 
 [English](README.md) | [简体中文](README.zh-CN.md) | **日本語**
 
@@ -15,6 +15,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![macOS](https://img.shields.io/badge/macOS-14.0%2B%20SwiftUI-000000?logo=apple)](macos/)
 [![Windows](https://img.shields.io/badge/Windows-10%2F11%20Go%20%2B%20Wails-0078D6?logo=windows)](windows/)
+[![Android](https://img.shields.io/badge/Android-8.0%2B%20Kotlin%20Compose%20%2B%20Go-3DDC84?logo=android)](android/)
 [![MCP](https://img.shields.io/badge/MCP-14%20Native%20Tools-7C3AED)](#ネイティブ-mcp--ai-エージェント連携)
 
 [公式サイト](https://unimail.51clb.com/?lang=ja) · [GitHub Releases](https://github.com/eiaha/UniMail/releases) · [選ばれる理由](#なぜ-unimail-なのか) · [MCP 設定](#ネイティブ-mcp--ai-エージェント連携) · [ソースからビルド](#ソースからビルド)
@@ -103,6 +104,10 @@ UniMail/
 │   ├── frontend/           # React 19 + TypeScript + Vite UI（日英中 i18n・8 テーマ完全一致）
 │   ├── tray_windows.go     # 純 Go Win32 ネイティブシステムトレイ常駐
 │   └── scripts/            # build-windows.sh（macOS からのクロスコンパイル・NSIS 生成対応）
+├── android/                # Android ネイティブ版（Kotlin Jetpack Compose + gomobile Go MobileCore）
+│   ├── mobilecore/         # 純 Go プロトコル・SQLite・暗号庫・ルール・添付エンジン（gomobile bind 対応）
+│   ├── app/                # Material 3 Compose UI、8 テーマ、ToDo 完了管理・生体認証ロック
+│   └── scripts/            # build-mobilecore.sh（arm64/arm AAR ビルドスクリプト）
 ├── docs/screenshots/       # 製品スクリーンショット（WebP）
 └── .env.example            # 独自 OAuth 2.0 環境変数サンプル
 ```
@@ -134,6 +139,18 @@ go test -v ./internal/...
 # フロントエンドをビルドし Windows バイナリを生成（Windows / macOS クロスビルド両対応）
 cd frontend && pnpm install && pnpm run build && cd ..
 ./scripts/build-windows.sh
+```
+
+### Android (Android 8.0+, Go 1.24+, `gomobile`, JDK 21, Android SDK/NDK)
+
+```bash
+cd android
+
+# 1. Go MobileCore テストを実行し unimailcore.aar を生成
+./scripts/build-mobilecore.sh
+
+# 2. Android 単体テストを実行し Release APK をビルド
+./gradlew testDebugUnitTest assembleRelease
 ```
 
 ### 独自 Google / Microsoft OAuth 2.0 認証情報の設定（任意）

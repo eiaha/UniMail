@@ -4,7 +4,7 @@
 
 # UniMail
 
-**A fast, lightweight, local-first native desktop email client for macOS & Windows — zero cloud relay, 8 curated themes, and 14 built-in local MCP tools for AI Agents.**
+**A fast, lightweight, local-first native email client for macOS, Windows & Android — zero cloud relay, 8 curated themes, and 14 built-in local MCP tools for AI Agents on desktop.**
 
 **English** | [简体中文](README.zh-CN.md) | [日本語](README.ja.md)
 
@@ -15,6 +15,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![macOS](https://img.shields.io/badge/macOS-14.0%2B%20SwiftUI-000000?logo=apple)](macos/)
 [![Windows](https://img.shields.io/badge/Windows-10%2F11%20Go%20%2B%20Wails-0078D6?logo=windows)](windows/)
+[![Android](https://img.shields.io/badge/Android-8.0%2B%20Kotlin%20Compose%20%2B%20Go-3DDC84?logo=android)](android/)
 [![MCP](https://img.shields.io/badge/MCP-14%20Native%20Tools-7C3AED)](#native-mcp--ai-agent-integration)
 
 [Official Website](https://unimail.51clb.com/?lang=en) · [GitHub Releases](https://github.com/eiaha/UniMail/releases) · [Why UniMail](#why-unimail) · [MCP Setup](#native-mcp--ai-agent-integration) · [Build from Source](#building-from-source)
@@ -103,6 +104,10 @@ UniMail/
 │   ├── frontend/           # React 19 + TypeScript + Vite UI (1:1 parity with macOS 8 themes)
 │   ├── tray_windows.go     # Pure-Go Win32 native System Tray background runner
 │   └── scripts/            # build-windows.sh (supports cross-compiling .exe & NSIS Setup.exe on macOS)
+├── android/                # Native Android client (Kotlin Jetpack Compose + gomobile Go MobileCore)
+│   ├── mobilecore/         # Pure-Go protocol/SQLite/vault/rule/attachment/template engine bound via gomobile
+│   ├── app/                # Material 3 Compose UI, 8 themes, To-Do triage, Tools Hub & Biometric Lock
+│   └── scripts/            # build-mobilecore.sh (builds arm64/arm AAR via gomobile bind)
 ├── docs/screenshots/       # Product UI screenshots (WebP)
 └── .env.example            # Optional OAuth 2.0 environment variable template
 ```
@@ -134,6 +139,18 @@ go test -v ./internal/...
 # Build frontend & package Windows binaries (works natively on Windows or cross-compiled on macOS)
 cd frontend && pnpm install && pnpm run build && cd ..
 ./scripts/build-windows.sh
+```
+
+### Android (Android 8.0+, Go 1.24+, `gomobile`, JDK 21, Android SDK/NDK)
+
+```bash
+cd android
+
+# 1. Run Go MobileCore tests & bind unimailcore.aar
+./scripts/build-mobilecore.sh
+
+# 2. Run Android Kotlin unit tests & build APK
+./gradlew testDebugUnitTest assembleRelease
 ```
 
 ### Self-Hosted Google / Microsoft OAuth 2.0 Credentials (Optional)

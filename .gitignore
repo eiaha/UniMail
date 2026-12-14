@@ -41,3 +41,17 @@ node_modules/
 windows/frontend/dist/
 windows/frontend/wailsjs/
 *.tsbuildinfo
+
+# Android / Kotlin / gomobile
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/build/
+android/dist/
+android/local.properties
+android/app/libs/*.aar
+android/app/libs/*.jar
+*.apk
+*.aab
+*.jks
+*.keystore

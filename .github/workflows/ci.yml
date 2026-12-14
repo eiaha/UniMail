@@ -136,6 +136,7 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: android/mobilecore/go.mod
+          cache-dependency-path: android/mobilecore/go.mod
       - uses: actions/setup-java@v4
         with:
           distribution: temurin

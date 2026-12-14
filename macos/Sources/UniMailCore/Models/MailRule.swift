@@ -50,12 +50,49 @@ public enum MailRuleAction: String, Codable, CaseIterable, Identifiable, Sendabl
     }
 }
 
+public enum MailRuleMatchMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case any = "any"
+    case all = "all"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .any: return "匹配任一关键词"
+        case .all: return "匹配全部关键词"
+        }
+    }
+}
+
+public struct MailRulePreviewResult: Sendable {
+    public let matchCount: Int
+    public let matchedAccountIds: [UUID]
+    public let sampleMessages: [MailMessage]
+    public let keywords: [String]
+    public let matchMode: MailRuleMatchMode
+
+    public init(
+        matchCount: Int,
+        matchedAccountIds: [UUID],
+        sampleMessages: [MailMessage],
+        keywords: [String],
+        matchMode: MailRuleMatchMode
+    ) {
+        self.matchCount = matchCount
+        self.matchedAccountIds = matchedAccountIds
+        self.sampleMessages = sampleMessages
+        self.keywords = keywords
+        self.matchMode = matchMode
+    }
+}
+
 public struct MailRule: Identifiable, Codable, Hashable, Sendable {
     public var id: UUID
     public var name: String
     public var isEnabled: Bool
     public var accountId: UUID?
     public var matchField: MailRuleField
+    public var matchMode: MailRuleMatchMode
     public var matchKeyword: String
     public var action: MailRuleAction
     public var targetFolderId: String?
@@ -67,6 +104,7 @@ public struct MailRule: Identifiable, Codable, Hashable, Sendable {
         isEnabled: Bool = true,
         accountId: UUID? = nil,
         matchField: MailRuleField = .any,
+        matchMode: MailRuleMatchMode = .any,
         matchKeyword: String,
         action: MailRuleAction = .markRead,
         targetFolderId: String? = nil,
@@ -77,26 +115,31 @@ public struct MailRule: Identifiable, Codable, Hashable, Sendable {
         self.isEnabled = isEnabled
         self.accountId = accountId
         self.matchField = matchField
+        self.matchMode = matchMode
         self.matchKeyword = matchKeyword
         self.action = action
         self.targetFolderId = targetFolderId
         self.createdAt = createdAt
     }
 
-    /// Evaluates whether this rule matches `message` (case-insensitive substring match;
-    /// supports comma/semicolon-separated OR keywords like `"广告, 推广, newsletter"`).
-    public func matches(_ message: MailMessage) -> Bool {
-        guard isEnabled else { return false }
-        if let accountId, accountId != message.accountId {
-            return false
-        }
-        let keywords = matchKeyword
+    public var parsedKeywords: [String] {
+        matchKeyword
             .replacingOccurrences(of: "，", with: ",")
             .replacingOccurrences(of: "；", with: ",")
             .replacingOccurrences(of: ";", with: ",")
             .split(separator: ",")
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
+    }
+
+    /// Evaluates whether this rule matches `message` (case-insensitive substring match;
+    /// supports comma/semicolon-separated keywords with `.any` (OR) or `.all` (AND) semantics).
+    public func matches(_ message: MailMessage, ignoreEnabled: Bool = false) -> Bool {
+        guard ignoreEnabled || isEnabled else { return false }
+        if let accountId, accountId != message.accountId {
+            return false
+        }
+        let keywords = parsedKeywords
         guard !keywords.isEmpty else { return false }
 
         let senderHaystack = "\(message.from.name ?? "") \(message.from.address)"
@@ -115,7 +158,12 @@ public struct MailRule: Identifiable, Codable, Hashable, Sendable {
             haystack = "\(senderHaystack)\n\(subjectHaystack)\n\(bodyHaystack)"
         }
 
-        return keywords.contains { haystack.localizedCaseInsensitiveContains($0) }
+        switch matchMode {
+        case .any:
+            return keywords.contains { haystack.localizedCaseInsensitiveContains($0) }
+        case .all:
+            return keywords.allSatisfy { haystack.localizedCaseInsensitiveContains($0) }
+        }
     }
 }
 
@@ -170,6 +218,7 @@ public struct AttachmentCatalogItem: Identifiable, Hashable, Sendable {
     public let senderName: String
     public let senderAddress: String
     public let messageDate: Date
+    public let contentFingerprint: String
 
     public var category: AttachmentCategory {
         AttachmentCategory.classify(filename: filename, mimeType: mimeType)
@@ -189,7 +238,8 @@ public struct AttachmentCatalogItem: Identifiable, Hashable, Sendable {
         messageSubject: String,
         senderName: String,
         senderAddress: String,
-        messageDate: Date
+        messageDate: Date,
+        contentFingerprint: String = ""
     ) {
         self.id = id
         self.messageId = messageId
@@ -201,5 +251,6 @@ public struct AttachmentCatalogItem: Identifiable, Hashable, Sendable {
         self.senderName = senderName
         self.senderAddress = senderAddress
         self.messageDate = messageDate
+        self.contentFingerprint = contentFingerprint.isEmpty ? "\(id)::\(size)" : contentFingerprint
     }
 }

@@ -98,6 +98,7 @@ struct AnimatedStarButton: View {
 struct SmartHighlightPill: View {
     let highlight: SmartHighlight
     var compact: Bool = false
+    var onSearchCorrespondence: ((String) -> Void)? = nil
     let onCopy: (String, String) -> Void
 
     @State private var didCopy = false
@@ -107,6 +108,8 @@ struct SmartHighlightPill: View {
         switch highlight.kind {
         case .verificationCode: return Color(red: 0.06, green: 0.52, blue: 0.99)
         case .trackingNumber: return Color(red: 0.96, green: 0.54, blue: 0.08)
+        case .ticketNumber: return Color(red: 0.45, green: 0.34, blue: 0.92)
+        case .receiptNumber: return Color(red: 0.05, green: 0.62, blue: 0.68)
         case .amount: return Color(red: 0.16, green: 0.74, blue: 0.42)
         }
     }
@@ -116,54 +119,84 @@ struct SmartHighlightPill: View {
         switch highlight.kind {
         case .verificationCode: return "key.viewfinder"
         case .trackingNumber: return "shippingbox.fill"
+        case .ticketNumber: return "ticket.fill"
+        case .receiptNumber: return "doc.plaintext.fill"
         case .amount: return "yensign.circle.fill"
         }
     }
 
     var body: some View {
-        Button {
-            onCopy(highlight.copyValue, highlight.label)
-            withAnimation(.spring(response: 0.24, dampingFraction: 0.65)) {
-                didCopy = true
-            }
-            Task {
-                try? await Task.sleep(for: .seconds(1.5))
-                withAnimation(.easeOut(duration: 0.2)) {
-                    didCopy = false
+        let showSearchAction = !compact && highlight.isSearchable && onSearchCorrespondence != nil
+        HStack(spacing: 0) {
+            Button {
+                onCopy(highlight.copyValue, highlight.label)
+                withAnimation(.spring(response: 0.24, dampingFraction: 0.65)) {
+                    didCopy = true
                 }
-            }
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: iconName)
-                    .font(.system(size: compact ? 9.5 : 11, weight: .semibold))
-                Text(didCopy ? L("已复制 \(highlight.copyValue)", en: "Copied \(highlight.copyValue)", ja: "コピー済み \(highlight.copyValue)") : highlight.label)
-                    .font(.system(size: compact ? 10.5 : 11.5, weight: .semibold, design: .monospaced))
-                    .lineLimit(1)
-                if !didCopy && !compact {
-                    Image(systemName: "doc.on.doc")
-                        .font(.system(size: 9.5))
-                        .opacity(isHovered ? 0.95 : 0.55)
+                Task {
+                    try? await Task.sleep(for: .seconds(1.5))
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        didCopy = false
+                    }
                 }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: iconName)
+                        .font(.system(size: compact ? 9.5 : 11, weight: .semibold))
+                    Text(didCopy ? L("已复制 \(highlight.copyValue)", en: "Copied \(highlight.copyValue)", ja: "コピー済み \(highlight.copyValue)") : highlight.label)
+                        .font(.system(size: compact ? 10.5 : 11.5, weight: .semibold, design: .monospaced))
+                        .lineLimit(1)
+                    if !didCopy && !compact {
+                        Image(systemName: "doc.on.doc")
+                            .font(.system(size: 9.5))
+                            .opacity(isHovered ? 0.95 : 0.55)
+                    }
+                }
+                .foregroundStyle(didCopy ? .white : accentColor)
+                .padding(.leading, compact ? 7 : 10)
+                .padding(.trailing, showSearchAction ? 8 : (compact ? 7 : 10))
+                .padding(.vertical, compact ? 2.5 : 4.5)
             }
-            .foregroundStyle(didCopy ? .white : accentColor)
-            .padding(.horizontal, compact ? 7 : 10)
-            .padding(.vertical, compact ? 2.5 : 4.5)
-            .background(
-                Capsule()
-                    .fill(didCopy ? Color.green : accentColor.opacity(isHovered ? 0.17 : 0.11))
-            )
-            .overlay(
-                Capsule()
-                    .strokeBorder(didCopy ? Color.clear : accentColor.opacity(0.32), lineWidth: 1)
-            )
+            .buttonStyle(SpringPressButtonStyle(scale: 0.94))
+            .help(L("点击一键复制「\(highlight.copyValue)」", en: "Click to copy \"\(highlight.copyValue)\"", ja: "クリックして「\(highlight.copyValue)」をコピー"))
+            .accessibilityLabel(L("复制 \(highlight.label)"))
+
+            if showSearchAction, let onSearchCorrespondence {
+                Rectangle()
+                    .fill(didCopy ? Color.white.opacity(0.35) : accentColor.opacity(0.28))
+                    .frame(width: 1, height: 13)
+
+                Button {
+                    onSearchCorrespondence(highlight.copyValue)
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 9.5, weight: .semibold))
+                        Text(L("查往来", en: "Find Thread", ja: "履歴検索"))
+                            .font(.system(size: 10.5, weight: .semibold))
+                    }
+                    .foregroundStyle(didCopy ? .white : accentColor)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4.5)
+                }
+                .buttonStyle(SpringPressButtonStyle(scale: 0.94))
+                .help(L("搜索包含「\(highlight.copyValue)」的全部往来邮件", en: "Search all correspondence mentioning \"\(highlight.copyValue)\"", ja: "「\(highlight.copyValue)」を含むやり取りを検索"))
+                .accessibilityLabel(L("搜索 \(highlight.label) 往来邮件"))
+            }
         }
-        .buttonStyle(SpringPressButtonStyle(scale: 0.94))
+        .background(
+            Capsule()
+                .fill(didCopy ? Color.green : accentColor.opacity(isHovered ? 0.17 : 0.11))
+        )
+        .overlay(
+            Capsule()
+                .strokeBorder(didCopy ? Color.clear : accentColor.opacity(0.32), lineWidth: 1)
+        )
         .onHover { hovering in
             withAnimation(.easeOut(duration: 0.12)) {
                 isHovered = hovering
             }
         }
-        .help(L("点击一键复制「\(highlight.copyValue)」", en: "Click to copy \"\(highlight.copyValue)\"", ja: "クリックして「\(highlight.copyValue)」をコピー"))
     }
 }
 

@@ -407,6 +407,7 @@ struct SidebarView: View {
                         ForEach(viewModel.accounts) { account in
                             CustomAccountSidebarItem(
                                 account: account,
+                                disambiguatedName: viewModel.disambiguatedLabel(for: account),
                                 folders: viewModel.foldersByAccount[account.id] ?? [],
                                 selection: viewModel.selection,
                                 isSyncing: viewModel.syncingAccountIds.contains(account.id),
@@ -711,7 +712,8 @@ struct SidebarView: View {
             }
         } message: {
             if let acc = newFolderTargetAccount {
-                Text(L("将在「\(acc.displayName)」邮箱服务器中创建新文件夹。", en: "A new folder will be created on \"\(acc.displayName)\".", ja: "「\(acc.displayName)」のサーバーに新規フォルダを作成します。"))
+                let accLabel = viewModel.disambiguatedLabel(for: acc)
+                Text(L("将在「\(accLabel)」邮箱服务器中创建新文件夹。", en: "A new folder will be created on \"\(accLabel)\".", ja: "「\(accLabel)」のサーバーに新規フォルダを作成します。"))
             }
         }
         .alert(L("重命名自定义文件夹"), isPresented: Binding(
@@ -831,6 +833,7 @@ private struct SidebarNavRow: View {
 
 private struct CustomAccountSidebarItem: View {
     let account: MailAccount
+    let disambiguatedName: String
     let folders: [MailFolder]
     let selection: SidebarSelection
     let isSyncing: Bool
@@ -888,7 +891,7 @@ private struct CustomAccountSidebarItem: View {
 
                     VStack(alignment: .leading, spacing: 1) {
                         HStack(spacing: 4) {
-                            Text(account.displayName)
+                            Text(disambiguatedName)
                                 .font(.system(size: 12.5, weight: isAccountSelected ? .semibold : .medium))
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
@@ -924,7 +927,7 @@ private struct CustomAccountSidebarItem: View {
                                 HStack(spacing: 6) {
                                     Image(systemName: "exclamationmark.triangle.fill")
                                         .foregroundStyle(.orange)
-                                    Text(L("「\(account.displayName)」同步异常", en: "\"\(account.displayName)\" Sync Error", ja: "「\(account.displayName)」同期エラー"))
+                                    Text(L("「\(disambiguatedName)」同步异常", en: "\"\(disambiguatedName)\" Sync Error", ja: "「\(disambiguatedName)」同期エラー"))
                                         .font(.system(size: 12.5, weight: .semibold))
                                 }
                                 Text(err)

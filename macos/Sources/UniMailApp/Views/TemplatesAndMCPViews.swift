@@ -53,7 +53,12 @@ struct TemplateManagerView: View {
     @State private var editCategory: String = "自定义"
     @State private var editSubject: String = ""
     @State private var editBody: String = ""
+    @State private var editDefaultAccountId: UUID? = nil
+    @State private var editDefaultSenderName: String = ""
     @State private var isCreatingNew: Bool = false
+    @State private var isEditingTemplate: Bool = false
+    @State private var previewSampleRecipient: String = "张总"
+    @State private var previewSampleProject: String = "Q4 战略合作项目"
 
     private var selectedTemplate: MailTemplate? {
         viewModel.templates.first(where: { $0.id == selectedTemplateId })
@@ -129,6 +134,7 @@ struct TemplateManagerView: View {
                                 let isSel = (!isCreatingNew && selectedTemplateId == tpl.id)
                                 Button {
                                     isCreatingNew = false
+                                    isEditingTemplate = false
                                     loadIntoEditor(tpl)
                                 } label: {
                                     VStack(alignment: .leading, spacing: 4) {
@@ -175,109 +181,268 @@ struct TemplateManagerView: View {
 
                 Divider()
 
-                // Right Template Editor
+                // Right Panel: Read-Only Sample Preview (#06) OR Edit Mode
                 VStack(alignment: .leading, spacing: 14) {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(isCreatingNew ? L("新建自定义模板") : (selectedTemplate?.name ?? L("选择或新建模板")))
-                                .font(.system(size: 16, weight: .bold))
-                            Text(isCreatingNew ? L("保存后可在写信窗口与 MCP 工具中直接套用") : L("修改后点击右下角「更新模板」立即生效"))
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
+                    if !isCreatingNew && !isEditingTemplate, let tpl = selectedTemplate {
+                        let previewAccount = tpl.defaultAccountId.flatMap { viewModel.account(for: $0) } ?? viewModel.accounts.first
+                        let previewSenderName = tpl.defaultSenderName ?? previewAccount?.preferredSignOffName ?? L("我", en: "Me", ja: "自分")
+                        let renderedPreview = tpl.rendered(
+                            senderName: previewSenderName,
+                            recipientName: previewSampleRecipient.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "张总" : previewSampleRecipient,
+                            extraVariables: [
+                                "项目名": previewSampleProject.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Q4 战略合作项目" : previewSampleProject,
+                                "project": previewSampleProject.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Q4 Partnership" : previewSampleProject
+                            ]
+                        )
+                        let templateVars = MailTemplate.extractPlaceholders(in: [tpl.subject, tpl.body])
 
-                        if let tpl = selectedTemplate, !isCreatingNew {
-                            Button {
-                                dismissAction?()
-                                viewModel.openCompose(using: tpl)
-                            } label: {
-                                Label(L("用此模板写信"), systemImage: "square.and.pencil")
-                                    .font(.system(size: 12, weight: .medium))
+                        HStack(alignment: .top) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 8) {
+                                    Text(tpl.name)
+                                        .font(.system(size: 17, weight: .bold))
+                                    Text(tpl.isBuiltIn ? L("内置模板 · 只读预览", en: "Built-in · Preview", ja: "内蔵 · プレビュー") : L("自定义 · 预览模式", en: "Custom · Preview", ja: "カスタム · プレビュー"))
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundStyle(tpl.isBuiltIn ? accentColor : .orange)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 2.5)
+                                        .background((tpl.isBuiltIn ? accentColor : .orange).opacity(0.12), in: Capsule())
+                                }
+                                Text(L("先用示例变量核对发出效果，内置模板不会被意外改动或删除", en: "Preview rendered output with sample variables; built-in templates stay untouched", ja: "サンプル変数で送信イメージを確認できます（内蔵テンプレートは保護されます）"))
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(.secondary)
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                        }
-                    }
+                            Spacer()
 
-                    HStack(spacing: 12) {
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(L("模板名称"))
+                            HStack(spacing: 8) {
+                                Button {
+                                    dismissAction?()
+                                    viewModel.openCompose(using: tpl)
+                                } label: {
+                                    Label(L("用此模板写信", en: "Use Template", ja: "このテンプレートで作成"), systemImage: "square.and.pencil")
+                                        .font(.system(size: 12, weight: .semibold))
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.regular)
+
+                                if tpl.isBuiltIn {
+                                    Button {
+                                        startEditingCopy(of: tpl)
+                                    } label: {
+                                        Label(L("编辑副本", en: "Edit Copy", ja: "コピーを編集"), systemImage: "doc.on.doc")
+                                            .font(.system(size: 12, weight: .medium))
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.regular)
+                                } else {
+                                    Button {
+                                        loadIntoEditor(tpl)
+                                        isEditingTemplate = true
+                                    } label: {
+                                        Label(L("编辑", en: "Edit", ja: "編集"), systemImage: "pencil")
+                                            .font(.system(size: 12, weight: .medium))
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.regular)
+                                }
+                            }
+                        }
+
+                        // Sample preview inputs + detected variables
+                        HStack(spacing: 10) {
+                            Text(L("示例变量：", en: "Sample:", ja: "サンプル："))
                                 .font(.system(size: 11.5, weight: .medium))
                                 .foregroundStyle(.secondary)
-                            TextField(L("例如：项目进度同步"), text: $editName)
+                            TextField(L("收件人"), text: $previewSampleRecipient)
                                 .textFieldStyle(.roundedBorder)
-                        }
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(L("分类标签"))
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(.secondary)
-                            TextField(L("工作沟通 / 商务 / 自定义"), text: $editCategory)
+                                .frame(width: 110)
+                            TextField(L("项目名"), text: $previewSampleProject)
                                 .textFieldStyle(.roundedBorder)
-                                .frame(width: 160)
-                        }
-                    }
-
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(L("默认主题"))
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(.secondary)
-                        TextField(L("支持变量：{{日期}}、{{发件人}}、{{收件人}}、{{项目名}}"), text: $editSubject)
-                            .textFieldStyle(.roundedBorder)
-                    }
-
-                    // One-click placeholder chips
-                    HStack(spacing: 7) {
-                        Text(L("快速插入变量："))
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.tertiary)
-                        ForEach(["{{日期}}", "{{发件人}}", "{{收件人}}", "{{项目名}}"], id: \.self) { token in
-                            Button(token) {
-                                editBody += token
+                                .frame(width: 170)
+                            Spacer()
+                            if let acc = previewAccount {
+                                Text(L("默认身份：\(viewModel.disambiguatedLabel(for: acc)) · 落款「\(previewSenderName)」"))
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
                             }
-                            .font(.system(size: 11, weight: .medium, design: .monospaced))
-                            .buttonStyle(.bordered)
-                            .controlSize(.mini)
                         }
-                    }
 
-                    TextEditor(text: $editBody)
-                        .font(.system(size: 13.5))
-                        .lineSpacing(5)
-                        .padding(10)
+                        if !templateVars.isEmpty {
+                            HStack(spacing: 6) {
+                                Text(L("包含变量：", en: "Variables:", ja: "変数："))
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.tertiary)
+                                ForEach(templateVars, id: \.self) { v in
+                                    Text("{{\(v)}}")
+                                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                        .foregroundStyle(accentColor)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(accentColor.opacity(0.1), in: Capsule())
+                                }
+                                Spacer()
+                            }
+                        }
+
+                        // Rendered Preview Card
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(spacing: 6) {
+                                Text(L("主题", en: "Subject", ja: "件名"))
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                Text(renderedPreview.subject.isEmpty ? L("（无默认主题）") : renderedPreview.subject)
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .textSelection(.enabled)
+                            }
+                            Divider()
+                            ScrollView {
+                                Text(renderedPreview.body)
+                                    .font(.system(size: 13.5))
+                                    .lineSpacing(5)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .textSelection(.enabled)
+                            }
+                        }
+                        .padding(16)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                         .background(viewModel.visualVibe.paperFill(for: colorScheme), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                         .overlay(
                             RoundedRectangle(cornerRadius: 11, style: .continuous)
                                 .strokeBorder(UniTheme.hairline, lineWidth: 1)
                         )
 
-                    HStack {
-                        if let tpl = selectedTemplate, !isCreatingNew {
-                            Button(L("删除模板"), role: .destructive) {
-                                Task {
-                                    await viewModel.deleteTemplate(tpl)
-                                    if let first = viewModel.templates.first {
-                                        loadIntoEditor(first)
-                                    } else {
-                                        startNewTemplate()
+                        if !tpl.isBuiltIn {
+                            HStack {
+                                Button(L("删除模板"), role: .destructive) {
+                                    Task {
+                                        await viewModel.deleteTemplate(tpl)
+                                        if let first = viewModel.templates.first {
+                                            loadIntoEditor(first)
+                                        } else {
+                                            startNewTemplate()
+                                        }
                                     }
                                 }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                Spacer()
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
+                        }
+                    } else {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(isCreatingNew ? L("新建自定义模板") : L("编辑模板：\(editName)", en: "Edit Template: \(editName)", ja: "テンプレート編集：\(editName)"))
+                                    .font(.system(size: 16, weight: .bold))
+                                Text(L("保存后可在写信窗口与 MCP 工具中直接套用"))
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+
+                            if selectedTemplate != nil {
+                                Button(L("返回预览", en: "Back to Preview", ja: "プレビューへ戻る")) {
+                                    isCreatingNew = false
+                                    isEditingTemplate = false
+                                    if let tpl = selectedTemplate {
+                                        loadIntoEditor(tpl)
+                                    }
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
                         }
 
-                        Spacer()
-
-                        Button {
-                            Task { await saveCurrentEditor() }
-                        } label: {
-                            Label(isCreatingNew ? L("保存新模板") : L("更新模板"), systemImage: "checkmark.circle.fill")
-                                .font(.system(size: 12.5, weight: .semibold))
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(L("模板名称"))
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                TextField(L("例如：项目进度同步"), text: $editName)
+                                    .textFieldStyle(.roundedBorder)
+                            }
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(L("分类标签"))
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                TextField(L("工作沟通 / 商务 / 自定义"), text: $editCategory)
+                                    .textFieldStyle(.roundedBorder)
+                                    .frame(width: 150)
+                            }
                         }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.regular)
-                        .disabled(editName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                        // Optional Default Sender Account & Sign-Off Name (#08)
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(L("默认发件账号（可选）", en: "Default Sender Account (Optional)", ja: "デフォルト送信アカウント（任意）"))
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                Picker(L("默认发件账号"), selection: $editDefaultAccountId) {
+                                    Text(L("跟随当前选中邮箱")).tag(UUID?.none)
+                                    ForEach(viewModel.accounts) { acc in
+                                        Text("\(viewModel.disambiguatedLabel(for: acc)) · \(acc.emailAddress)")
+                                            .tag(UUID?.some(acc.id))
+                                    }
+                                }
+                                .labelsHidden()
+                            }
+
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(L("默认落款姓名（可选）", en: "Default Sign-Off Name (Optional)", ja: "デフォルト署名（任意）"))
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                TextField(L("留空自动使用账号昵称，不填完整邮箱"), text: $editDefaultSenderName)
+                                    .textFieldStyle(.roundedBorder)
+                                    .frame(width: 220)
+                            }
+                        }
+
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(L("默认主题"))
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(.secondary)
+                            TextField(L("支持变量：{{日期}}、{{发件人}}、{{收件人}}、{{项目名}}"), text: $editSubject)
+                                .textFieldStyle(.roundedBorder)
+                        }
+
+                        // One-click placeholder chips
+                        HStack(spacing: 7) {
+                            Text(L("快速插入变量："))
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.tertiary)
+                            ForEach(["{{日期}}", "{{发件人}}", "{{收件人}}", "{{项目名}}"], id: \.self) { token in
+                                Button(token) {
+                                    editBody += token
+                                }
+                                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                            }
+                        }
+
+                        TextEditor(text: $editBody)
+                            .font(.system(size: 13.5))
+                            .lineSpacing(5)
+                            .padding(10)
+                            .background(viewModel.visualVibe.paperFill(for: colorScheme), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                    .strokeBorder(UniTheme.hairline, lineWidth: 1)
+                            )
+
+                        HStack {
+                            Spacer()
+
+                            Button {
+                                Task { await saveCurrentEditor() }
+                            } label: {
+                                Label(isCreatingNew ? L("保存新模板") : L("更新模板"), systemImage: "checkmark.circle.fill")
+                                    .font(.system(size: 12.5, weight: .semibold))
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.regular)
+                            .disabled(editName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
                     }
                 }
                 .padding(24)
@@ -305,14 +470,30 @@ struct TemplateManagerView: View {
         editCategory = tpl.category
         editSubject = tpl.subject
         editBody = tpl.body
+        editDefaultAccountId = tpl.defaultAccountId
+        editDefaultSenderName = tpl.defaultSenderName ?? ""
+    }
+
+    private func startEditingCopy(of tpl: MailTemplate) {
+        isCreatingNew = true
+        isEditingTemplate = true
+        editName = L("\(tpl.name)（副本）", en: "\(tpl.name) (Copy)", ja: "\(tpl.name)（コピー）")
+        editCategory = tpl.category
+        editSubject = tpl.subject
+        editBody = tpl.body
+        editDefaultAccountId = tpl.defaultAccountId
+        editDefaultSenderName = tpl.defaultSenderName ?? ""
     }
 
     private func startNewTemplate() {
         isCreatingNew = true
+        isEditingTemplate = true
         selectedTemplateId = nil
         editName = ""
         editCategory = L("自定义")
         editSubject = ""
+        editDefaultAccountId = nil
+        editDefaultSenderName = ""
         editBody = L(
             "您好：\n\n\n\n此致\n{{发件人}}",
             en: "Hello,\n\n\n\nBest regards,\n{{发件人}}",
@@ -333,11 +514,14 @@ struct TemplateManagerView: View {
             subject: editSubject,
             body: editBody,
             isBuiltIn: isBuiltIn,
-            createdAt: selectedTemplate?.createdAt ?? Date(),
+            defaultAccountId: editDefaultAccountId,
+            defaultSenderName: editDefaultSenderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : editDefaultSenderName,
+            createdAt: isCreatingNew ? Date() : (selectedTemplate?.createdAt ?? Date()),
             updatedAt: Date()
         )
         await viewModel.saveTemplate(tpl)
         isCreatingNew = false
+        isEditingTemplate = false
         selectedTemplateId = tpl.id
     }
 }

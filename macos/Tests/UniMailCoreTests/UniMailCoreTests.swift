@@ -2173,6 +2173,215 @@ final class UniMailCoreTests: XCTestCase {
         await store.checkpointWALIfNeeded()
         _ = try await store.vacuumAndCompact()
     }
+
+    // MARK: - v4.2.0 Desktop UX Redesign Tests (#01-#16 Core)
+
+    func testAccountDisambiguationAndSenderIdentityFormatting() {
+        let g1 = MailAccount(
+            displayName: "Gmail",
+            emailAddress: "alpha.dev@gmail.com",
+            providerId: "gmail",
+            imapHost: "imap.gmail.com",
+            smtpHost: "smtp.gmail.com"
+        )
+        let g2 = MailAccount(
+            displayName: "Gmail",
+            emailAddress: "beta.work@gmail.com",
+            providerId: "gmail",
+            imapHost: "imap.gmail.com",
+            smtpHost: "smtp.gmail.com"
+        )
+        let emailAsName = MailAccount(
+            displayName: "alice@example.com",
+            emailAddress: "alice@example.com",
+            providerId: "outlook",
+            imapHost: "outlook.office365.com",
+            smtpHost: "smtp.office365.com"
+        )
+        let labels = MailAccount.disambiguatedLabels(for: [g1, g2, emailAsName])
+        XCTAssertEqual(labels[g1.id], "Gmail (alpha.dev)")
+        XCTAssertEqual(labels[g2.id], "Gmail (beta.work)")
+        XCTAssertEqual(labels[emailAsName.id], "alice@example.com")
+
+        XCTAssertEqual(emailAsName.formattedSenderIdentity, "alice@example.com")
+        XCTAssertEqual(g1.formattedSenderIdentity, "Gmail <alpha.dev@gmail.com>")
+        XCTAssertEqual(emailAsName.preferredSignOffName, "alice")
+        XCTAssertEqual(g1.preferredSignOffName, "Gmail")
+    }
+
+    func testRuleMatchModesAndReadOnlyDryRunPreview() async throws {
+        let store = try MailStore(inMemory: true)
+        let acc = MailAccount(
+            displayName: "Ops",
+            emailAddress: "ops@example.com",
+            imapHost: "imap.example.com",
+            smtpHost: "smtp.example.com"
+        )
+        try await store.upsertAccount(acc)
+        let inbox = MailFolder(accountId: acc.id, imapName: "INBOX", displayName: "收件箱", role: .inbox)
+        try await store.upsertFolders([inbox])
+
+        let m1 = MailMessage(
+            accountId: acc.id, folderId: inbox.id, folderRole: .inbox, uid: 1,
+            subject: "Invoice Q4 Billing",
+            from: EmailAddress(name: "Vendor", address: "billing@vendor.test"),
+            date: Date(),
+            snippet: "Invoice attached",
+            isRead: false
+        )
+        let m2 = MailMessage(
+            accountId: acc.id, folderId: inbox.id, folderRole: .inbox, uid: 2,
+            subject: "Invoice reminder only",
+            from: EmailAddress(name: "Vendor", address: "billing@vendor.test"),
+            date: Date().addingTimeInterval(-60),
+            snippet: "Reminder",
+            isRead: false
+        )
+        try await store.upsertMessages([m1, m2])
+
+        let anyRule = MailRule(
+            name: "Any Invoice",
+            isEnabled: true,
+            accountId: acc.id,
+            matchField: .subject,
+            matchMode: .any,
+            matchKeyword: "Invoice, Billing",
+            action: .markRead
+        )
+        let allRule = MailRule(
+            name: "All Invoice+Billing",
+            isEnabled: true,
+            accountId: acc.id,
+            matchField: .subject,
+            matchMode: .all,
+            matchKeyword: "Invoice, Billing",
+            action: .markRead
+        )
+
+        let anyPreview = try await store.previewRule(anyRule)
+        XCTAssertEqual(anyPreview.matchCount, 2)
+        let allPreview = try await store.previewRule(allRule)
+        XCTAssertEqual(allPreview.matchCount, 1)
+        XCTAssertEqual(allPreview.sampleMessages.first?.id, m1.id)
+
+        let after1 = try await store.fetchMessageDetail(id: m1.id)
+        let after2 = try await store.fetchMessageDetail(id: m2.id)
+        XCTAssertEqual(after1?.isRead, false)
+        XCTAssertEqual(after2?.isRead, false)
+
+        try await store.upsertRule(allRule)
+        let loaded = try await store.fetchRules()
+        XCTAssertEqual(loaded.first?.matchMode, .all)
+    }
+
+    func testTemplatePlaceholdersSamplePreviewAndDefaultIdentityPersistence() async throws {
+        let store = try MailStore(inMemory: true)
+        let accId = UUID()
+        let tpl = MailTemplate(
+            name: "项目跟进",
+            subject: "关于「{{项目名}}」进度同步 - {{客户姓名}}",
+            body: "您好 {{客户姓名}}，\n关于「{{项目名}}」的最新进度如下。\n\n此致\n{{发件人}}",
+            defaultAccountId: accId,
+            defaultSenderName: "陈明"
+        )
+        let placeholders = MailTemplate.extractPlaceholders(in: [tpl.subject, tpl.body])
+        XCTAssertEqual(placeholders, ["项目名", "客户姓名", "发件人"])
+
+        let filledSubject = MailTemplate.applyVariables(["项目名": "UniMail 4.2", "客户姓名": "林总"], to: tpl.subject)
+        XCTAssertEqual(filledSubject, "关于「UniMail 4.2」进度同步 - 林总")
+
+        let preview = tpl.samplePreviewRendered(senderName: "Fallback")
+        XCTAssertFalse(preview.subject.contains("{{"))
+        XCTAssertTrue(preview.body.contains("陈明"))
+
+        try await store.upsertTemplate(tpl)
+        let fetched = try await store.fetchTemplates().first(where: { $0.id == tpl.id })
+        XCTAssertEqual(fetched?.defaultAccountId, accId)
+        XCTAssertEqual(fetched?.defaultSenderName, "陈明")
+    }
+
+    func testSnippetCleaningStripsMSOCommentsEntitiesAndTrackingURLs() {
+        let noisyHTML = """
+        <!--[if mso]><table><tr><td>MSO ONLY NOISE</td></tr></table><![endif]-->
+        <div style="display:none;max-height:0;overflow:hidden">Hidden preheader text</div>
+        <p>Your order &amp; receipt&zwnj;&#847; is ready! Track here: https://click.tracker.example.com/v2/redirect?token=abcdefghijklmnopqrstuvwxyz1234567890&utm_source=email</p>
+        """
+        let clean = MIMEParser.makeSnippet(from: noisyHTML)
+        XCTAssertFalse(clean.contains("MSO ONLY NOISE"))
+        XCTAssertFalse(clean.contains("Hidden preheader"))
+        XCTAssertFalse(clean.contains("&zwnj;"))
+        XCTAssertFalse(clean.contains("&#847;"))
+        XCTAssertFalse(clean.contains("click.tracker.example.com"))
+        XCTAssertTrue(clean.contains("Your order & receipt is ready!"))
+    }
+
+    func testSmartExtractorDistinguishesTicketAndReceiptNumbers() {
+        let subject = "Support Ticket #SUP-2026-8841 & Receipt #RCPT-99102"
+        let body = "Case ID: SUP-2026-8841 has been updated. Your invoice number INV-2026-7731 for ¥299.00 is ready."
+        let items = SmartContentExtractor.extract(subject: subject, text: body)
+        let tickets = items.filter { $0.kind == .ticketNumber }
+        let receipts = items.filter { $0.kind == .receiptNumber }
+        XCTAssertTrue(tickets.contains(where: { $0.copyValue == "SUP-2026-8841" }))
+        XCTAssertTrue(receipts.contains(where: { $0.copyValue == "RCPT-99102" || $0.copyValue == "INV-2026-7731" }))
+        XCTAssertTrue(tickets.allSatisfy(\.isSearchable))
+        XCTAssertTrue(receipts.allSatisfy(\.isSearchable))
+    }
+
+    func testQuotedReplySplitterIsolatesLatestReply() {
+        let plain = """
+        Thanks! Let's ship macOS v4.2.0 today.
+
+        On Mon, Dec 14, 2026 at 9:00 AM Alex <alex@example.com> wrote:
+        > Should we release macOS first?
+        > Let me know.
+        """
+        let split = QuotedReplySplitter.splitPlainText(plain)
+        XCTAssertEqual(split.latestReply, "Thanks! Let's ship macOS v4.2.0 today.")
+        XCTAssertTrue(split.hasQuotedHistory)
+        XCTAssertTrue(split.quotedHistory?.contains("Should we release macOS first?") == true)
+        XCTAssertTrue(QuotedReplySplitter.hasHTMLQuotedHistory("<div>Hi</div><div class=\"gmail_quote\">Old</div>"))
+        XCTAssertFalse(QuotedReplySplitter.isPredominantlyChinese(split.latestReply))
+        XCTAssertTrue(QuotedReplySplitter.isPredominantlyChinese("好的，我们今天先发布 macOS 版本。"))
+    }
+
+    func testAttachmentContentFingerprintDistinguishesIdenticalVsDifferentContent() async throws {
+        let store = try MailStore(inMemory: true)
+        let acc1 = MailAccount(displayName: "Work", emailAddress: "a@corp.test", imapHost: "imap.corp.test", smtpHost: "smtp.corp.test")
+        let acc2 = MailAccount(displayName: "Home", emailAddress: "b@corp.test", imapHost: "imap.corp.test", smtpHost: "smtp.corp.test")
+        try await store.upsertAccount(acc1)
+        try await store.upsertAccount(acc2)
+        let f1 = MailFolder(accountId: acc1.id, imapName: "INBOX", displayName: "收件箱", role: .inbox)
+        let f2 = MailFolder(accountId: acc2.id, imapName: "INBOX", displayName: "收件箱", role: .inbox)
+        try await store.upsertFolders([f1, f2])
+
+        let samePayload = Data("IDENTICAL-PDF-BYTES".utf8)
+        let diffPayload = Data("DIFFERENT-PDF-BYTES".utf8)
+        let msg1 = MailMessage(
+            accountId: acc1.id, folderId: f1.id, folderRole: .inbox, uid: 1,
+            subject: "Contract Copy A", from: EmailAddress(address: "s@corp.test"), date: Date(),
+            hasAttachments: true, isBodyLoaded: true,
+            attachments: [MailAttachment(messageId: "\(f1.id)::1", filename: "contract.pdf", mimeType: "application/pdf", size: samePayload.count, data: samePayload)]
+        )
+        let msg2 = MailMessage(
+            accountId: acc2.id, folderId: f2.id, folderRole: .inbox, uid: 2,
+            subject: "Contract Copy B", from: EmailAddress(address: "s@corp.test"), date: Date(),
+            hasAttachments: true, isBodyLoaded: true,
+            attachments: [MailAttachment(messageId: "\(f2.id)::2", filename: "contract.pdf", mimeType: "application/pdf", size: samePayload.count, data: samePayload)]
+        )
+        let msg3 = MailMessage(
+            accountId: acc2.id, folderId: f2.id, folderRole: .inbox, uid: 3,
+            subject: "Contract Revised", from: EmailAddress(address: "s@corp.test"), date: Date(),
+            hasAttachments: true, isBodyLoaded: true,
+            attachments: [MailAttachment(messageId: "\(f2.id)::3", filename: "contract.pdf", mimeType: "application/pdf", size: diffPayload.count, data: diffPayload)]
+        )
+        try await store.upsertMessages([msg1, msg2, msg3])
+
+        let catalog = try await store.fetchAllAttachments()
+        XCTAssertEqual(catalog.count, 3)
+        let bySubject = Dictionary(uniqueKeysWithValues: catalog.map { ($0.messageSubject, $0) })
+        XCTAssertEqual(bySubject["Contract Copy A"]?.contentFingerprint, bySubject["Contract Copy B"]?.contentFingerprint)
+        XCTAssertNotEqual(bySubject["Contract Copy A"]?.contentFingerprint, bySubject["Contract Revised"]?.contentFingerprint)
+    }
 }
 
 // MARK: - Deterministic Mock Transport for Protocol Testing

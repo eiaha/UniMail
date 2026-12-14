@@ -757,6 +757,77 @@ final class MailViewModel {
     var isAnySyncing: Bool { !syncingAccountIds.isEmpty }
     var hasDemoAccounts: Bool { accounts.contains(where: { $0.isDemo }) }
 
+    /// Consistent disambiguated labels across all accounts (#10):
+    /// e.g. two "Gmail" accounts display as `Gmail (yufei.0602)` and `Gmail (eiaha.rich)` everywhere.
+    var accountDisambiguatedLabels: [UUID: String] {
+        MailAccount.disambiguatedLabels(for: accounts)
+    }
+
+    func disambiguatedLabel(for account: MailAccount) -> String {
+        accountDisambiguatedLabels[account.id] ?? account.displayName
+    }
+
+    func disambiguatedLabel(forAccountId accountId: UUID) -> String {
+        if let acc = account(for: accountId) {
+            return disambiguatedLabel(for: acc)
+        }
+        return ""
+    }
+
+    /// Saved Attachment Center filter when jumping out to "搜索含附件的邮件" (#04).
+    struct AttachmentReturnContext: Equatable {
+        let category: AttachmentCategory
+        let search: String
+        let accountId: UUID?
+    }
+    var attachmentReturnContext: AttachmentReturnContext? = nil
+    var restoredAttachmentFilter: AttachmentReturnContext? = nil
+    var expandCorrespondenceTrigger: Int = 0
+    var correspondenceHighlightedQuery: String = ""
+
+    func searchMessagesWithAttachments(category: AttachmentCategory, search: String, accountId: UUID?) {
+        attachmentReturnContext = AttachmentReturnContext(category: category, search: search, accountId: accountId)
+        accountFilterId = accountId
+        selection = .unifiedInbox
+        let trimmed = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        searchQuery = trimmed.isEmpty ? "has:attachment" : "has:attachment \(trimmed)"
+        quickFilter = .attachments
+        Task { await reloadMessages() }
+    }
+
+    func returnToAttachmentsFromSearch() {
+        restoredAttachmentFilter = attachmentReturnContext
+        attachmentReturnContext = nil
+        searchQuery = ""
+        quickFilter = .all
+        openTool(.attachments)
+    }
+
+    /// Jumps to unified search for an extracted ticket/receipt/tracking identifier (#13).
+    func searchRelatedCorrespondence(for query: String) {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        attachmentReturnContext = nil
+        accountFilterId = nil
+        quickFilter = .all
+        selection = .unifiedInbox
+        searchQuery = trimmed
+        Task { await reloadMessages() }
+    }
+
+    /// Selects a message (if needed) and immediately expands the correspondence drawer with search-hit badges (#09).
+    func openCorrespondence(for message: MailMessage) {
+        correspondenceHighlightedQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if selectedMessageId != message.id {
+            Task {
+                await selectMessage(id: message.id, autoMarkRead: false)
+                expandCorrespondenceTrigger &+= 1
+            }
+        } else {
+            expandCorrespondenceTrigger &+= 1
+        }
+    }
+
     var activeToolPage: WorkspaceToolPage? {
         if case .tool(let page) = selection { return page }
         return nil
@@ -2801,6 +2872,15 @@ final class MailViewModel {
         }
     }
 
+    /// Read-only preview of a draft rule against local INBOX messages (#01).
+    func previewRule(_ rule: MailRule) async -> MailRulePreviewResult {
+        guard let store else {
+            return MailRulePreviewResult(matchCount: 0, matchedAccountIds: [], sampleMessages: [], keywords: rule.parsedKeywords, matchMode: rule.matchMode)
+        }
+        return (try? await store.previewRule(rule, sampleLimit: 5))
+            ?? MailRulePreviewResult(matchCount: 0, matchedAccountIds: [], sampleMessages: [], keywords: rule.parsedKeywords, matchMode: rule.matchMode)
+    }
+
     func fetchCatalogAttachments(search: String, category: AttachmentCategory, accountId: UUID?) async -> [AttachmentCatalogItem] {
         guard let store else { return [] }
         return (try? await store.fetchAllAttachments(searchQuery: search, category: category, accountId: accountId)) ?? []
@@ -3556,15 +3636,20 @@ final class MailViewModel {
 
     func openCompose(using template: MailTemplate) {
         let preferredAccId: UUID?
-        switch selection {
-        case .account(let id):
-            preferredAccId = id
-        case .folder(let fId):
-            preferredAccId = folder(for: fId)?.accountId
-        default:
-            preferredAccId = accountFilterId ?? accounts.first?.id
+        if let tplAccId = template.defaultAccountId, account(for: tplAccId) != nil {
+            preferredAccId = tplAccId
+        } else {
+            switch selection {
+            case .account(let id):
+                preferredAccId = id
+            case .folder(let fId):
+                preferredAccId = folder(for: fId)?.accountId
+            default:
+                preferredAccId = accountFilterId ?? accounts.first?.id
+            }
         }
-        let senderName = preferredAccId.flatMap { account(for: $0)?.displayName } ?? "我"
+        let acc = preferredAccId.flatMap { account(for: $0) }
+        let senderName = template.defaultSenderName ?? acc?.preferredSignOffName ?? L("我", en: "Me", ja: "自分")
         let rendered = template.rendered(senderName: senderName)
         presentCompose(ComposeContext(
             defaultAccountId: preferredAccId,

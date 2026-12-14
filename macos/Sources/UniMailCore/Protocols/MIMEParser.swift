@@ -805,21 +805,101 @@ public enum MIMEParser {
 
     public static func stripHTML(_ html: String) -> String {
         var text = html
-        text = text.replacingOccurrences(of: #"(?is)<(script|style)[^>]*>.*?</\1>"#, with: " ", options: .regularExpression)
+        // Remove Outlook MSO conditional comments & standard HTML comments first (#11)
+        text = text.replacingOccurrences(of: #"(?is)<!--\[if[^\]]*\]>.*?<!\[endif\]-->"#, with: " ", options: .regularExpression)
+        text = text.replacingOccurrences(of: #"(?is)<!--.*?-->"#, with: " ", options: .regularExpression)
+        // Remove non-content blocks (head/title/script/style/noscript/xml)
+        text = text.replacingOccurrences(of: #"(?is)<(head|title|script|style|noscript|xml)[^>]*>.*?</\1>"#, with: " ", options: .regularExpression)
+        // Remove common hidden preheader/spacer elements (`display:none` / `max-height:0`)
+        text = text.replacingOccurrences(
+            of: #"(?is)<(div|span|p|td)[^>]*style\s*=\s*["'][^"']*(?:display\s*:\s*none|max-height\s*:\s*0(?:px)?\s*;|visibility\s*:\s*hidden)[^"']*["'][^>]*>.*?</\1>"#,
+            with: " ",
+            options: .regularExpression
+        )
         text = text.replacingOccurrences(of: #"(?i)<(br|p|div|li|tr)[^>]*>"#, with: "\n", options: .regularExpression)
         text = text.replacingOccurrences(of: #"<[^>]+>"#, with: "", options: .regularExpression)
-        text = text
-            .replacingOccurrences(of: "&nbsp;", with: " ")
-            .replacingOccurrences(of: "&amp;", with: "&")
-            .replacingOccurrences(of: "&lt;", with: "<")
-            .replacingOccurrences(of: "&gt;", with: ">")
-            .replacingOccurrences(of: "&quot;", with: "\"")
+        text = decodeHTMLEntities(text)
+        return text
+    }
+
+    public static func decodeHTMLEntities(_ input: String) -> String {
+        guard input.contains("&") else { return input }
+        var text = input
+            .replacingOccurrences(of: "&nbsp;", with: " ", options: .caseInsensitive)
+            .replacingOccurrences(of: "&zwnj;", with: "", options: .caseInsensitive)
+            .replacingOccurrences(of: "&zwj;", with: "", options: .caseInsensitive)
+            .replacingOccurrences(of: "&shy;", with: "", options: .caseInsensitive)
+            .replacingOccurrences(of: "&amp;", with: "&", options: .caseInsensitive)
+            .replacingOccurrences(of: "&lt;", with: "<", options: .caseInsensitive)
+            .replacingOccurrences(of: "&gt;", with: ">", options: .caseInsensitive)
+            .replacingOccurrences(of: "&quot;", with: "\"", options: .caseInsensitive)
+            .replacingOccurrences(of: "&apos;", with: "'", options: .caseInsensitive)
             .replacingOccurrences(of: "&#39;", with: "'")
+            .replacingOccurrences(of: "&mdash;", with: "—", options: .caseInsensitive)
+            .replacingOccurrences(of: "&ndash;", with: "–", options: .caseInsensitive)
+            .replacingOccurrences(of: "&hellip;", with: "…", options: .caseInsensitive)
+            .replacingOccurrences(of: "&ldquo;", with: "“", options: .caseInsensitive)
+            .replacingOccurrences(of: "&rdquo;", with: "”", options: .caseInsensitive)
+            .replacingOccurrences(of: "&lsquo;", with: "‘", options: .caseInsensitive)
+            .replacingOccurrences(of: "&rsquo;", with: "’", options: .caseInsensitive)
+            .replacingOccurrences(of: "&copy;", with: "©", options: .caseInsensitive)
+
+        // Decode numeric entities (&#847;, &#x200c;, &#160;, etc.)
+        if let regex = try? NSRegularExpression(pattern: #"&#(?:x([0-9a-fA-F]{1,6})|(\d{1,7}));"#) {
+            let ns = text as NSString
+            let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+            if !matches.isEmpty {
+                var mutable = text
+                for m in matches.reversed() {
+                    let codePoint: UInt32?
+                    if m.range(at: 1).location != NSNotFound {
+                        codePoint = UInt32(ns.substring(with: m.range(at: 1)), radix: 16)
+                    } else if m.range(at: 2).location != NSNotFound {
+                        codePoint = UInt32(ns.substring(with: m.range(at: 2)), radix: 10)
+                    } else {
+                        codePoint = nil
+                    }
+                    guard let cp = codePoint, let range = Range(m.range, in: mutable) else { continue }
+                    // Strip invisible formatting/preheader filler codepoints (#11)
+                    if cp == 0x00A0 || cp == 0x2007 || cp == 0x202F {
+                        mutable.replaceSubrange(range, with: " ")
+                    } else if cp == 0x034F || cp == 0x00AD || cp == 0xFEFF || (cp >= 0x200B && cp <= 0x200F) || (cp >= 0x2060 && cp <= 0x2064) {
+                        mutable.replaceSubrange(range, with: "")
+                    } else if let scalar = UnicodeScalar(cp) {
+                        mutable.replaceSubrange(range, with: String(scalar))
+                    }
+                }
+                text = mutable
+            }
+        }
         return text
     }
 
     public static func makeSnippet(from text: String, maxLength: Int = 180) -> String {
-        let collapsed = text
+        var cleaned = text
+        // If raw HTML tags or MSO comments appear in a snippet/plain part, strip them cleanly (#11)
+        if cleaned.contains("<!--") || cleaned.contains("<![") || cleaned.range(of: #"(?i)</?(?:div|span|p|br|table|tr|td|style|head|html|body|a|img)\b"#, options: .regularExpression) != nil {
+            cleaned = stripHTML(cleaned)
+        }
+        if cleaned.contains("[if ") && cleaned.contains("[endif]") {
+            cleaned = cleaned.replacingOccurrences(of: #"(?i)\[if\s+[^\]]*\]>.*?<!\[endif\]"#, with: " ", options: .regularExpression)
+        }
+        if cleaned.contains("&") {
+            cleaned = decodeHTMLEntities(cleaned)
+        }
+        // Strip invisible Unicode preheader padding characters (U+200B..U+200F, U+034F, U+00AD, U+FEFF, U+2060)
+        cleaned = cleaned.replacingOccurrences(
+            of: #"[\u{034F}\u{00AD}\u{FEFF}\u{200B}-\u{200F}\u{2060}-\u{2064}]+"#,
+            with: "",
+            options: .regularExpression
+        )
+        // Strip long tracking/redirect URLs (e.g. `(<https://click.example.com/...>)` or bare URLs > 36 chars)
+        cleaned = cleaned.replacingOccurrences(
+            of: #"[\(\[<]*https?://[^\s\)\]>]{36,}[\)\]>]*"#,
+            with: " ",
+            options: .regularExpression
+        )
+        let collapsed = cleaned
             .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if collapsed.count <= maxLength {

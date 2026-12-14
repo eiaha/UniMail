@@ -255,6 +255,7 @@ struct HTMLMailWebView: NSViewRepresentable {
     var fontScale: Double = 1.0
     var forceLightPaper: Bool? = nil
     var colorScheme: ColorScheme = .light
+    var collapseQuotedHistory: Bool = false
     var findQuery: String = ""
     var findTrigger: Int = 0
     var findBackwards: Bool = false
@@ -290,7 +291,7 @@ struct HTMLMailWebView: NSViewRepresentable {
         // O(1) early exit before touching the HTML string when inputs have not changed
         let effectiveKey: String
         if !messageKey.isEmpty {
-            effectiveKey = "\(messageKey)|\(htmlContent.utf8.count)|\(allowRemoteImages)|\(Int((fontScale * 100).rounded()))|\(forceLightPaper.map(String.init) ?? "auto")|\(isDarkApp)"
+            effectiveKey = "\(messageKey)|\(htmlContent.utf8.count)|\(allowRemoteImages)|\(Int((fontScale * 100).rounded()))|\(forceLightPaper.map(String.init) ?? "auto")|\(isDarkApp)|\(collapseQuotedHistory)"
             if context.coordinator.lastRenderKey == effectiveKey {
                 return
             }
@@ -415,6 +416,18 @@ struct HTMLMailWebView: NSViewRepresentable {
                 background: transparent !important;
                 color: inherit;
             }
+            \(collapseQuotedHistory ? """
+            .gmail_quote,
+            .gmail_attr,
+            .yahoo_quoted,
+            #divRplyFwdMsg,
+            #appendonsend,
+            .unimail-quoted-body,
+            blockquote[type="cite"],
+            blockquote {
+                display: none !important;
+            }
+            """ : "")
             table { max-width: 100%; }
         </style>
         </head>

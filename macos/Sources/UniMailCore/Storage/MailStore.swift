@@ -1,5 +1,6 @@
 import Foundation
 import SQLite3
+import CryptoKit
 
 public enum MailStoreError: LocalizedError {
     case openFailed(String)
@@ -247,7 +248,10 @@ public actor MailStore {
             "ALTER TABLE messages ADD COLUMN snooze_until REAL;",
             "ALTER TABLE messages ADD COLUMN private_note TEXT;",
             "ALTER TABLE messages ADD COLUMN read_receipt_to TEXT;",
-            "ALTER TABLE messages ADD COLUMN read_receipt_sent INTEGER NOT NULL DEFAULT 0;"
+            "ALTER TABLE messages ADD COLUMN read_receipt_sent INTEGER NOT NULL DEFAULT 0;",
+            "ALTER TABLE mail_rules ADD COLUMN match_mode TEXT NOT NULL DEFAULT 'any';",
+            "ALTER TABLE templates ADD COLUMN default_account_id TEXT;",
+            "ALTER TABLE templates ADD COLUMN default_sender_name TEXT;"
         ]
         for alter in migrations {
             // Silently ignore "duplicate column name" when already migrated
@@ -491,14 +495,16 @@ public actor MailStore {
 
     public func upsertTemplate(_ template: MailTemplate) throws {
         let sql = """
-        INSERT INTO templates (id, name, category, subject, body, is_built_in, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO templates (id, name, category, subject, body, is_built_in, default_account_id, default_sender_name, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             name = excluded.name,
             category = excluded.category,
             subject = excluded.subject,
             body = excluded.body,
             is_built_in = excluded.is_built_in,
+            default_account_id = excluded.default_account_id,
+            default_sender_name = excluded.default_sender_name,
             updated_at = excluded.updated_at;
         """
         let stmt = try prepare(sql)
@@ -509,14 +515,16 @@ public actor MailStore {
         bindText(stmt, 4, template.subject)
         bindText(stmt, 5, template.body)
         sqlite3_bind_int(stmt, 6, template.isBuiltIn ? 1 : 0)
-        sqlite3_bind_double(stmt, 7, template.createdAt.timeIntervalSince1970)
-        sqlite3_bind_double(stmt, 8, template.updatedAt.timeIntervalSince1970)
+        bindOptionalText(stmt, 7, template.defaultAccountId?.uuidString)
+        bindOptionalText(stmt, 8, template.defaultSenderName)
+        sqlite3_bind_double(stmt, 9, template.createdAt.timeIntervalSince1970)
+        sqlite3_bind_double(stmt, 10, template.updatedAt.timeIntervalSince1970)
         try stepDone(stmt)
     }
 
     public func fetchTemplates() throws -> [MailTemplate] {
         try ensureBuiltInTemplatesSeeded()
-        let sql = "SELECT id, name, category, subject, body, is_built_in, created_at, updated_at FROM templates ORDER BY is_built_in ASC, updated_at DESC;"
+        let sql = "SELECT id, name, category, subject, body, is_built_in, default_account_id, default_sender_name, created_at, updated_at FROM templates ORDER BY is_built_in ASC, updated_at DESC;"
         let stmt = try prepare(sql)
         defer { sqlite3_finalize(stmt) }
 
@@ -530,8 +538,10 @@ public actor MailStore {
                 subject: colText(stmt, 3),
                 body: colText(stmt, 4),
                 isBuiltIn: sqlite3_column_int(stmt, 5) != 0,
-                createdAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 6)),
-                updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 7))
+                defaultAccountId: colOptionalText(stmt, 6).flatMap(UUID.init(uuidString:)),
+                defaultSenderName: colOptionalText(stmt, 7),
+                createdAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 8)),
+                updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 9))
             ))
         }
         return results
@@ -1812,7 +1822,7 @@ public actor MailStore {
 
     public func fetchRules() throws -> [MailRule] {
         let stmt = try prepare("""
-            SELECT id, name, is_enabled, account_id, match_field, match_keyword, action, target_folder_id, created_at
+            SELECT id, name, is_enabled, account_id, match_field, COALESCE(match_mode, 'any'), match_keyword, action, target_folder_id, created_at
             FROM mail_rules
             ORDER BY created_at DESC;
         """)
@@ -1826,10 +1836,11 @@ public actor MailStore {
                 isEnabled: sqlite3_column_int(stmt, 2) != 0,
                 accountId: colOptionalText(stmt, 3).flatMap(UUID.init(uuidString:)),
                 matchField: MailRuleField(rawValue: colText(stmt, 4)) ?? .any,
-                matchKeyword: colText(stmt, 5),
-                action: MailRuleAction(rawValue: colText(stmt, 6)) ?? .markRead,
-                targetFolderId: colOptionalText(stmt, 7),
-                createdAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 8))
+                matchMode: MailRuleMatchMode(rawValue: colText(stmt, 5)) ?? .any,
+                matchKeyword: colText(stmt, 6),
+                action: MailRuleAction(rawValue: colText(stmt, 7)) ?? .markRead,
+                targetFolderId: colOptionalText(stmt, 8),
+                createdAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 9))
             ))
         }
         return rules
@@ -1838,13 +1849,14 @@ public actor MailStore {
     public func upsertRule(_ rule: MailRule) throws {
         let sql = """
         INSERT INTO mail_rules (
-            id, name, is_enabled, account_id, match_field, match_keyword, action, target_folder_id, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            id, name, is_enabled, account_id, match_field, match_mode, match_keyword, action, target_folder_id, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             name = excluded.name,
             is_enabled = excluded.is_enabled,
             account_id = excluded.account_id,
             match_field = excluded.match_field,
+            match_mode = excluded.match_mode,
             match_keyword = excluded.match_keyword,
             action = excluded.action,
             target_folder_id = excluded.target_folder_id;
@@ -1856,11 +1868,45 @@ public actor MailStore {
         sqlite3_bind_int(stmt, 3, rule.isEnabled ? 1 : 0)
         bindOptionalText(stmt, 4, rule.accountId?.uuidString)
         bindText(stmt, 5, rule.matchField.rawValue)
-        bindText(stmt, 6, rule.matchKeyword)
-        bindText(stmt, 7, rule.action.rawValue)
-        bindOptionalText(stmt, 8, rule.targetFolderId)
-        sqlite3_bind_double(stmt, 9, rule.createdAt.timeIntervalSince1970)
+        bindText(stmt, 6, rule.matchMode.rawValue)
+        bindText(stmt, 7, rule.matchKeyword)
+        bindText(stmt, 8, rule.action.rawValue)
+        bindOptionalText(stmt, 9, rule.targetFolderId)
+        sqlite3_bind_double(stmt, 10, rule.createdAt.timeIntervalSince1970)
         try stepDone(stmt)
+    }
+
+    /// Read-only dry-run preview for a draft or saved rule against local INBOX messages (#01).
+    /// Never modifies any message state or remote server flags.
+    public func previewRule(_ rule: MailRule, sampleLimit: Int = 5) throws -> MailRulePreviewResult {
+        let keywords = rule.parsedKeywords
+        guard !keywords.isEmpty else {
+            return MailRulePreviewResult(
+                matchCount: 0,
+                matchedAccountIds: [],
+                sampleMessages: [],
+                keywords: [],
+                matchMode: rule.matchMode
+            )
+        }
+        let inboxMessages = try fetchMessages(
+            folderRole: .inbox,
+            accountId: rule.accountId,
+            limit: 600
+        )
+        var matched: [MailMessage] = []
+        var accountSet = Set<UUID>()
+        for msg in inboxMessages where rule.matches(msg, ignoreEnabled: true) {
+            matched.append(msg)
+            accountSet.insert(msg.accountId)
+        }
+        return MailRulePreviewResult(
+            matchCount: matched.count,
+            matchedAccountIds: Array(accountSet),
+            sampleMessages: Array(matched.prefix(sampleLimit)),
+            keywords: keywords,
+            matchMode: rule.matchMode
+        )
     }
 
     public func deleteRule(id: UUID) throws {
@@ -2349,7 +2395,7 @@ public actor MailStore {
 
         let sql = """
             SELECT a.id, a.message_id, m.account_id, a.filename, a.mime_type, a.size,
-                   m.subject, COALESCE(m.from_name, ''), m.from_address, m.date
+                   m.subject, COALESCE(m.from_name, ''), m.from_address, m.date, a.data
             FROM attachments a
             JOIN messages m ON m.id = a.message_id
             WHERE \(conditions.joined(separator: " AND "))
@@ -2365,6 +2411,14 @@ public actor MailStore {
         var items: [AttachmentCatalogItem] = []
         while sqlite3_step(stmt) == SQLITE_ROW {
             guard let accId = UUID(uuidString: colText(stmt, 2)) else { continue }
+            var fingerprint = ""
+            if let ptr = sqlite3_column_blob(stmt, 10) {
+                let len = Int(sqlite3_column_bytes(stmt, 10))
+                if len > 0 {
+                    let digest = SHA256.hash(data: Data(bytesNoCopy: UnsafeMutableRawPointer(mutating: ptr), count: len, deallocator: .none))
+                    fingerprint = digest.map { String(format: "%02x", $0) }.joined()
+                }
+            }
             let item = AttachmentCatalogItem(
                 id: colText(stmt, 0),
                 messageId: colText(stmt, 1),
@@ -2375,7 +2429,8 @@ public actor MailStore {
                 messageSubject: colText(stmt, 6),
                 senderName: colText(stmt, 7),
                 senderAddress: colText(stmt, 8),
-                messageDate: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 9))
+                messageDate: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 9)),
+                contentFingerprint: fingerprint
             )
             if category == .all || item.category == category {
                 items.append(item)

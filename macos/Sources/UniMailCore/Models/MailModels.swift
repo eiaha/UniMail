@@ -154,6 +154,65 @@ public struct MailAccount: Identifiable, Codable, Hashable, Sendable {
             .filter { $0.contains("@") }
         self.createdAt = createdAt
     }
+
+    /// Local part of the email address before `@` (e.g. `yufei.0602` from `yufei.0602@gmail.com`).
+    public var emailLocalPart: String {
+        let trimmed = emailAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let at = trimmed.firstIndex(of: "@") {
+            return String(trimmed[..<at])
+        }
+        return trimmed
+    }
+
+    /// Human-friendly sign-off name for templates (#08): avoids putting a raw full email address as the signature.
+    public var preferredSignOffName: String {
+        let trimmed = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty && !trimmed.contains("@") {
+            return trimmed
+        }
+        return emailLocalPart
+    }
+
+    /// Formats sender identity without duplicating the address when `displayName` equals `emailAddress` (#08).
+    public var formattedSenderIdentity: String {
+        let name = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let addr = emailAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        if name.isEmpty || name.caseInsensitiveCompare(addr) == .orderedSame {
+            return addr
+        }
+        return "\(name) <\(addr)>"
+    }
+
+    /// Produces consistent disambiguated labels across all accounts (#10):
+    /// when two accounts share the same display name (e.g. two "Gmail" accounts), appends the email prefix.
+    public static func disambiguatedLabels(for accounts: [MailAccount]) -> [UUID: String] {
+        var nameCounts: [String: Int] = [:]
+        var localCounts: [String: Int] = [:]
+        for acc in accounts {
+            let normName = acc.displayName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            nameCounts[normName, default: 0] += 1
+            let key = "\(normName)::\(acc.emailLocalPart.lowercased())"
+            localCounts[key, default: 0] += 1
+        }
+        var result: [UUID: String] = [:]
+        for acc in accounts {
+            let trimmedName = acc.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let normName = trimmedName.lowercased()
+            if trimmedName.isEmpty || normName == acc.emailAddress.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+                result[acc.id] = acc.emailAddress
+            } else if (nameCounts[normName] ?? 0) > 1 {
+                let localKey = "\(normName)::\(acc.emailLocalPart.lowercased())"
+                if (localCounts[localKey] ?? 0) > 1 {
+                    result[acc.id] = "\(trimmedName) (\(acc.emailAddress))"
+                } else {
+                    result[acc.id] = "\(trimmedName) (\(acc.emailLocalPart))"
+                }
+            } else {
+                result[acc.id] = trimmedName
+            }
+        }
+        return result
+    }
 }
 
 // MARK: - Folder Role & Model

@@ -1,6 +1,9 @@
 import SwiftUI
 import AppKit
 import UniMailCore
+#if canImport(Translation)
+import Translation
+#endif
 
 // MARK: - Message Detail Reader (Column 3 — Clean Unboxed Editorial Canvas + Full Image Rendering)
 
@@ -64,6 +67,14 @@ struct MessageDetailView: View {
     @State private var inEmailFindTrigger = 0
     @State private var inEmailFindBackwards = false
     @FocusState private var isInEmailFindFocused: Bool
+    @State private var collapseQuotedHistory = true
+    @State private var showingTranslationPanel = false
+    @State private var showingTranslatedView = true
+    @State private var translatedLatestText: String? = nil
+    @State private var isTranslatingLatest = false
+    @State private var translationErrorText: String? = nil
+    @State private var translationRequestToken: Int = 0
+    @State private var translationTargetIsEnglish = false
 
     var body: some View {
         let _ = L10n.shared.resolved
@@ -78,6 +89,14 @@ struct MessageDetailView: View {
             let calendarInvite = CalendarInviteParser.extract(from: message)
             let privacyReport = message.htmlBody.map { HTMLPrivacyInspector.inspectAndSanitize($0) }
             let unsubscribeTarget = UnsubscribeDetector.extractTarget(htmlBody: message.htmlBody, textBody: message.textBody)
+            let splitReply = QuotedReplySplitter.latestReplyPlainText(for: message)
+            let hasHTMLBody = (message.htmlBody?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            let hasQuotedHistory = hasHTMLBody
+                ? (QuotedReplySplitter.hasHTMLQuotedHistory(message.htmlBody ?? "") || splitReply.hasQuotedHistory)
+                : splitReply.hasQuotedHistory
+            let effectiveHighlightQuery = viewModel.correspondenceHighlightedQuery.isEmpty
+                ? viewModel.searchQuery
+                : viewModel.correspondenceHighlightedQuery
 
             VStack(spacing: 0) {
                 // Clean Reader Action Bar (Reply / Reply All / Forward | Archive / Star / Read / Delete / More / Focus)
@@ -504,19 +523,22 @@ struct MessageDetailView: View {
                                     }
                                 } else {
                                 if let account = originAccount {
+                                    let disambiguatedAccount = viewModel.disambiguatedLabel(for: account)
                                     HStack(spacing: 6) {
                                         Circle()
                                             .fill(originColor)
                                             .frame(width: 7, height: 7)
-                                        Text(account.displayName)
+                                        Text(disambiguatedAccount)
                                             .font(.system(size: 11.5, weight: .semibold))
                                             .foregroundStyle(.secondary)
-                                        Text("·")
-                                            .foregroundStyle(.quaternary)
-                                        Text(account.emailAddress)
-                                            .font(.system(size: 11.5, design: viewModel.visualVibe == .cyberMono ? .monospaced : .default))
-                                            .foregroundStyle(.tertiary)
-                                            .lineLimit(1)
+                                        if disambiguatedAccount.caseInsensitiveCompare(account.emailAddress) != .orderedSame {
+                                            Text("·")
+                                                .foregroundStyle(.quaternary)
+                                            Text(account.emailAddress)
+                                                .font(.system(size: 11.5, design: viewModel.visualVibe == .cyberMono ? .monospaced : .default))
+                                                .foregroundStyle(.tertiary)
+                                                .lineLimit(1)
+                                        }
                                         Spacer()
                                         Text(MailDateFormatter.fullDateTime(message.date))
                                             .font(.system(size: 11.5).monospacedDigit())
@@ -659,12 +681,17 @@ struct MessageDetailView: View {
                                     .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.orange.opacity(0.25), lineWidth: 1))
                                 }
 
-                                // Smart 1-Click Copy Pills (OTP, Express Tracking, Amounts)
+                                // Smart 1-Click Copy & Correspondence Search Pills (OTP, Express Tracking, Ticket/Case, Receipt/Order, Amounts — #13)
                                 if !smartHighlights.isEmpty {
                                     ScrollView(.horizontal, showsIndicators: false) {
                                         HStack(spacing: 8) {
                                             ForEach(smartHighlights) { item in
-                                                SmartHighlightPill(highlight: item) { val, label in
+                                                SmartHighlightPill(
+                                                    highlight: item,
+                                                    onSearchCorrespondence: item.isSearchable ? { query in
+                                                        viewModel.searchRelatedCorrespondence(for: query)
+                                                    } : nil
+                                                ) { val, label in
                                                     viewModel.copyToClipboard(val, label: label)
                                                 }
                                             }
@@ -1013,6 +1040,208 @@ struct MessageDetailView: View {
                                 .frame(maxWidth: 880)
                                 .padding(.horizontal, 28)
 
+                            // Calm Reader Utility Strip: Collapse Historical Quote, Translate Latest Reply Only (#12), Quick Correspondence Jump (#09)
+                            if !activeIsLoading && (hasQuotedHistory || !splitReply.latestReply.isEmpty || activeThreadMessages.count > 1 || activeCorrespondenceMessages.count > 1) {
+                                HStack(spacing: 8) {
+                                    if hasQuotedHistory {
+                                        Button {
+                                            withAnimation(.easeInOut(duration: 0.16)) {
+                                                collapseQuotedHistory.toggle()
+                                            }
+                                        } label: {
+                                            HStack(spacing: 4) {
+                                                Image(systemName: collapseQuotedHistory ? "text.append" : "rectangle.compress.vertical")
+                                                    .font(.system(size: 10, weight: .semibold))
+                                                Text(collapseQuotedHistory
+                                                     ? L("已折叠历史引用 · 展开全部", en: "Quotes Collapsed · Show All", ja: "引用を折りたたみ中・すべて表示")
+                                                     : L("收起历史引用", en: "Collapse Quotes", ja: "引用を折りたたむ"))
+                                                    .font(.system(size: 11, weight: .medium))
+                                            }
+                                            .foregroundStyle(collapseQuotedHistory ? originColor : .secondary)
+                                            .padding(.horizontal, 9)
+                                            .padding(.vertical, 3.5)
+                                            .background(
+                                                (collapseQuotedHistory ? originColor.opacity(0.10) : UniTheme.subtleFill),
+                                                in: Capsule()
+                                            )
+                                        }
+                                        .buttonStyle(.plain)
+                                        .help(L("仅聚焦最新回复或展开历史引用正文", en: "Toggle historical quoted replies", ja: "過去の引用文の表示を切り替え"))
+                                    }
+
+                                    if !splitReply.latestReply.isEmpty {
+                                        Button {
+                                            if showingTranslationPanel {
+                                                withAnimation(.easeInOut(duration: 0.16)) {
+                                                    showingTranslatedView.toggle()
+                                                }
+                                            } else {
+                                                triggerLatestReplyTranslation(latestReply: splitReply.latestReply)
+                                            }
+                                        } label: {
+                                            HStack(spacing: 4) {
+                                                Image(systemName: "translate")
+                                                    .font(.system(size: 10, weight: .semibold))
+                                                Text(
+                                                    showingTranslationPanel
+                                                        ? (showingTranslatedView ? L("查看原文", en: "Show Original", ja: "原文を表示") : L("查看最新回复译文", en: "Show Translation", ja: "訳文を表示"))
+                                                        : L("翻译最新回复", en: "Translate Latest Reply", ja: "最新返信を翻訳")
+                                                )
+                                                .font(.system(size: 11, weight: .medium))
+                                            }
+                                            .foregroundStyle(showingTranslationPanel ? Color.accentColor : .secondary)
+                                            .padding(.horizontal, 9)
+                                            .padding(.vertical, 3.5)
+                                            .background(
+                                                (showingTranslationPanel ? Color.accentColor.opacity(0.11) : UniTheme.subtleFill),
+                                                in: Capsule()
+                                            )
+                                        }
+                                        .buttonStyle(.plain)
+                                        .help(L("仅翻译最新一轮回复，不包含历史引用，支持原文/译文切换", en: "Translates only the latest reply without quoted history", ja: "引用を除いた最新の返信のみを翻訳します"))
+                                    }
+
+                                    Spacer()
+
+                                    if activeThreadMessages.count > 1 || activeCorrespondenceMessages.count > 1 {
+                                        let relatedCount = activeThreadMessages.count > 1 ? activeThreadMessages.count : activeCorrespondenceMessages.count
+                                        Button {
+                                            viewModel.expandCorrespondenceTrigger &+= 1
+                                        } label: {
+                                            HStack(spacing: 4) {
+                                                Image(systemName: "bubble.left.and.bubble.right")
+                                                    .font(.system(size: 10, weight: .semibold))
+                                                Text(L("查看本次往来 (\(relatedCount))", en: "View Thread (\(relatedCount))", ja: "やり取りを見る (\(relatedCount))"))
+                                                    .font(.system(size: 11, weight: .medium))
+                                            }
+                                            .foregroundStyle(originColor)
+                                            .padding(.horizontal, 9)
+                                            .padding(.vertical, 3.5)
+                                            .background(originColor.opacity(0.09), in: Capsule())
+                                        }
+                                        .buttonStyle(.plain)
+                                        .help(L("展开底部往来记录列表", en: "Expand correspondence history drawer", ja: "やり取り履歴を展開"))
+                                    }
+                                }
+                                .frame(maxWidth: 880, alignment: .leading)
+                                .padding(.horizontal, 28)
+                                .padding(.top, 8)
+                                .padding(.bottom, 4)
+                            }
+
+                            // Latest-Reply-Only Translation Panel (#12)
+                            if showingTranslationPanel && showingTranslatedView {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    HStack(spacing: 8) {
+                                        Label(
+                                            translationTargetIsEnglish
+                                                ? L("最新回复译文（译为 English）", en: "Latest Reply Translation (English)", ja: "最新返信の翻訳（English）")
+                                                : L("最新回复译文（译为简体中文）", en: "Latest Reply Translation (Chinese)", ja: "最新返信の翻訳（中国語）"),
+                                            systemImage: "translate"
+                                        )
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(Color.accentColor)
+
+                                        Text(L("仅译最新回复 · 历史引用保持原文", en: "Latest reply only", ja: "最新返信のみ翻訳"))
+                                            .font(.system(size: 10, weight: .medium))
+                                            .foregroundStyle(.secondary)
+                                            .padding(.horizontal, 6.5)
+                                            .padding(.vertical, 2)
+                                            .background(UniTheme.subtleFill, in: Capsule())
+
+                                        Spacer()
+
+                                        Button(L("切换目标语言", en: "Switch Language", ja: "翻訳先を切替")) {
+                                            translationTargetIsEnglish.toggle()
+                                            translatedLatestText = nil
+                                            translationErrorText = nil
+                                            isTranslatingLatest = true
+                                            translationRequestToken &+= 1
+                                        }
+                                        .buttonStyle(.plain)
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundStyle(.secondary)
+
+                                        if let translated = translatedLatestText, !translated.isEmpty {
+                                            Button(L("复制译文", en: "Copy", ja: "コピー")) {
+                                                viewModel.copyToClipboard(translated, label: L("最新回复译文"))
+                                            }
+                                            .buttonStyle(.plain)
+                                            .font(.system(size: 11, weight: .medium))
+                                            .foregroundStyle(Color.accentColor)
+                                        }
+
+                                        Button {
+                                            withAnimation(.easeInOut(duration: 0.16)) {
+                                                showingTranslationPanel = false
+                                                showingTranslatedView = true
+                                            }
+                                        } label: {
+                                            Image(systemName: "xmark")
+                                                .font(.system(size: 10, weight: .bold))
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .accessibilityLabel(L("关闭译文面板"))
+                                    }
+
+                                    if isTranslatingLatest {
+                                        HStack(spacing: 8) {
+                                            ProgressView().controlSize(.small)
+                                            Text(L("正在使用系统离线翻译引擎翻译最新回复…", en: "Translating latest reply on-device…", ja: "最新の返信を翻訳中…"))
+                                                .font(.system(size: 12.5))
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        .padding(.vertical, 4)
+                                    } else if let translated = translatedLatestText, !translated.isEmpty {
+                                        Text(translated)
+                                            .font(.system(size: 14 * viewModel.readerFontScale))
+                                            .lineSpacing(6)
+                                            .textSelection(.enabled)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                    } else if let err = translationErrorText {
+                                        HStack(spacing: 8) {
+                                            Text(err)
+                                                .font(.system(size: 12))
+                                                .foregroundStyle(.secondary)
+                                            Spacer()
+                                            Button(L("复制最新回复原文", en: "Copy Latest Reply", ja: "最新返信をコピー")) {
+                                                viewModel.copyToClipboard(splitReply.latestReply, label: L("最新回复原文"))
+                                            }
+                                            .buttonStyle(.bordered)
+                                            .controlSize(.mini)
+                                        }
+                                    }
+                                }
+                                .padding(12)
+                                .background(Color.accentColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .strokeBorder(Color.accentColor.opacity(0.22), lineWidth: 1)
+                                )
+                                .frame(maxWidth: 880, alignment: .leading)
+                                .padding(.horizontal, 28)
+                                .padding(.top, 6)
+                            }
+
+                            // Native macOS 15+ Apple Translation Bridge (zero-UI background task)
+                            NativeLatestReplyTranslationHost(
+                                requestToken: translationRequestToken,
+                                sourceText: splitReply.latestReply,
+                                targetIsEnglish: translationTargetIsEnglish,
+                                onResult: { translated in
+                                    translatedLatestText = translated
+                                    translationErrorText = nil
+                                    isTranslatingLatest = false
+                                },
+                                onFailure: { errorMsg in
+                                    translatedLatestText = nil
+                                    translationErrorText = errorMsg
+                                    isTranslatingLatest = false
+                                }
+                            )
+                            .frame(width: 0, height: 0)
+
                             // Message Body (Generous vertical space, images enabled by default)
                             if activeIsLoading {
                                 VStack(spacing: 12) {
@@ -1031,22 +1260,66 @@ struct MessageDetailView: View {
                                     fontScale: viewModel.readerFontScale,
                                     forceLightPaper: perMessageForceLightPaper,
                                     colorScheme: colorScheme,
+                                    collapseQuotedHistory: collapseQuotedHistory && hasQuotedHistory,
                                     findQuery: inEmailFindText,
                                     findTrigger: inEmailFindTrigger,
                                     findBackwards: inEmailFindBackwards
                                 )
                                     .frame(maxWidth: 880, maxHeight: .infinity)
                                     .padding(.horizontal, 24)
-                                    .padding(.top, 10)
+                                    .padding(.top, 8)
                             } else {
                                 ScrollView {
-                                    Text(message.textBody ?? message.snippet)
-                                        .font(.system(size: 14.5 * viewModel.readerFontScale, design: viewModel.visualVibe == .warmPaper ? .serif : .default))
-                                        .lineSpacing(7.5)
-                                        .frame(maxWidth: 880, alignment: .leading)
-                                        .textSelection(.enabled)
-                                        .padding(.horizontal, 28)
-                                        .padding(.vertical, 20)
+                                    VStack(alignment: .leading, spacing: 14) {
+                                        Text(splitReply.latestReply.isEmpty ? (message.textBody ?? message.snippet) : splitReply.latestReply)
+                                            .font(.system(size: 14.5 * viewModel.readerFontScale, design: viewModel.visualVibe == .warmPaper ? .serif : .default))
+                                            .lineSpacing(7.5)
+                                            .frame(maxWidth: 880, alignment: .leading)
+                                            .textSelection(.enabled)
+
+                                        if let quoted = splitReply.quotedHistory, splitReply.hasQuotedHistory {
+                                            let quotedLineCount = quoted.components(separatedBy: .newlines).count
+                                            VStack(alignment: .leading, spacing: 10) {
+                                                Button {
+                                                    withAnimation(.easeInOut(duration: 0.16)) {
+                                                        collapseQuotedHistory.toggle()
+                                                    }
+                                                } label: {
+                                                    HStack(spacing: 5) {
+                                                        Image(systemName: collapseQuotedHistory ? "ellipsis" : "chevron.up")
+                                                            .font(.system(size: 10, weight: .semibold))
+                                                        Text(collapseQuotedHistory
+                                                             ? L("展开历史引用（\(quotedLineCount) 行）", en: "Show Quoted History (\(quotedLineCount) lines)", ja: "過去の引用を表示（\(quotedLineCount) 行）")
+                                                             : L("收起历史引用", en: "Hide Quoted History", ja: "引用を折りたたむ"))
+                                                            .font(.system(size: 11.5, weight: .medium))
+                                                    }
+                                                    .foregroundStyle(.secondary)
+                                                    .padding(.horizontal, 10)
+                                                    .padding(.vertical, 4)
+                                                    .background(UniTheme.subtleFill, in: Capsule())
+                                                    .overlay(Capsule().strokeBorder(UniTheme.hairline, lineWidth: 1))
+                                                }
+                                                .buttonStyle(.plain)
+
+                                                if !collapseQuotedHistory {
+                                                    Text(quoted)
+                                                        .font(.system(size: 13 * viewModel.readerFontScale))
+                                                        .foregroundStyle(.secondary)
+                                                        .lineSpacing(6)
+                                                        .textSelection(.enabled)
+                                                        .padding(.leading, 12)
+                                                        .overlay(alignment: .leading) {
+                                                            Rectangle()
+                                                                .fill(UniTheme.strongHairline)
+                                                                .frame(width: 2.5)
+                                                        }
+                                                }
+                                            }
+                                            .frame(maxWidth: 880, alignment: .leading)
+                                        }
+                                    }
+                                    .padding(.horizontal, 28)
+                                    .padding(.vertical, 20)
                                 }
                             }
                         }
@@ -1075,6 +1348,8 @@ struct MessageDetailView: View {
                         originColor: originColor,
                         vibe: viewModel.visualVibe,
                         defaultExpanded: isStandaloneWindow && activeThreadMessages.count > 1,
+                        searchQuery: effectiveHighlightQuery,
+                        expandTrigger: viewModel.expandCorrespondenceTrigger,
                         onSelectMessage: { selected in
                             if let onSelectStandaloneMessage {
                                 onSelectStandaloneMessage(selected)
@@ -1105,6 +1380,12 @@ struct MessageDetailView: View {
                 isHeaderCollapsed = false
                 showingInEmailFind = false
                 inEmailFindText = ""
+                collapseQuotedHistory = true
+                showingTranslationPanel = false
+                showingTranslatedView = true
+                translatedLatestText = nil
+                isTranslatingLatest = false
+                translationErrorText = nil
             }
             .onChange(of: viewModel.focusInEmailFindTrigger) { _, _ in
                 guard isInKeyWindow else { return }
@@ -1173,38 +1454,74 @@ struct MessageDetailView: View {
                 }
             }
         } else {
+            let isTodoView = (viewModel.selection == .todoReminders)
+            let isEmptySearchResult = !viewModel.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && viewModel.messages.isEmpty
             ZStack {
                 AmbientAuraBackdrop(vibe: viewModel.visualVibe, auraColor: viewModel.activeAuraColor)
 
-                VStack(spacing: 16) {
+                VStack(spacing: 14) {
                     ZStack {
                         Circle()
-                            .fill(viewModel.activeAuraColor.opacity(0.10))
-                            .frame(width: 68, height: 68)
-                        Image(systemName: "envelope.open")
-                            .font(.system(size: 26, weight: .light))
-                            .foregroundStyle(viewModel.activeAuraColor)
+                            .fill((isTodoView ? Color.orange : viewModel.activeAuraColor).opacity(0.10))
+                            .frame(width: 64, height: 64)
+                        Image(systemName: isTodoView ? "bell.badge" : (isEmptySearchResult ? "magnifyingglass" : "envelope.open"))
+                            .font(.system(size: 24, weight: .light))
+                            .foregroundStyle(isTodoView ? Color.orange : viewModel.activeAuraColor)
                     }
 
-                    VStack(spacing: 4) {
-                        Text(L("选择一封邮件开始阅读", en: "Select a message to read", ja: "メールを選択して閲覧"))
-                            .font(.system(size: 15.5, weight: .semibold, design: viewModel.visualVibe.headlineFontDesign))
-                            .foregroundStyle(.secondary)
-                        Text(L("按 ⌘K 切换 8 套视觉主题，或按 ? 查看单键快捷键速查", en: "Press ⌘K for Command Palette & themes, or ? for single-key shortcuts", ja: "⌘K でコマンドやテーマ切替、? でショートカット一覧を表示"))
-                            .font(.caption)
-                            .foregroundStyle(.tertiary)
+                    VStack(spacing: 5) {
+                        if isTodoView {
+                            Text(L("待办提醒", en: "To-Do Reminders", ja: "ToDo リマインダー"))
+                                .font(.system(size: 15.5, weight: .semibold, design: viewModel.visualVibe.headlineFontDesign))
+                                .foregroundStyle(.secondary)
+                            Text(L("给任意邮件设置「稍后提醒」或颜色标签后，会集中显示在这里方便跟进。", en: "Emails you Snooze or color-label appear here for focused follow-up.", ja: "スヌーズまたはカラーラベルを付けたメールがここにまとまります。"))
+                                .font(.caption)
+                                .foregroundStyle(.tertiary)
+                                .multilineTextAlignment(.center)
+                                .frame(maxWidth: 320)
+                        } else if isEmptySearchResult {
+                            Text(L("没有符合当前搜索的邮件", en: "No Matching Messages", ja: "一致するメールがありません"))
+                                .font(.system(size: 15.5, weight: .semibold, design: viewModel.visualVibe.headlineFontDesign))
+                                .foregroundStyle(.secondary)
+                            Text(L("可修改搜索关键词，或点击左侧「清除搜索条件」回到完整列表。", en: "Adjust your search query or clear filters in the list pane.", ja: "検索語を変更するか、左のフィルタを解除してください。"))
+                                .font(.caption)
+                                .foregroundStyle(.tertiary)
+                                .multilineTextAlignment(.center)
+                                .frame(maxWidth: 320)
+                        } else {
+                            Text(L("选择一封邮件开始阅读", en: "Select a message to read", ja: "メールを選択して閲覧"))
+                                .font(.system(size: 15.5, weight: .semibold, design: viewModel.visualVibe.headlineFontDesign))
+                                .foregroundStyle(.secondary)
+                            Text(L("点击左侧任意邮件即可查看正文、附件与往来记录。", en: "Pick any email on the left to read its content, attachments, and thread history.", ja: "左の一覧からメールを選ぶと本文・添付・やり取りを確認できます。"))
+                                .font(.caption)
+                                .foregroundStyle(.tertiary)
+                        }
                     }
 
-                    HStack(spacing: 10) {
-                        shortcutPill("⌘K", L("命令与风格", en: "Commands", ja: "コマンド"))
-                        shortcutPill("⌘\\", L("专注阅读", en: "Focus Mode", ja: "集中モード"))
-                        shortcutPill("C", L("写新邮件", en: "Compose", ja: "新規作成"))
+                    if !isTodoView && !isEmptySearchResult {
+                        HStack(spacing: 10) {
+                            shortcutPill("⌘F", L("搜索邮件", en: "Search", ja: "検索"))
+                            shortcutPill("⌘\\", L("专注阅读", en: "Focus Mode", ja: "集中モード"))
+                            shortcutPill("C", L("写新邮件", en: "Compose", ja: "新規作成"))
+                        }
+                        .padding(.top, 4)
                     }
-                    .padding(.top, 4)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+
+    private func triggerLatestReplyTranslation(latestReply: String) {
+        let trimmed = latestReply.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        translationTargetIsEnglish = QuotedReplySplitter.isPredominantlyChinese(trimmed)
+        showingTranslationPanel = true
+        showingTranslatedView = true
+        translatedLatestText = nil
+        translationErrorText = nil
+        isTranslatingLatest = true
+        translationRequestToken &+= 1
     }
 
     private func detailMetaRow(_ label: String, _ value: String) -> some View {
@@ -1603,24 +1920,30 @@ private struct InlineQuickReplyBar: View {
             HStack(spacing: 6) {
                 Menu {
                     ForEach(viewModel.accounts) { acc in
+                        let disambiguated = viewModel.disambiguatedLabel(for: acc)
+                        let menuLabel = disambiguated.caseInsensitiveCompare(acc.emailAddress) == .orderedSame
+                            ? acc.emailAddress
+                            : "\(disambiguated) <\(acc.emailAddress)>"
                         Button {
                             withAnimation(.easeInOut(duration: 0.2)) {
                                 replyFromAccountId = acc.id
                             }
                         } label: {
                             if acc.id == activeReplyAccount?.id {
-                                Label("\(acc.displayName) <\(acc.emailAddress)>", systemImage: "checkmark")
+                                Label(menuLabel, systemImage: "checkmark")
                             } else {
-                                Text("\(acc.displayName) <\(acc.emailAddress)>")
+                                Text(menuLabel)
                             }
                         }
                     }
                 } label: {
+                    let replyLabel = activeReplyAccount.map { viewModel.disambiguatedLabel(for: $0) }
+                        ?? L("默认邮箱", en: "Default", ja: "デフォルト")
                     HStack(spacing: 5) {
                         Circle()
                             .fill(replyColor)
                             .frame(width: 6.5, height: 6.5)
-                        Text(L("发件身份：\(activeReplyAccount?.displayName ?? L("默认邮箱", en: "Default", ja: "デフォルト"))", en: "From: \(activeReplyAccount?.displayName ?? "Default")", ja: "送信元：\(activeReplyAccount?.displayName ?? "デフォルト")"))
+                        Text(L("发件身份：\(replyLabel)", en: "From: \(replyLabel)", ja: "送信元：\(replyLabel)"))
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(.secondary)
                         Image(systemName: "chevron.up.chevron.down")
@@ -2248,6 +2571,8 @@ private struct CorrespondenceHistoryDrawer: View {
     let originColor: Color
     let vibe: VisualVibe
     let defaultExpanded: Bool
+    let searchQuery: String
+    let expandTrigger: Int
     let onSelectMessage: (MailMessage) -> Void
     let onOpenInNewWindow: (MailMessage) -> Void
 
@@ -2263,6 +2588,31 @@ private struct CorrespondenceHistoryDrawer: View {
         case .senderHistory:
             return correspondenceMessages.isEmpty ? threadMessages : correspondenceMessages
         }
+    }
+
+    private var latestItemInDisplayed: MailMessage? {
+        displayedItems.max(by: { $0.date < $1.date })
+    }
+
+    private var normalizedSearchTerms: [String] {
+        searchQuery
+            .split(whereSeparator: { $0.isWhitespace })
+            .map(String.init)
+            .filter { token in
+                let lower = token.lowercased()
+                return !lower.isEmpty
+                    && !lower.hasPrefix("has:")
+                    && !lower.hasPrefix("is:")
+                    && !lower.hasPrefix("from:")
+                    && !lower.hasPrefix("subject:")
+            }
+            .map { $0.lowercased() }
+    }
+
+    private func itemMatchesSearch(_ item: MailMessage) -> Bool {
+        guard !normalizedSearchTerms.isEmpty else { return false }
+        let haystack = "\(item.subject) \(item.from.displayLabel) \(item.from.address) \(item.snippet)".lowercased()
+        return normalizedSearchTerms.contains(where: { haystack.contains($0) })
     }
 
     var body: some View {
@@ -2302,6 +2652,25 @@ private struct CorrespondenceHistoryDrawer: View {
 
                 Spacer()
 
+                if let latest = latestItemInDisplayed, latest.id != currentMessage.id {
+                    Button {
+                        onSelectMessage(latest)
+                    } label: {
+                        HStack(spacing: 3.5) {
+                            Image(systemName: "arrow.down.to.line")
+                                .font(.system(size: 9.5, weight: .semibold))
+                            Text(L("跳到最新回复", en: "Jump to Latest", ja: "最新返信へ"))
+                                .font(.system(size: 10.5, weight: .semibold))
+                        }
+                        .foregroundStyle(originColor)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(originColor.opacity(0.11), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help(L("快速切换到本往来中最新的一封邮件", en: "Jump directly to the newest reply in this correspondence", ja: "このやり取りの最新メールへ移動"))
+                }
+
                 Button {
                     withAnimation(.easeInOut(duration: 0.18)) {
                         isExpanded.toggle()
@@ -2326,6 +2695,8 @@ private struct CorrespondenceHistoryDrawer: View {
                             CorrespondenceHistoryRow(
                                 item: item,
                                 isCurrent: item.id == currentMessage.id,
+                                isSearchHit: itemMatchesSearch(item),
+                                searchQuery: searchQuery,
                                 accentColor: originColor,
                                 onSelect: { onSelectMessage(item) },
                                 onOpenInNewWindow: { onOpenInNewWindow(item) }
@@ -2344,6 +2715,12 @@ private struct CorrespondenceHistoryDrawer: View {
                 hasAppliedInitialState = true
                 mode = (threadMessages.count > 1) ? .subjectThread : .senderHistory
                 isExpanded = defaultExpanded
+            }
+        }
+        .onChange(of: expandTrigger) { _, _ in
+            withAnimation(.easeInOut(duration: 0.18)) {
+                mode = (threadMessages.count > 1) ? .subjectThread : .senderHistory
+                isExpanded = true
             }
         }
         .onChange(of: threadMessages.count) { _, newCount in
@@ -2384,9 +2761,12 @@ private struct CorrespondenceHistoryDrawer: View {
     }
 }
 
+/// Individually focusable & VoiceOver-accessible correspondence row (#14) with search-hit badge (#09) and cleaned snippet (#11).
 private struct CorrespondenceHistoryRow: View {
     let item: MailMessage
     let isCurrent: Bool
+    let isSearchHit: Bool
+    let searchQuery: String
     let accentColor: Color
     let onSelect: () -> Void
     let onOpenInNewWindow: () -> Void
@@ -2397,73 +2777,187 @@ private struct CorrespondenceHistoryRow: View {
         item.folderRole == .sent
     }
 
+    private var cleanedSnippet: String {
+        MIMEParser.makeSnippet(from: item.snippet)
+    }
+
+    private var accessibleSummary: String {
+        let direction = isSentByMe ? L("发出", en: "Sent", ja: "送信") : L("收到", en: "Received", ja: "受信")
+        let timeStr = MailDateFormatter.shortRelative(item.date)
+        var parts = [direction, item.from.displayLabel, timeStr, item.subject]
+        if isSearchHit {
+            parts.append(L("命中搜索", en: "Search Match", ja: "検索一致"))
+        }
+        if isCurrent {
+            parts.append(L("当前正在阅读", en: "Currently Open", ja: "現在表示中"))
+        }
+        return parts.joined(separator: "，")
+    }
+
     var body: some View {
-        HStack(spacing: 8) {
-            // Current indicator / Unread dot
-            Circle()
-                .fill(isCurrent ? accentColor : (item.isRead ? Color.clear : accentColor.opacity(0.7)))
-                .frame(width: 6, height: 6)
+        HStack(spacing: 6) {
+            Button(action: onSelect) {
+                HStack(spacing: 8) {
+                    // Current indicator / Unread dot
+                    Circle()
+                        .fill(isCurrent ? accentColor : (item.isRead ? Color.clear : accentColor.opacity(0.7)))
+                        .frame(width: 6, height: 6)
 
-            // Direction micro-badge
-            Text(isSentByMe ? L("发", en: "S", ja: "送") : L("收", en: "R", ja: "受"))
-                .font(.system(size: 9.5, weight: .semibold))
-                .foregroundStyle(isSentByMe ? Color.teal : Color.secondary)
-                .frame(width: 17, height: 17)
-                .background(
-                    (isSentByMe ? Color.teal : Color.secondary).opacity(0.11),
-                    in: RoundedRectangle(cornerRadius: 4, style: .continuous)
-                )
+                    // Direction micro-badge
+                    Text(isSentByMe ? L("发", en: "S", ja: "送") : L("收", en: "R", ja: "受"))
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(isSentByMe ? Color.teal : Color.secondary)
+                        .frame(width: 17, height: 17)
+                        .background(
+                            (isSentByMe ? Color.teal : Color.secondary).opacity(0.11),
+                            in: RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        )
 
-            Text(item.from.displayLabel)
-                .font(.system(size: 12, weight: isCurrent || !item.isRead ? .semibold : .regular))
-                .foregroundStyle(.primary)
-                .frame(width: 120, alignment: .leading)
-                .lineLimit(1)
+                    Text(item.from.displayLabel)
+                        .font(.system(size: 12, weight: isCurrent || !item.isRead ? .semibold : .regular))
+                        .foregroundStyle(.primary)
+                        .frame(width: 116, alignment: .leading)
+                        .lineLimit(1)
 
-            Text(item.subject)
-                .font(.system(size: 12, weight: isCurrent ? .semibold : .regular))
-                .foregroundStyle(isCurrent ? .primary : .secondary)
-                .lineLimit(1)
+                    if isSearchHit {
+                        Text(L("命中", en: "Hit", ja: "一致"))
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(.orange)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Color.orange.opacity(0.14), in: Capsule())
+                    }
 
-            if !item.snippet.isEmpty {
-                Text("— \(item.snippet)")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
+                    Text(searchQuery.isEmpty ? AttributedString(item.subject) : highlightedSearchText(item.subject, query: searchQuery))
+                        .font(.system(size: 12, weight: isCurrent ? .semibold : .regular))
+                        .foregroundStyle(isCurrent ? .primary : .secondary)
+                        .lineLimit(1)
+
+                    if !cleanedSnippet.isEmpty {
+                        Text("— \(cleanedSnippet)")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 6)
+
+                    if item.hasAttachments {
+                        Image(systemName: "paperclip")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.tertiary)
+                    }
+
+                    Text(MailDateFormatter.shortRelative(item.date))
+                        .font(.system(size: 11).monospacedDigit())
+                        .foregroundStyle(isCurrent ? accentColor : .secondary)
+                        .frame(minWidth: 56, alignment: .trailing)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
             }
-
-            Spacer(minLength: 6)
-
-            if item.hasAttachments {
-                Image(systemName: "paperclip")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.tertiary)
-            }
+            .buttonStyle(.plain)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(accessibleSummary)
+            .accessibilityAddTraits(isCurrent ? [.isButton, .isSelected] : [.isButton])
 
             if isHovered && !isCurrent {
                 Button(action: onOpenInNewWindow) {
                     Image(systemName: "macwindow.badge.plus")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
-                        .frame(width: 20, height: 20)
+                        .frame(width: 22, height: 22)
                 }
                 .buttonStyle(.plain)
-                .help("在新的独立窗口打开此邮件")
+                .help(L("在新的独立窗口打开此邮件", en: "Open in Standalone Window", ja: "別ウィンドウで開く"))
+                .accessibilityLabel(L("在独立窗口打开 \(item.subject)"))
+                .padding(.trailing, 4)
             }
-
-            Text(MailDateFormatter.shortRelative(item.date))
-                .font(.system(size: 11).monospacedDigit())
-                .foregroundStyle(isCurrent ? accentColor : .secondary)
-                .frame(minWidth: 56, alignment: .trailing)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
         .background(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .fill(isCurrent ? accentColor.opacity(0.11) : (isHovered ? UniTheme.hoverFill : Color.clear))
         )
-        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-        .onTapGesture(perform: onSelect)
         .onHover { isHovered = $0 }
     }
 }
+
+/// Bridges native macOS 15+ Apple Translation framework cleanly while keeping `.macOS(.v14)` compatibility (#12).
+private struct NativeLatestReplyTranslationHost: View {
+    let requestToken: Int
+    let sourceText: String
+    let targetIsEnglish: Bool
+    let onResult: @MainActor (String) -> Void
+    let onFailure: @MainActor (String) -> Void
+
+    var body: some View {
+        #if canImport(Translation)
+        if #available(macOS 15.0, *) {
+            MacOS15LatestReplyTranslator(
+                requestToken: requestToken,
+                sourceText: sourceText,
+                targetIsEnglish: targetIsEnglish,
+                onResult: onResult,
+                onFailure: onFailure
+            )
+        } else {
+            Color.clear
+                .onChange(of: requestToken) { _, newVal in
+                    guard newVal > 0 else { return }
+                    onFailure(L("当前 macOS 版本低于 15.0，暂不支持离线翻译引擎，可一键复制最新回复原文。", en: "On-device translation requires macOS 15+. You can copy the isolated latest reply instead.", ja: "オフライン翻訳は macOS 15 以降で利用できます。最新返信の原文をコピーできます。"))
+                }
+        }
+        #else
+        Color.clear
+            .onChange(of: requestToken) { _, newVal in
+                guard newVal > 0 else { return }
+                onFailure(L("当前环境未包含系统翻译框架，可一键复制最新回复原文。", en: "System Translation framework unavailable. Copy the latest reply text instead.", ja: "システム翻訳フレームワークが利用できません。"))
+            }
+        #endif
+    }
+}
+
+#if canImport(Translation)
+@available(macOS 15.0, *)
+private struct MacOS15LatestReplyTranslator: View {
+    let requestToken: Int
+    let sourceText: String
+    let targetIsEnglish: Bool
+    let onResult: @MainActor (String) -> Void
+    let onFailure: @MainActor (String) -> Void
+
+    @State private var configuration: TranslationSession.Configuration? = nil
+
+    var body: some View {
+        let textSnapshot = sourceText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let deliverResult = onResult
+        let deliverFailure = onFailure
+        Color.clear
+            .onChange(of: requestToken) { _, newVal in
+                guard newVal > 0 else { return }
+                let targetLang = Locale.Language(identifier: targetIsEnglish ? "en" : "zh-Hans")
+                if configuration == nil {
+                    configuration = TranslationSession.Configuration(source: nil, target: targetLang)
+                } else {
+                    configuration?.target = targetLang
+                    configuration?.invalidate()
+                }
+            }
+            .translationTask(configuration) { @Sendable session in
+                guard !textSnapshot.isEmpty else { return }
+                do {
+                    let response = try await session.translate(textSnapshot)
+                    await MainActor.run {
+                        deliverResult(response.targetText)
+                    }
+                } catch {
+                    let errDesc = error.localizedDescription
+                    await MainActor.run {
+                        deliverFailure(L("离线翻译未完成（可能尚未下载语言包或语种相同）：\(errDesc)", en: "Translation could not complete: \(errDesc)", ja: "翻訳を完了できませんでした：\(errDesc)"))
+                    }
+                }
+            }
+    }
+}
+#endif

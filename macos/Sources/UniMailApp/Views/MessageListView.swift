@@ -233,6 +233,41 @@ struct MessageListView: View {
                         .foregroundStyle(.tertiary)
                 }
 
+                // Return-to-Attachment-Center Context Bar (#04)
+                if viewModel.attachmentReturnContext != nil {
+                    HStack(spacing: 6) {
+                        Image(systemName: "paperclip")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.teal)
+                        Text(L("来自附件中心 · 搜索含附件邮件", en: "From Attachments · Searching mail with attachments", ja: "添付センターから検索中"))
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Spacer()
+                        Button {
+                            viewModel.returnToAttachmentsFromSearch()
+                        } label: {
+                            Text(L("返回附件中心", en: "Back to Attachments", ja: "添付へ戻る"))
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(.teal)
+                        }
+                        .buttonStyle(.plain)
+                        Button {
+                            viewModel.attachmentReturnContext = nil
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(L("关闭返回提示"))
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(Color.teal.opacity(0.09), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .transition(.opacity)
+                }
+
                 // Active Search / Filter Match Indicator with 1-Click Reset
                 if !viewModel.searchQuery.isEmpty || viewModel.quickFilter != .all || viewModel.accountFilterId != nil {
                     HStack(spacing: 6) {
@@ -278,7 +313,7 @@ struct MessageListView: View {
 
                             ForEach(viewModel.accounts) { acc in
                                 AccountFilterPill(
-                                    label: acc.displayName,
+                                    label: viewModel.disambiguatedLabel(for: acc),
                                     color: acc.color.swiftUIColor,
                                     isSelected: viewModel.accountFilterId == acc.id
                                 ) {
@@ -331,23 +366,62 @@ struct MessageListView: View {
                 }
                 .background(viewModel.visualVibe.listFill(for: colorScheme))
             } else if viewModel.messages.isEmpty {
+                let isTodoView = (viewModel.selection == .todoReminders)
+                let hasActiveSearchOrFilter = !viewModel.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    || viewModel.quickFilter != .all
+                    || viewModel.accountFilterId != nil
                 VStack(spacing: 12) {
-                    Image(systemName: viewModel.searchQuery.isEmpty ? "tray" : "magnifyingglass")
+                    Image(systemName: isTodoView ? (hasActiveSearchOrFilter ? "magnifyingglass" : "bell.badge") : (viewModel.searchQuery.isEmpty ? "tray" : "magnifyingglass"))
                         .font(.system(size: 30, weight: .light))
-                        .foregroundStyle(.tertiary)
-                    Text(viewModel.searchQuery.isEmpty ? L("暂无邮件", en: "No Messages", ja: "メールがありません") : L("没有找到匹配邮件", en: "No Matching Messages", ja: "一致するメールがありません"))
-                        .font(.system(size: 14, weight: .semibold, design: viewModel.visualVibe.listFontDesign))
-                        .foregroundStyle(.secondary)
-                    Text(viewModel.searchQuery.isEmpty ? L("按 ⌘R 同步全部邮箱，或切换顶部筛选条件", en: "Press ⌘R to sync all accounts or switch filters", ja: "⌘R で全アカウントを同期するか、フィルタを変更してください") : L("尝试更换关键词或清除顶部账号筛选", en: "Try another keyword or clear active filters", ja: "別のキーワードを試すかフィルタをクリアしてください"))
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
-                    if !viewModel.searchQuery.isEmpty {
-                        Button(L("清除搜索条件", en: "Clear Search", ja: "検索をクリア")) {
+                        .foregroundStyle(isTodoView && !hasActiveSearchOrFilter ? Color.orange.opacity(0.75) : Color.secondary.opacity(0.55))
+
+                    if isTodoView && hasActiveSearchOrFilter {
+                        Text(L("待办中没有符合当前搜索的邮件", en: "No To-Do items match your current filter", ja: "現在の検索条件に一致する ToDo はありません"))
+                            .font(.system(size: 14, weight: .semibold, design: viewModel.visualVibe.listFontDesign))
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                        Text(
+                            viewModel.todoReminderCount > 0
+                                ? L("你共有 \(viewModel.todoReminderCount) 条待办提醒，只是不匹配当前搜索或筛选条件。", en: "You have \(viewModel.todoReminderCount) reminders, none matching the active search.", ja: "\(viewModel.todoReminderCount) 件の ToDo がありますが、現在の検索条件に一致しません。")
+                                : L("当前搜索或筛选条件下没有待办提醒。", en: "No reminders match the active search or filter.", ja: "現在の条件に一致する ToDo がありません。")
+                        )
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 18)
+                        Button(L("查看全部待办", en: "View All To-Dos", ja: "すべての ToDo を表示")) {
                             viewModel.searchQuery = ""
+                            viewModel.quickFilter = .all
+                            viewModel.accountFilterId = nil
+                            Task { await viewModel.reloadMessages() }
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.borderedProminent)
                         .controlSize(.small)
                         .padding(.top, 4)
+                    } else if isTodoView {
+                        Text(L("暂无待办提醒", en: "No To-Do Reminders", ja: "ToDo リマインダーはありません"))
+                            .font(.system(size: 14, weight: .semibold, design: viewModel.visualVibe.listFontDesign))
+                            .foregroundStyle(.secondary)
+                        Text(L("在任意邮件上右键选择「稍后提醒」或添加颜色标签，即可加入这里统一跟进。", en: "Right-click any email to Snooze or add a color label to track it here.", ja: "メールを右クリックしてスヌーズやカラーラベルを付けるとここに表示されます。"))
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 20)
+                    } else {
+                        Text(viewModel.searchQuery.isEmpty ? L("暂无邮件", en: "No Messages", ja: "メールがありません") : L("没有找到匹配邮件", en: "No Matching Messages", ja: "一致するメールがありません"))
+                            .font(.system(size: 14, weight: .semibold, design: viewModel.visualVibe.listFontDesign))
+                            .foregroundStyle(.secondary)
+                        Text(viewModel.searchQuery.isEmpty ? L("按 ⌘R 同步全部邮箱，或切换顶部筛选条件", en: "Press ⌘R to sync all accounts or switch filters", ja: "⌘R で全アカウントを同期するか、フィルタを変更してください") : L("尝试更换关键词或清除顶部账号筛选", en: "Try another keyword or clear active filters", ja: "別のキーワードを試すかフィルタをクリアしてください"))
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                        if !viewModel.searchQuery.isEmpty {
+                            Button(L("清除搜索条件", en: "Clear Search", ja: "検索をクリア")) {
+                                viewModel.searchQuery = ""
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .padding(.top, 4)
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -556,6 +630,7 @@ struct MessageListView: View {
             MessageCardRow(
                 message: msg,
                 account: acc,
+                accountBadgeLabel: acc.map { viewModel.disambiguatedLabel(for: $0) },
                 primarySmartHighlight: viewModel.showListSmartHighlights ? viewModel.primaryHighlightsByMessageId[msg.id] : nil,
                 searchQuery: viewModel.searchQuery,
                 threadCount: viewModel.threadCountByMessageId[msg.id] ?? 1,
@@ -574,6 +649,9 @@ struct MessageListView: View {
                 },
                 onOpenInNewWindow: {
                     viewModel.openMessageInStandaloneWindow(msg)
+                },
+                onOpenCorrespondence: {
+                    viewModel.openCorrespondence(for: msg)
                 },
                 onToggleCheck: {
                     let mods = NSApp.currentEvent?.modifierFlags ?? []
@@ -710,6 +788,7 @@ private struct AccountFilterPill: View {
 private struct MessageCardRow: View {
     let message: MailMessage
     let account: MailAccount?
+    let accountBadgeLabel: String?
     let primarySmartHighlight: SmartHighlight?
     let searchQuery: String
     let threadCount: Int
@@ -725,6 +804,7 @@ private struct MessageCardRow: View {
     let vibe: VisualVibe
     let onSelect: (NSEvent.ModifierFlags) -> Void
     let onOpenInNewWindow: () -> Void
+    let onOpenCorrespondence: () -> Void
     let onToggleCheck: () -> Void
     let onToggleRead: () -> Void
     let onToggleStar: () -> Void
@@ -755,9 +835,16 @@ private struct MessageCardRow: View {
         (account?.color ?? .blue).swiftUIColor
     }
 
-    private var providerShortBadge: String? {
+    private var displayAccountBadge: String? {
+        if let accountBadgeLabel, !accountBadgeLabel.isEmpty {
+            return accountBadgeLabel
+        }
         guard let account else { return nil }
         return ProviderCatalog.preset(forId: account.providerId).shortBadge
+    }
+
+    private var cleanedSnippet: String {
+        MIMEParser.makeSnippet(from: message.snippet)
     }
 
     var body: some View {
@@ -936,33 +1023,60 @@ private struct MessageCardRow: View {
                     }
                 }
 
-                // Line 2: Secondary line + whisper-quiet unified account origin tag
+                // Line 2: Secondary line + whisper-quiet unified account origin tag (#10 disambiguated)
                 HStack(alignment: .center, spacing: 6) {
                     Text(searchQuery.isEmpty ? AttributedString(secondaryLineText) : highlightedSearchText(secondaryLineText, query: searchQuery))
                         .font(.system(size: 12, weight: message.isRead ? .regular : .medium, design: vibe.listFontDesign))
                         .foregroundStyle(Color.primary.opacity(message.isRead ? 0.68 : 0.92))
                         .lineLimit(1)
 
-                    if showAccountOrigin, let badge = providerShortBadge {
+                    if showAccountOrigin, let badge = displayAccountBadge {
                         Spacer(minLength: 4)
                         HStack(spacing: 3.5) {
                             Circle()
-                                .fill(accountColor.opacity(0.8))
+                                .fill(accountColor.opacity(0.85))
                                 .frame(width: 4.5, height: 4.5)
                             Text(badge)
                                 .font(.system(size: 9.5, weight: .medium, design: vibe == .cyberMono ? .monospaced : .default))
                                 .foregroundStyle(.tertiary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
                         }
+                        .frame(maxWidth: 132, alignment: .trailing)
                     }
                 }
 
-                // Line 3: Calm preview snippet
-                if previewLines > 0 && !message.snippet.isEmpty {
-                    Text(searchQuery.isEmpty ? AttributedString(message.snippet) : highlightedSearchText(message.snippet, query: searchQuery))
+                // Line 3: Calm preview snippet (cleaned on display so cached HTML/entity/URL noise vanishes immediately, #11)
+                if previewLines > 0 && !cleanedSnippet.isEmpty {
+                    Text(searchQuery.isEmpty ? AttributedString(cleanedSnippet) : highlightedSearchText(cleanedSnippet, query: searchQuery))
                         .font(.system(size: 11.5, design: vibe == .cyberMono ? .monospaced : .default))
                         .foregroundStyle(.secondary.opacity(0.68))
                         .lineLimit(previewLines)
                         .lineSpacing(1.5)
+                }
+
+                // Direct "查看本次往来" entry right next to search results (#09)
+                if !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isSelectionMode {
+                    HStack(spacing: 6) {
+                        Button(action: onOpenCorrespondence) {
+                            HStack(spacing: 4) {
+                                Image(systemName: "bubble.left.and.bubble.right")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                Text(threadCount > 1
+                                     ? L("查看本次往来 (\(threadCount))", en: "View Thread (\(threadCount))", ja: "このやり取りを見る (\(threadCount))")
+                                     : L("查看本次往来", en: "View Correspondence", ja: "やり取りを見る"))
+                                    .font(.system(size: 10.5, weight: .medium))
+                            }
+                            .foregroundStyle(Color.accentColor)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2.5)
+                            .background(Color.accentColor.opacity(0.10), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .help(L("直接展开该邮件所属的往来记录，并保留当前搜索命中标记", en: "Open the correspondence thread for this result while keeping search match highlights", ja: "検索一致を維持したままこのメールのやり取りを開きます"))
+                        Spacer()
+                    }
+                    .padding(.top, 2)
                 }
 
                 // Optional Smart Highlight chip (off by default for clean list)
@@ -1090,6 +1204,7 @@ private struct MessageCardRow: View {
             Button(L("转发"), action: onForward)
             Button(L("作为 .eml 附件转发", en: "Forward as .eml Attachment", ja: ".eml 添付で転送"), action: onForwardAsAttachment)
             Divider()
+            Button(L("查看本次往来", en: "View Correspondence", ja: "やり取りを見る"), action: onOpenCorrespondence)
             Button(L("筛选此发件人的全部邮件", en: "Filter by This Sender", ja: "この差出人で絞り込む"), action: onFilterSender)
             Button(L("复制发件人邮箱", en: "Copy Sender Address", ja: "差出人アドレスをコピー"), action: onCopySender)
             Button(L("导出为 .eml 文件", en: "Export as .eml", ja: ".eml として書き出す"), action: onExportEML)

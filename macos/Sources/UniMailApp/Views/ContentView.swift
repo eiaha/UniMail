@@ -425,24 +425,28 @@ private struct TopChromeBar: View {
                         }
                         .buttonStyle(CompactTopHoverStyle())
                         .help(L("同步全部邮箱 (⌘R)"))
+                        .accessibilityLabel(L("同步全部邮箱"))
 
                         CompactTopIconButton(
                             systemName: "square.and.pencil",
-                            helpText: L("新建邮件 (⌘N)")
+                            helpText: L("新建邮件 (⌘N)"),
+                            accessibilityLabel: L("新建邮件")
                         ) {
                             viewModel.openCompose()
                         }
 
                         CompactTopIconButton(
                             systemName: "command",
-                            helpText: L("快捷命令面板 (⌘K)")
+                            helpText: L("快捷命令面板 (⌘K)"),
+                            accessibilityLabel: L("快捷命令", en: "Command Palette", ja: "クイックコマンド")
                         ) {
                             viewModel.showingCommandPalette = true
                         }
 
                         CompactTopIconButton(
                             systemName: "plus",
-                            helpText: L("添加邮箱账号 (⌘⇧A)")
+                            helpText: L("添加邮箱账号 (⌘⇧A)"),
+                            accessibilityLabel: L("添加邮箱账号")
                         ) {
                             viewModel.requestAddAccountFlow()
                         }
@@ -672,6 +676,7 @@ private struct TopChromeBar: View {
                         .menuIndicator(.hidden)
                         .frame(width: 24, height: 24)
                         .help(L("外观氛围、自动收信与偏好设置"))
+                        .accessibilityLabel(L("外观与偏好设置"))
                     }
                     .padding(.trailing, 10)
                 }
@@ -747,6 +752,7 @@ private struct PrivacyLockOverlay: View {
 private struct CompactTopIconButton: View {
     let systemName: String
     let helpText: String
+    var accessibilityLabel: String? = nil
     let action: () -> Void
     @State private var isHovered = false
 
@@ -764,6 +770,7 @@ private struct CompactTopIconButton: View {
         .buttonStyle(.plain)
         .onHover { hovering in isHovered = hovering }
         .help(helpText)
+        .accessibilityLabel(accessibilityLabel ?? helpText)
     }
 }
 

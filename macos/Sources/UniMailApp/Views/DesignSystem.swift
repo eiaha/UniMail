@@ -128,6 +128,7 @@ struct SubtleIconButton: View {
                 )
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(helpText.isEmpty ? systemName : helpText)
         .onHover { hovering in
             withAnimation(.easeOut(duration: 0.12)) {
                 isHovered = hovering
@@ -172,6 +173,7 @@ struct ReaderActionPill: View {
             )
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(title)
         .onHover { hovering in
             withAnimation(.easeOut(duration: 0.12)) {
                 isHovered = hovering

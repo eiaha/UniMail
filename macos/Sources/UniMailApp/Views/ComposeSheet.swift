@@ -40,7 +40,12 @@ struct ComposeSheet: View {
     @State private var showingCloseGuard: Bool = false
     @State private var showingEmptySubjectAlert: Bool = false
     @State private var showingMissingAttachmentAlert: Bool = false
+    @State private var showingUnfilledTemplateAlert: Bool = false
     @State private var missingAttachmentCue: String = ""
+    @State private var initialComposeSnapshot: String = ""
+    @State private var templateVariableInputs: [String: String] = [:]
+    @State private var highlightedTemplateVar: String? = nil
+    @State private var lastAppliedTemplateSenderName: String? = nil
     @State private var showingMarkdownPreview: Bool = false
     @State private var showingSchedulePopover: Bool = false
     @State private var scheduledDate: Date = Date().addingTimeInterval(3600)
@@ -69,7 +74,20 @@ struct ComposeSheet: View {
         attachments.reduce(0) { $0 + $1.data.count }
     }
 
+    private var remainingTemplateVariables: [String] {
+        MailTemplate.extractPlaceholders(in: [subject, bodyText])
+    }
+
+    private var currentComposeSnapshot: String {
+        let bodyStripped = bodyText.replacingOccurrences(of: appliedSignatureBlock, with: "")
+        return "\(toText)|\(ccText)|\(bccText)|\(subject)|\(bodyStripped)|\(attachments.count)"
+    }
+
+    /// Only asks whether to save draft when the user actually edited something since opening (#07).
     private var hasUnsavedChanges: Bool {
+        if hasInitializedAccount && !initialComposeSnapshot.isEmpty {
+            return currentComposeSnapshot != initialComposeSnapshot
+        }
         let bodyStripped = bodyText.replacingOccurrences(of: appliedSignatureBlock, with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return !toText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -222,7 +240,11 @@ struct ComposeSheet: View {
 
                     Picker(L("发件账号"), selection: $selectedAccountId) {
                         ForEach(viewModel.accounts) { acc in
-                            Text("\(acc.displayName)  <\(acc.emailAddress)>")
+                            let label = viewModel.disambiguatedLabel(for: acc)
+                            let text = label.caseInsensitiveCompare(acc.emailAddress) == .orderedSame
+                                ? acc.emailAddress
+                                : "\(label)  <\(acc.emailAddress)>"
+                            Text(text)
                                 .tag(acc.id)
                         }
                     }
@@ -355,6 +377,74 @@ struct ComposeSheet: View {
                 }
                 .padding(.horizontal, 18)
                 .padding(.vertical, 10)
+
+                // Consolidated Template Variables Bar (#05): fill once to replace all matching {{var}} across subject & body
+                if !remainingTemplateVariables.isEmpty {
+                    Divider()
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "wand.and.stars")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(.orange)
+                            Text(L(
+                                "待填模板变量（\(remainingTemplateVariables.count) 项，填写一次同步替换主题与正文）",
+                                en: "Template Variables (\(remainingTemplateVariables.count) remaining — replaces all occurrences)",
+                                ja: "未入力テンプレート変数（残り \(remainingTemplateVariables.count) 件・件名と本文を一括置換）"
+                            ))
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(.orange)
+                            Spacer()
+                            Button(L("全部应用", en: "Apply All", ja: "すべて適用")) {
+                                applyAllTemplateVariableInputs()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.orange)
+                            .controlSize(.mini)
+                            .disabled(remainingTemplateVariables.allSatisfy { (templateVariableInputs[$0] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+                        }
+
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(remainingTemplateVariables, id: \.self) { varName in
+                                    HStack(spacing: 5) {
+                                        Text("{{\(varName)}}")
+                                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                            .foregroundStyle(.orange)
+                                        TextField(
+                                            L("输入\(varName)", en: "Enter \(varName)", ja: "\(varName)を入力"),
+                                            text: Binding(
+                                                get: { templateVariableInputs[varName] ?? "" },
+                                                set: { templateVariableInputs[varName] = $0 }
+                                            )
+                                        )
+                                        .textFieldStyle(.roundedBorder)
+                                        .font(.system(size: 11.5))
+                                        .frame(width: 120)
+                                        .onSubmit {
+                                            applySingleTemplateVariable(varName)
+                                        }
+                                        Button(L("填入", en: "Fill", ja: "反映")) {
+                                            applySingleTemplateVariable(varName)
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.mini)
+                                        .disabled((templateVariableInputs[varName] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                            .strokeBorder(highlightedTemplateVar == varName ? Color.orange : Color.orange.opacity(0.24), lineWidth: 1)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 9)
+                    .background(Color.orange.opacity(0.05))
+                }
             }
             .background(UniTheme.paperSurface)
 
@@ -823,7 +913,9 @@ struct ComposeSheet: View {
                 }
 
                 Button {
-                    if subject.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    if !remainingTemplateVariables.isEmpty {
+                        showingUnfilledTemplateAlert = true
+                    } else if subject.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         showingEmptySubjectAlert = true
                     } else if let cue = MissingAttachmentDetector.detectMissingCue(
                         subject: subject,
@@ -910,6 +1002,10 @@ struct ComposeSheet: View {
             if useRichTextEditor {
                 richController.setPlainText(bodyText)
             }
+            if let acc = viewModel.account(for: initialAccId) {
+                lastAppliedTemplateSenderName = acc.preferredSignOffName
+            }
+            initialComposeSnapshot = currentComposeSnapshot
             hasInitializedAccount = true
         }
         .task {
@@ -934,7 +1030,47 @@ struct ComposeSheet: View {
         .onChange(of: selectedAccountId) { _, newAccId in
             guard hasInitializedAccount else { return }
             selectedFromAlias = ""
+            if let newAcc = viewModel.account(for: newAccId) {
+                let newSignOff = newAcc.preferredSignOffName
+                if let prevSignOff = lastAppliedTemplateSenderName,
+                   !prevSignOff.isEmpty,
+                   prevSignOff != newSignOff,
+                   bodyText.contains(prevSignOff) {
+                    // Keep template sign-off in sync when switching sender account (#08)
+                    if let range = bodyText.range(of: prevSignOff, options: .backwards) {
+                        bodyText.replaceSubrange(range, with: newSignOff)
+                        if useRichTextEditor { richController.setPlainText(bodyText) }
+                    }
+                }
+                lastAppliedTemplateSenderName = newSignOff
+            }
             applyAccountSignature(for: newAccId)
+        }
+        .alert(L("仍有未填写的模板变量", en: "Unfilled Template Variables", ja: "未入力のテンプレート変数があります"), isPresented: $showingUnfilledTemplateAlert) {
+            Button(L("返回填写", en: "Go Back & Fill", ja: "戻って入力"), role: .cancel) {
+                highlightedTemplateVar = remainingTemplateVariables.first
+            }
+            Button(L("忽略并发送", en: "Send Anyway", ja: "このまま送信"), role: .destructive) {
+                if subject.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    showingEmptySubjectAlert = true
+                } else if let cue = MissingAttachmentDetector.detectMissingCue(
+                    subject: subject,
+                    body: bodyText,
+                    hasAttachments: !attachments.isEmpty
+                ) {
+                    missingAttachmentCue = cue
+                    showingMissingAttachmentAlert = true
+                } else {
+                    Task { await sendNow() }
+                }
+            }
+        } message: {
+            let list = remainingTemplateVariables.map { "{{\($0)}}" }.joined(separator: "、")
+            Text(L(
+                "邮件主题或正文中仍包含未替换的变量：\(list)。可在主题下方直接填入并一次性同步替换。",
+                en: "The message still contains unfilled placeholders: \(list).",
+                ja: "件名または本文に未置換の変数が残っています：\(list)"
+            ))
         }
         .alert(L("是否将当前内容保存为草稿？"), isPresented: $showingCloseGuard) {
             Button(L("保存至草稿箱")) {
@@ -1106,10 +1242,43 @@ struct ComposeSheet: View {
         closeComposer()
     }
 
+    private func applySingleTemplateVariable(_ name: String) {
+        let val = (templateVariableInputs[name] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !val.isEmpty else { return }
+        subject = MailTemplate.applyVariables([name: val], to: subject)
+        bodyText = MailTemplate.applyVariables([name: val], to: bodyText)
+        if useRichTextEditor {
+            richController.setPlainText(bodyText)
+        }
+        templateVariableInputs.removeValue(forKey: name)
+        highlightedTemplateVar = nil
+    }
+
+    private func applyAllTemplateVariableInputs() {
+        let nonEmpty = templateVariableInputs.reduce(into: [String: String]()) { acc, pair in
+            let v = pair.value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !v.isEmpty { acc[pair.key] = v }
+        }
+        guard !nonEmpty.isEmpty else { return }
+        subject = MailTemplate.applyVariables(nonEmpty, to: subject)
+        bodyText = MailTemplate.applyVariables(nonEmpty, to: bodyText)
+        if useRichTextEditor {
+            richController.setPlainText(bodyText)
+        }
+        for key in nonEmpty.keys {
+            templateVariableInputs.removeValue(forKey: key)
+        }
+        highlightedTemplateVar = nil
+    }
+
     private func applyTemplate(_ template: MailTemplate) {
-        let senderName = selectedAccount?.displayName ?? L("我", en: "Me", ja: "自分")
+        if let tplAccId = template.defaultAccountId, viewModel.account(for: tplAccId) != nil {
+            selectedAccountId = tplAccId
+        }
+        let senderName = template.defaultSenderName ?? selectedAccount?.preferredSignOffName ?? L("我", en: "Me", ja: "自分")
         let recipientName = parseRecipients(toText).first?.displayLabel
         let rendered = template.rendered(senderName: senderName, recipientName: recipientName)
+        lastAppliedTemplateSenderName = senderName
         if subject.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             subject = rendered.subject
         }

@@ -14,8 +14,33 @@ struct AttachmentCenterView: View {
     @State private var selectedCategory: AttachmentCategory = .all
     @State private var selectedAccountId: UUID? = nil
     @State private var items: [AttachmentCatalogItem] = []
+    @State private var totalCachedInAccount: Int = 0
+    @State private var groupByContent: Bool = true
+    @State private var expandedFingerprints: Set<String> = []
     @State private var isLoading: Bool = true
     @State private var searchTask: Task<Void, Never>? = nil
+
+    private struct AttachmentContentGroup: Identifiable {
+        let id: String
+        let primary: AttachmentCatalogItem
+        let items: [AttachmentCatalogItem]
+    }
+
+    private var contentGroups: [AttachmentContentGroup] {
+        var order: [String] = []
+        var grouped: [String: [AttachmentCatalogItem]] = [:]
+        for item in items {
+            let key = item.contentFingerprint
+            if grouped[key] == nil {
+                order.append(key)
+            }
+            grouped[key, default: []].append(item)
+        }
+        return order.compactMap { key in
+            guard let list = grouped[key], let first = list.first else { return nil }
+            return AttachmentContentGroup(id: key, primary: first, items: list)
+        }
+    }
 
     private var accentColor: Color {
         viewModel.visualVibe.accentTint(for: colorScheme)
@@ -31,11 +56,11 @@ struct AttachmentCenterView: View {
         let _ = L10n.shared.resolved
         VStack(spacing: 0) {
             WorkspacePageHeader(
-                title: L("附件中心"),
+                title: L("附件中心（已缓存）", en: "Attachment Center (Cached)", ja: "添付ファイルセンター（キャッシュ済み）"),
                 subtitle: L(
-                    "统一检索跨邮箱所有已缓存附件 · 当前共 \(items.count) 个文件（\(totalCachedSizeText)）",
-                    en: "Search cached attachments across all accounts · \(items.count) files (\(totalCachedSizeText))",
-                    ja: "全アカウントのキャッシュ済み添付ファイルを一括検索 · 現在 \(items.count) 件（\(totalCachedSizeText)）"
+                    "仅检索本地已缓存附件 · 当前显示 \(items.count) 个 / 共缓存 \(totalCachedInAccount) 个（\(totalCachedSizeText)）",
+                    en: "Locally cached attachments only · Showing \(items.count) of \(totalCachedInAccount) cached (\(totalCachedSizeText))",
+                    ja: "ローカルキャッシュ済みのみ表示 · \(items.count) / 全 \(totalCachedInAccount) 件（\(totalCachedSizeText)）"
                 ),
                 icon: "paperclip",
                 iconTint: accentColor,
@@ -46,12 +71,26 @@ struct AttachmentCenterView: View {
                         Picker(L("邮箱"), selection: $selectedAccountId) {
                             Text(L("全部邮箱")).tag(UUID?.none)
                             ForEach(viewModel.accounts) { acc in
-                                Text(acc.displayName).tag(UUID?.some(acc.id))
+                                Text(viewModel.disambiguatedLabel(for: acc)).tag(UUID?.some(acc.id))
                             }
                         }
                         .labelsHidden()
-                        .frame(width: 150)
+                        .frame(width: 175)
                     }
+
+                    Button {
+                        dismissAction?()
+                        viewModel.searchMessagesWithAttachments(
+                            category: selectedCategory,
+                            search: searchText,
+                            accountId: selectedAccountId
+                        )
+                    } label: {
+                        Label(L("搜索含附件的邮件", en: "Search Emails with Attachments", ja: "添付付きメールを検索"), systemImage: "magnifyingglass")
+                            .font(.system(size: 12, weight: .medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
 
                     Button {
                         reload()
@@ -123,6 +162,15 @@ struct AttachmentCenterView: View {
                                 .buttonStyle(.plain)
                             }
                             Spacer()
+
+                            Toggle(isOn: $groupByContent) {
+                                Text(L("按相同内容分组", en: "Group Identical Content", ja: "同一内容をグループ化"))
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .toggleStyle(.checkbox)
+                            .controlSize(.small)
+                            .help(L("仅合并内容哈希完全一致的文件，同名不同内容的文件会分别保留", en: "Groups only byte-identical files; same-named files with different content stay separate", ja: "内容ハッシュが完全一致するファイルのみまとめます"))
                         }
                     }
                     .padding(16)
@@ -137,27 +185,166 @@ struct AttachmentCenterView: View {
                         VStack(spacing: 12) {
                             ProgressView()
                                 .controlSize(.regular)
-                            Text(L("正在检索本地缓存附件…"))
+                            Text(L("正在检索本地已缓存附件…"))
                                 .font(.system(size: 13))
                                 .foregroundStyle(.secondary)
                         }
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 64)
                     } else if items.isEmpty {
-                        WorkspaceEmptyCard(
-                            icon: "paperclip",
-                            tint: accentColor,
-                            title: searchText.isEmpty
-                                ? L("暂无符合条件的附件")
-                                : L("没有找到匹配「\(searchText)」的附件", en: "No attachments matching \"\(searchText)\"", ja: "「\(searchText)」に一致する添付ファイルはありません"),
-                            subtitle: L("打开包含附件的邮件后，附件会自动缓存至本地并按文档、图片、压缩包智能归类在此处。")
-                        )
+                        let emptyTitle: String = {
+                            if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                return L("没有找到匹配「\(searchText)」的已缓存附件", en: "No cached attachments matching \"\(searchText)\"", ja: "「\(searchText)」に一致するキャッシュ済み添付はありません")
+                            }
+                            if selectedCategory != .all && totalCachedInAccount > 0 {
+                                return L("当前没有已缓存的\(selectedCategory.localizedName)", en: "No cached \(selectedCategory.localizedName) yet", ja: "キャッシュ済みの\(selectedCategory.localizedName)はありません")
+                            }
+                            return L("暂无本地已缓存附件", en: "No locally cached attachments yet", ja: "キャッシュ済みの添付ファイルはありません")
+                        }()
+                        let emptySubtitle: String = {
+                            if selectedCategory != .all && totalCachedInAccount > 0 {
+                                return L("当前筛选条件下有 0 个结果，但共有 \(totalCachedInAccount) 个已缓存附件；未打开过的邮件附件需先搜索对应邮件后查看。", en: "0 items match this category filter, while \(totalCachedInAccount) cached attachments exist in total.", ja: "このカテゴリには一致しませんが、全体では \(totalCachedInAccount) 件のキャッシュ済み添付があります。")
+                            }
+                            return L("附件中心仅列出已打开邮件缓存到本地的文件；想找更早的未缓存附件，可直接搜索含附件的邮件。", en: "Only attachments from opened emails are cached locally. Search emails with attachments to locate uncached files.", ja: "開いたメールの添付のみローカル保存されます。未キャッシュの添付は「添付付きメールを検索」から探せます。")
+                        }()
+                        VStack(spacing: 14) {
+                            WorkspaceEmptyCard(
+                                icon: "paperclip",
+                                tint: accentColor,
+                                title: emptyTitle,
+                                subtitle: emptySubtitle
+                            )
+                            HStack(spacing: 10) {
+                                if (selectedCategory != .all || !searchText.isEmpty) && totalCachedInAccount > 0 {
+                                    Button {
+                                        selectedCategory = .all
+                                        searchText = ""
+                                        reload()
+                                    } label: {
+                                        Label(
+                                            L("查看全部 \(totalCachedInAccount) 个已缓存附件", en: "View All \(totalCachedInAccount) Cached Attachments", ja: "全 \(totalCachedInAccount) 件を表示"),
+                                            systemImage: "arrow.counterclockwise"
+                                        )
+                                        .font(.system(size: 12.5, weight: .semibold))
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.regular)
+                                }
+                                Button {
+                                    dismissAction?()
+                                    viewModel.searchMessagesWithAttachments(
+                                        category: selectedCategory,
+                                        search: searchText,
+                                        accountId: selectedAccountId
+                                    )
+                                } label: {
+                                    Label(L("搜索含附件的邮件", en: "Search Emails with Attachments", ja: "添付付きメールを検索"), systemImage: "magnifyingglass")
+                                        .font(.system(size: 12.5, weight: .medium))
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.regular)
+                            }
+                        }
+                    } else if groupByContent {
+                        LazyVStack(spacing: 8) {
+                            ForEach(contentGroups) { group in
+                                if group.items.count == 1 {
+                                    AttachmentCatalogRow(
+                                        item: group.primary,
+                                        account: viewModel.account(for: group.primary.accountId),
+                                        accountLabel: viewModel.disambiguatedLabel(forAccountId: group.primary.accountId),
+                                        onOpen: { openAttachment(group.primary) },
+                                        onSave: { saveAttachment(group.primary) },
+                                        onJumpToMessage: {
+                                            dismissAction?()
+                                            Task { await viewModel.jumpToMessage(id: group.primary.messageId) }
+                                        }
+                                    )
+                                } else {
+                                    let isExpanded = expandedFingerprints.contains(group.id)
+                                    VStack(alignment: .leading, spacing: 0) {
+                                        AttachmentCatalogRow(
+                                            item: group.primary,
+                                            account: viewModel.account(for: group.primary.accountId),
+                                            accountLabel: viewModel.disambiguatedLabel(forAccountId: group.primary.accountId),
+                                            duplicateCount: group.items.count,
+                                            isGroupExpanded: isExpanded,
+                                            onToggleGroup: {
+                                                withAnimation(.easeOut(duration: 0.16)) {
+                                                    if isExpanded {
+                                                        expandedFingerprints.remove(group.id)
+                                                    } else {
+                                                        expandedFingerprints.insert(group.id)
+                                                    }
+                                                }
+                                            },
+                                            onOpen: { openAttachment(group.primary) },
+                                            onSave: { saveAttachment(group.primary) },
+                                            onJumpToMessage: {
+                                                dismissAction?()
+                                                Task { await viewModel.jumpToMessage(id: group.primary.messageId) }
+                                            }
+                                        )
+                                        if isExpanded {
+                                            VStack(alignment: .leading, spacing: 6) {
+                                                ForEach(group.items) { srcItem in
+                                                    let srcAcc = viewModel.account(for: srcItem.accountId)
+                                                    let srcLabel = viewModel.disambiguatedLabel(forAccountId: srcItem.accountId)
+                                                    HStack(spacing: 8) {
+                                                        if let srcAcc {
+                                                            Circle()
+                                                                .fill(srcAcc.color.swiftUIColor)
+                                                                .frame(width: 6, height: 6)
+                                                        }
+                                                        if !srcLabel.isEmpty {
+                                                            Text(srcLabel)
+                                                                .font(.system(size: 11, weight: .semibold))
+                                                                .foregroundStyle(.secondary)
+                                                                .padding(.horizontal, 6)
+                                                                .padding(.vertical, 1.5)
+                                                                .background(UniTheme.subtleFill, in: Capsule())
+                                                        }
+                                                        Text(srcItem.senderName.isEmpty ? srcItem.senderAddress : srcItem.senderName)
+                                                            .font(.system(size: 11.5, weight: .medium))
+                                                            .foregroundStyle(.secondary)
+                                                            .lineLimit(1)
+                                                        Text("·")
+                                                            .foregroundStyle(.quaternary)
+                                                        Text(srcItem.messageSubject)
+                                                            .font(.system(size: 11.5))
+                                                            .foregroundStyle(.primary)
+                                                            .lineLimit(1)
+                                                        Spacer()
+                                                        Text(MailDateFormatter.shortRelative(srcItem.messageDate))
+                                                            .font(.system(size: 10.5).monospacedDigit())
+                                                            .foregroundStyle(.tertiary)
+                                                        Button(L("打开原邮件", en: "Open Email", ja: "元のメールを開く")) {
+                                                            dismissAction?()
+                                                            Task { await viewModel.jumpToMessage(id: srcItem.messageId) }
+                                                        }
+                                                        .buttonStyle(.bordered)
+                                                        .controlSize(.mini)
+                                                    }
+                                                    .padding(.horizontal, 14)
+                                                    .padding(.vertical, 6)
+                                                }
+                                            }
+                                            .padding(.vertical, 6)
+                                            .padding(.leading, 32)
+                                            .background(UniTheme.subtleFill.opacity(0.45), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                            .padding(.top, 4)
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     } else {
                         LazyVStack(spacing: 8) {
                             ForEach(items) { item in
                                 AttachmentCatalogRow(
                                     item: item,
                                     account: viewModel.account(for: item.accountId),
+                                    accountLabel: viewModel.disambiguatedLabel(forAccountId: item.accountId),
                                     onOpen: { openAttachment(item) },
                                     onSave: { saveAttachment(item) },
                                     onJumpToMessage: {
@@ -182,7 +369,15 @@ struct AttachmentCenterView: View {
             )
             .allowsHitTesting(false)
         )
-        .onAppear { reload() }
+        .onAppear {
+            if let restored = viewModel.restoredAttachmentFilter {
+                selectedCategory = restored.category
+                searchText = restored.search
+                selectedAccountId = restored.accountId
+                viewModel.restoredAttachmentFilter = nil
+            }
+            reload()
+        }
         .onChange(of: selectedAccountId) { _, _ in reload() }
         .onChange(of: searchText) { _, _ in
             searchTask?.cancel()
@@ -200,8 +395,11 @@ struct AttachmentCenterView: View {
         let accId = selectedAccountId
         Task {
             isLoading = true
-            let result = await viewModel.fetchCatalogAttachments(search: q, category: cat, accountId: accId)
-            items = result
+            async let filteredTask = viewModel.fetchCatalogAttachments(search: q, category: cat, accountId: accId)
+            async let totalTask = viewModel.fetchCatalogAttachments(search: "", category: .all, accountId: accId)
+            let (filtered, allInScope) = await (filteredTask, totalTask)
+            items = filtered
+            totalCachedInAccount = allInScope.count
             isLoading = false
         }
     }
@@ -258,6 +456,10 @@ struct AttachmentCenterView: View {
 private struct AttachmentCatalogRow: View {
     let item: AttachmentCatalogItem
     let account: MailAccount?
+    var accountLabel: String = ""
+    var duplicateCount: Int = 1
+    var isGroupExpanded: Bool = false
+    var onToggleGroup: (() -> Void)? = nil
     let onOpen: () -> Void
     let onSave: () -> Void
     let onJumpToMessage: () -> Void
@@ -296,13 +498,37 @@ private struct AttachmentCatalogRow: View {
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2)
                         .background(UniTheme.subtleFill, in: Capsule())
+                    if duplicateCount > 1, let onToggleGroup {
+                        Button(action: onToggleGroup) {
+                            HStack(spacing: 3) {
+                                Text(L("同内容 \(duplicateCount) 封来源", en: "\(duplicateCount) sources", ja: "同一内容 \(duplicateCount) 件"))
+                                Image(systemName: isGroupExpanded ? "chevron.up" : "chevron.down")
+                                    .font(.system(size: 9, weight: .bold))
+                            }
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(Color.accentColor)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Color.accentColor.opacity(0.12), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(L("展开全部 \(duplicateCount) 封来源邮件"))
+                    }
                 }
 
                 HStack(spacing: 6) {
                     if let account {
-                        Circle()
-                            .fill(account.color.swiftUIColor)
-                            .frame(width: 6.5, height: 6.5)
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(account.color.swiftUIColor)
+                                .frame(width: 6.5, height: 6.5)
+                            Text(accountLabel.isEmpty ? account.displayName : accountLabel)
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(account.color.swiftUIColor.opacity(0.1), in: Capsule())
                     }
                     Text(item.senderName.isEmpty ? item.senderAddress : item.senderName)
                         .font(.system(size: 12, weight: .medium))
@@ -338,7 +564,8 @@ private struct AttachmentCatalogRow: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
-                .help(L("跳转至原邮件"))
+                .accessibilityLabel(L("打开原邮件", en: "Open Original Email", ja: "元のメールを開く"))
+                .help(L("打开原邮件", en: "Open Original Email", ja: "元のメールを開く"))
             }
         }
         .padding(.horizontal, 15)
@@ -362,10 +589,13 @@ struct MailRulesManagerView: View {
     @State private var ruleName: String = ""
     @State private var accountId: UUID? = nil
     @State private var matchField: MailRuleField = .any
+    @State private var matchMode: MailRuleMatchMode = .any
     @State private var matchKeyword: String = ""
     @State private var action: MailRuleAction = .markRead
     @State private var targetFolderId: String? = nil
     @State private var isRunningNow: Bool = false
+    @State private var previewResult: MailRulePreviewResult? = nil
+    @State private var previewTask: Task<Void, Never>? = nil
 
     private var availableFolders: [MailFolder] {
         if let accountId {
@@ -440,11 +670,11 @@ struct MailRulesManagerView: View {
                                 Picker(L("适用邮箱"), selection: $accountId) {
                                     Text(L("全部邮箱")).tag(UUID?.none)
                                     ForEach(viewModel.accounts) { acc in
-                                        Text(acc.displayName).tag(UUID?.some(acc.id))
+                                        Text(viewModel.disambiguatedLabel(for: acc)).tag(UUID?.some(acc.id))
                                     }
                                 }
                                 .labelsHidden()
-                                .frame(width: 185)
+                                .frame(width: 195)
                             }
                         }
 
@@ -459,7 +689,20 @@ struct MailRulesManagerView: View {
                                     }
                                 }
                                 .labelsHidden()
-                                .frame(width: 185)
+                                .frame(width: 170)
+                            }
+
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(L("多词逻辑", en: "Match Mode", ja: "一致条件"))
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                Picker(L("多词逻辑"), selection: $matchMode) {
+                                    ForEach(MailRuleMatchMode.allCases) { m in
+                                        Text(L(m.displayName, en: m == .any ? "Match Any" : "Match All", ja: m == .any ? "いずれかに一致" : "すべてに一致")).tag(m)
+                                    }
+                                }
+                                .labelsHidden()
+                                .frame(width: 140)
                             }
 
                             VStack(alignment: .leading, spacing: 5) {
@@ -469,6 +712,75 @@ struct MailRulesManagerView: View {
                                 TextField(L("如：发票, 账单, newsletter"), text: $matchKeyword)
                                     .textFieldStyle(.roundedBorder)
                             }
+                        }
+
+                        // Live Read-Only Dry-Run Preview Card (#01)
+                        if let preview = previewResult, !preview.keywords.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack(spacing: 8) {
+                                    Image(systemName: preview.matchCount > 0 ? "eye.fill" : "eye.slash")
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(preview.matchCount > 0 ? Color.indigo : Color.secondary)
+                                    Text(L(
+                                        "命中预览：当前收件箱命中 \(preview.matchCount) 封（\(preview.matchMode == .any ? "匹配任一" : "匹配全部")：\(preview.keywords.joined(separator: " / "))）",
+                                        en: "Dry-Run Preview: \(preview.matchCount) inbox email(s) matched (\(preview.matchMode == .any ? "ANY" : "ALL"): \(preview.keywords.joined(separator: " / ")))",
+                                        ja: "一致プレビュー：受信トレイで \(preview.matchCount) 件一致"
+                                    ))
+                                    .font(.system(size: 12, weight: .semibold))
+                                    Spacer()
+                                    Text(L("仅预览，邮件状态保持原样", en: "Read-only preview", ja: "プレビューのみ"))
+                                        .font(.system(size: 10.5, weight: .medium))
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(UniTheme.subtleFill, in: Capsule())
+                                }
+
+                                let scopeLabel: String = {
+                                    if let aid = accountId {
+                                        return viewModel.disambiguatedLabel(forAccountId: aid)
+                                    }
+                                    if preview.matchedAccountIds.isEmpty {
+                                        return L("全部邮箱（当前无命中）")
+                                    }
+                                    return preview.matchedAccountIds.map { viewModel.disambiguatedLabel(forAccountId: $0) }.joined(separator: "、")
+                                }()
+                                Text(L("涉及账号：\(scopeLabel)", en: "Affected accounts: \(scopeLabel)", ja: "対象アカウント：\(scopeLabel)"))
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(.secondary)
+
+                                if !preview.sampleMessages.isEmpty {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        ForEach(preview.sampleMessages) { sample in
+                                            HStack(spacing: 6) {
+                                                Text("•")
+                                                    .foregroundStyle(.indigo)
+                                                Text(viewModel.disambiguatedLabel(forAccountId: sample.accountId))
+                                                    .font(.system(size: 10.5, weight: .semibold))
+                                                    .foregroundStyle(.secondary)
+                                                    .padding(.horizontal, 5)
+                                                    .padding(.vertical, 1)
+                                                    .background(UniTheme.subtleFill, in: Capsule())
+                                                Text(sample.subject)
+                                                    .font(.system(size: 11.5))
+                                                    .lineLimit(1)
+                                                Spacer()
+                                                Text(sample.from.displayLabel)
+                                                    .font(.system(size: 11))
+                                                    .foregroundStyle(.tertiary)
+                                                    .lineLimit(1)
+                                            }
+                                        }
+                                    }
+                                    .padding(.top, 2)
+                                }
+                            }
+                            .padding(12)
+                            .background(Color.indigo.opacity(0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(Color.indigo.opacity(0.22), lineWidth: 1)
+                            )
                         }
 
                         HStack(alignment: .bottom, spacing: 12) {
@@ -493,7 +805,7 @@ struct MailRulesManagerView: View {
                                     Picker(L("目标文件夹"), selection: $targetFolderId) {
                                         Text(L("请选择目标文件夹")).tag(String?.none)
                                         ForEach(availableFolders) { folder in
-                                            let accName = viewModel.account(for: folder.accountId)?.displayName ?? ""
+                                            let accName = viewModel.disambiguatedLabel(forAccountId: folder.accountId)
                                             Text(accountId == nil ? "\(accName) / \(folder.displayName)" : folder.displayName)
                                                 .tag(String?.some(folder.id))
                                         }
@@ -564,7 +876,7 @@ struct MailRulesManagerView: View {
                                                     .font(.system(size: 13.5, weight: .semibold))
                                                     .foregroundStyle(rule.isEnabled ? .primary : .secondary)
                                                 if let accId = rule.accountId, let acc = viewModel.account(for: accId) {
-                                                    Text(acc.displayName)
+                                                    Text(viewModel.disambiguatedLabel(for: acc))
                                                         .font(.system(size: 10.5, weight: .medium))
                                                         .foregroundStyle(acc.color.swiftUIColor)
                                                         .padding(.horizontal, 7)
@@ -574,9 +886,9 @@ struct MailRulesManagerView: View {
                                             }
                                             HStack(spacing: 6) {
                                                 Text(L(
-                                                    "当「\(rule.matchField.localizedName)」包含「\(rule.matchKeyword)」",
-                                                    en: "When \(rule.matchField.localizedName) contains \"\(rule.matchKeyword)\"",
-                                                    ja: "「\(rule.matchField.localizedName)」に「\(rule.matchKeyword)」を含むとき"
+                                                    "当「\(rule.matchField.localizedName)」\(rule.matchMode == .all ? "包含全部" : "包含任一")「\(rule.matchKeyword)」",
+                                                    en: "When \(rule.matchField.localizedName) contains \(rule.matchMode == .all ? "ALL" : "ANY") of \"\(rule.matchKeyword)\"",
+                                                    ja: "「\(rule.matchField.localizedName)」に「\(rule.matchKeyword)」を\(rule.matchMode == .all ? "すべて" : "いずれか")含むとき"
                                                 ))
                                                     .foregroundStyle(.secondary)
                                                 Image(systemName: "arrow.right")
@@ -627,6 +939,36 @@ struct MailRulesManagerView: View {
             )
             .allowsHitTesting(false)
         )
+        .onChange(of: matchKeyword) { _, _ in scheduleRulePreview() }
+        .onChange(of: matchField) { _, _ in scheduleRulePreview() }
+        .onChange(of: matchMode) { _, _ in scheduleRulePreview() }
+        .onChange(of: accountId) { _, _ in scheduleRulePreview() }
+    }
+
+    private func scheduleRulePreview() {
+        previewTask?.cancel()
+        let keyword = matchKeyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !keyword.isEmpty else {
+            previewResult = nil
+            return
+        }
+        let draft = MailRule(
+            name: ruleName,
+            isEnabled: true,
+            accountId: accountId,
+            matchField: matchField,
+            matchMode: matchMode,
+            matchKeyword: keyword,
+            action: action,
+            targetFolderId: targetFolderId
+        )
+        previewTask = Task {
+            try? await Task.sleep(for: .milliseconds(180))
+            guard !Task.isCancelled else { return }
+            let result = await viewModel.previewRule(draft)
+            guard !Task.isCancelled else { return }
+            previewResult = result
+        }
     }
 
     private func actionDescription(for rule: MailRule) -> String {
@@ -656,6 +998,7 @@ struct MailRulesManagerView: View {
             isEnabled: true,
             accountId: resolvedAccountId,
             matchField: matchField,
+            matchMode: matchMode,
             matchKeyword: keyword,
             action: action,
             targetFolderId: action == .moveToFolder ? targetFolderId : nil

@@ -78,8 +78,8 @@ struct CommandPaletteOverlay: View {
             },
             CommandPaletteItem(
                 id: "attachment-center",
-                title: L("打开附件中心", en: "Open Attachment Center", ja: "添付ファイルセンターを開く"),
-                subtitle: L("跨所有邮箱集中检索历史图片、PDF 文档与压缩包附件", en: "Browse cached images, documents, and archives across all accounts", ja: "全アカウントの画像・書類・圧縮ファイルを一括検索"),
+                title: L("打开附件中心（已缓存）", en: "Open Attachment Center (Cached)", ja: "添付ファイルセンターを開く（キャッシュ済み）"),
+                subtitle: L("跨所有邮箱集中检索本地已缓存的图片、PDF 文档与压缩包附件", en: "Browse locally cached images, documents, and archives across accounts", ja: "ローカルにキャッシュ済みの画像・書類・圧縮ファイルを一括検索"),
                 icon: "paperclip.circle.fill",
                 tint: .teal,
                 shortcut: nil

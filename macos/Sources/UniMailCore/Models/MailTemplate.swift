@@ -9,6 +9,8 @@ public struct MailTemplate: Identifiable, Codable, Hashable, Sendable {
     public var subject: String
     public var body: String
     public var isBuiltIn: Bool
+    public var defaultAccountId: UUID?
+    public var defaultSenderName: String?
     public var createdAt: Date
     public var updatedAt: Date
 
@@ -19,6 +21,8 @@ public struct MailTemplate: Identifiable, Codable, Hashable, Sendable {
         subject: String,
         body: String,
         isBuiltIn: Bool = false,
+        defaultAccountId: UUID? = nil,
+        defaultSenderName: String? = nil,
         createdAt: Date = Date(),
         updatedAt: Date = Date()
     ) {
@@ -28,8 +32,44 @@ public struct MailTemplate: Identifiable, Codable, Hashable, Sendable {
         self.subject = subject
         self.body = body
         self.isBuiltIn = isBuiltIn
+        self.defaultAccountId = defaultAccountId
+        let cleanSender = defaultSenderName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.defaultSenderName = (cleanSender?.isEmpty == false) ? cleanSender : nil
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+    }
+
+    private static let placeholderRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"\{\{\s*([^{}\r\n]+?)\s*\}\}"#
+    )
+
+    /// Extracts ordered, de-duplicated `{{variable}}` names across one or more texts (#05).
+    public static func extractPlaceholders(in texts: [String]) -> [String] {
+        guard let regex = placeholderRegex else { return [] }
+        var ordered: [String] = []
+        var seen = Set<String>()
+        for text in texts {
+            let ns = text as NSString
+            let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+            for m in matches where m.numberOfRanges > 1 {
+                let raw = ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !raw.isEmpty && seen.insert(raw).inserted {
+                    ordered.append(raw)
+                }
+            }
+        }
+        return ordered
+    }
+
+    /// Replaces `{{key}}` occurrences in `text` for non-empty values in `values` (#05).
+    public static func applyVariables(_ values: [String: String], to text: String) -> String {
+        var out = text
+        for (key, val) in values where !val.isEmpty {
+            let escaped = NSRegularExpression.escapedPattern(for: key)
+            let pattern = #"\{\{\s*"# + escaped + #"\s*\}\}"#
+            out = out.replacingOccurrences(of: pattern, with: val, options: .regularExpression)
+        }
+        return out
     }
 
     /// Renders `{{日期}}`, `{{发件人}}`, `{{收件人}}`, and custom variables into concrete subject & body.
@@ -43,11 +83,12 @@ public struct MailTemplate: Identifiable, Codable, Hashable, Sendable {
         df.dateFormat = "yyyy年M月d日"
         let today = df.string(from: Date())
 
+        let effectiveSender = (defaultSenderName?.isEmpty == false) ? defaultSenderName! : senderName
         var vars: [String: String] = [
             "日期": today,
             "date": today,
-            "发件人": senderName,
-            "sender": senderName
+            "发件人": effectiveSender,
+            "sender": effectiveSender
         ]
         if let recipientName, !recipientName.isEmpty {
             vars["收件人"] = recipientName
@@ -57,15 +98,27 @@ public struct MailTemplate: Identifiable, Codable, Hashable, Sendable {
             vars[k] = v
         }
 
-        func apply(_ text: String) -> String {
-            var out = text
-            for (key, val) in vars {
-                out = out.replacingOccurrences(of: "{{\(key)}}", with: val)
-            }
-            return out
-        }
+        return (Self.applyVariables(vars, to: subject), Self.applyVariables(vars, to: body))
+    }
 
-        return (apply(subject), apply(body))
+    /// Renders realistic sample values for read-only template preview (#06).
+    public func samplePreviewRendered(senderName: String) -> (subject: String, body: String) {
+        var sampleExtras: [String: String] = [
+            "项目名": "Q4 战略合作项目",
+            "project": "Q4 Partnership",
+            "客户姓名": "张总",
+            "对方姓名": "张总"
+        ]
+        for key in Self.extractPlaceholders(in: [subject, body]) {
+            if sampleExtras[key] == nil && !["日期", "date", "发件人", "sender", "收件人", "recipient"].contains(key) {
+                sampleExtras[key] = "示例\(key)"
+            }
+        }
+        return rendered(
+            senderName: senderName,
+            recipientName: "张总",
+            extraVariables: sampleExtras
+        )
     }
 }
 
